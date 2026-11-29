@@ -204,13 +204,20 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                     'entry_authority': 'DISARMED',
                 }), output / 'auto-offsets-completed.json')
         from online_trader.execution.algorithm_loader import AlgorithmExecutionSupervisor
+        from online_trader.dsv_runtime.market_feed import DualMarketFeedManager
         runtime_root = getattr(configured_store, 'directory', None)
         algo_supervisor = AlgorithmExecutionSupervisor.from_runtime_root(runtime_root)
+        market_feed_manager = DualMarketFeedManager.from_runtime_root(
+            runtime_root, boot_id=binding.boot_id,
+        )
+        contracts = tuple(row['code'] for row in profile.to_record()['settings']['symbols'])
+        market_feed_manager.start(contracts)
         owner = create_standalone_owner(
             session_storage.ledger, binding=binding, connection=connection,
             profile=profile, calendar=calendar, clock=clock,
             configuration_revision=configuration_revision,
-            algo_supervisor=algo_supervisor)
+            algo_supervisor=algo_supervisor,
+            market_feed_manager=market_feed_manager)
         if diagnostic_sink is not None:
             trackers = (
                 getattr(owner.session, '_diagnostics', None),
