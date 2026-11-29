@@ -2980,7 +2980,7 @@ class WorkbenchLayout:
                                   '下单手数','半仓参数','滞回点','建议手数'])
         self.symbol_grid.horizontalHeader().setSectionResizeMode(3,QHeaderView.ResizeToContents)
         contracts.addWidget(self.symbol_grid)
-        self.symbol_grid.itemDoubleClicked.connect(lambda _: self.edit_selected_symbol())
+        self.symbol_grid.itemDoubleClicked.connect(lambda _: QTimer.singleShot(0, self.edit_selected_symbol))
         actions = row(button('添加品种',self.add_symbol),
                       button('编辑选中',self.edit_selected_symbol),
                       button('删除选中',self.remove_selected_symbols),
@@ -3352,21 +3352,55 @@ class WorkbenchLayout:
         if not applied:
             QMessageBox.warning(self.window,'换月预览','候选或参数预览已变化，请重新核对。')
 
+    def _open_symbol_dialog_edit(self, *, symbol_row=None, add_symbol=False, on_applied=None):
+        _, preserve = self._sync_trade_panel_draft(update_calculator=True, create_dialog=True)
+        dialog = self.parameter_dialog()
+        if dialog._symbol_editor is not None:
+            dialog._symbol_editor.raise_()
+            dialog._symbol_editor.activateWindow()
+            return
+        prev_preserve = self._preserving_trade_panel_widgets
+        if preserve:
+            self._preserving_trade_panel_widgets = True
+
+        def _on_finished(applied):
+            try:
+                if applied and on_applied is not None:
+                    on_applied()
+            finally:
+                self._preserving_trade_panel_widgets = prev_preserve
+
+        try:
+            started = dialog.open_edit_preview(
+                symbol_row=symbol_row,
+                add_symbol=add_symbol,
+                on_finished=_on_finished,
+            )
+        except Exception:
+            self._preserving_trade_panel_widgets = prev_preserve
+            raise
+        if not started:
+            self._preserving_trade_panel_widgets = prev_preserve
+
     def add_symbol(self):
-        if self._run_symbol_dialog_edit(lambda dialog: dialog.edit_preview(add_symbol=True)):
+        def _after_add():
             self.symbol_grid.selectRow(self.symbol_grid.rowCount() - 1)
             self.symbol_grid.scrollToBottom()
             self.set_parameter_feedback('已加入草稿列表，请点击「保存参数」使配置生效。')
             self.window.show_home_feedback('品种已添加到草稿列表。点击“保存参数”可保存并应用。')
 
+        self._open_symbol_dialog_edit(add_symbol=True, on_applied=_after_add)
+
     def edit_selected_symbol(self):
         selected = self.symbol_grid.selectionModel().selectedRows()
         if len(selected)==1:
             index = selected[0].row()
-            if self._run_symbol_dialog_edit(lambda dialog: dialog.edit_preview(symbol_row=index)):
+            def _after_edit():
                 self.symbol_grid.selectRow(index)
                 self.set_parameter_feedback('品种修改已更新到草稿，请点击「保存参数」使配置生效。')
                 self.window.show_home_feedback('品种修改已保存到草稿列表。点击“保存参数”可保存并应用。')
+
+            self._open_symbol_dialog_edit(symbol_row=index, on_applied=_after_edit)
         else:
             self.window.show_home_feedback('请先选中一个品种，再点击“编辑选中”；也可以双击品种。')
 

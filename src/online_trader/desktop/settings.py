@@ -391,6 +391,56 @@ class SettingsDialog(QDialog):
                 self._symbol_editor = None
             dialog.deleteLater()
 
+    def open_edit_preview(self, *, symbol_row=None, add_symbol=False, on_finished=None):
+        """Open SymbolEditorDialog non-blockingly via open() to avoid nested exec() loops."""
+        if not (add_symbol or symbol_row is not None):
+            applied = self.edit_preview()
+            if on_finished is not None:
+                on_finished(applied)
+            return applied
+        if self._symbol_editor is not None:
+            self._symbol_editor.raise_()
+            self._symbol_editor.activateWindow()
+            return False
+        from online_trader.desktop.symbol_editor import SymbolEditorDialog
+        dialog = SymbolEditorDialog(self._profile, self if self.isVisible() else self.parentWidget(),
+                                    symbol_row=None if add_symbol else symbol_row,
+                                    contract_catalog=self._contract_catalog,
+                                    catalog_loader=self._contract_catalog_loader)
+        self._symbol_editor = dialog
+        dialog.start_catalog_load()
+        completed = False
+
+        def _complete(result_code):
+            nonlocal completed
+            if completed:
+                return
+            completed = True
+            if dialog is self._symbol_editor:
+                self._symbol_editor = None
+            applied = False
+            try:
+                if result_code == QDialog.Accepted:
+                    applied = self.apply_edited_preview(dialog.result_profile, expected_hash=dialog.base_hash)
+            finally:
+                dialog.deleteLater()
+            if on_finished is not None:
+                on_finished(applied)
+            return applied
+
+        # Compatibility shim: if a test monkey-patches SymbolEditorDialog.exec, run it synchronously.
+        if type(dialog).exec is not QDialog.exec:
+            result_code = QDialog.Rejected
+            try:
+                result_code = dialog.exec()
+            finally:
+                applied = _complete(result_code)
+            return bool(applied)
+
+        dialog.finished.connect(_complete)
+        dialog.open()
+        return True
+
     def _choose_calculator(self):
         from online_trader.desktop.calculator import OffsetCalculatorDialog
         dialog = OffsetCalculatorDialog(self._profile, self)

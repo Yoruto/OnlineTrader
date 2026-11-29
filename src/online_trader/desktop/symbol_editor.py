@@ -2,7 +2,7 @@
 from decimal import Decimal
 import re
 
-from PySide6.QtCore import QStringListModel, Qt
+from PySide6.QtCore import QStringListModel, Qt, QTimer
 from PySide6.QtWidgets import (QCompleter, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
     QLineEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QComboBox)
 
@@ -113,7 +113,13 @@ class SymbolEditorDialog(QDialog):
         self._catalog_completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
         self._catalog_completer.setCaseSensitivity(Qt.CaseInsensitive)
         self._catalog_completer.setMaxVisibleItems(MAX_CONTRACT_SUGGESTIONS)
-        self.fields['code'].setCompleter(self._catalog_completer)
+        # Attach via setWidget() instead of QLineEdit.setCompleter() so QCompleter does not
+        # install an automatic event filter that races with Windows IME composition events.
+        self._catalog_completer.setWidget(self.fields['code'])
+        self._popup_timer = QTimer(self)
+        self._popup_timer.setSingleShot(True)
+        self._popup_timer.setInterval(0)
+        self._popup_timer.timeout.connect(self._show_suggestion_popup)
         self._catalog_completer.activated[str].connect(self._on_suggestion_activated)
         self.fields['code'].textChanged.connect(self._on_code_changed)
         self.fields['code'].textEdited.connect(lambda text: self._refresh_contract_suggestions(text, popup=True))
@@ -163,9 +169,24 @@ class SymbolEditorDialog(QDialog):
         self._sync_contract()
 
     def _on_suggestion_activated(self, text):
+        self._popup_timer.stop()
         self.fields['code'].setText(text)
         self._sync_contract()
         self._catalog_completer.popup().hide()
+
+    def _show_suggestion_popup(self):
+        if not self.isVisible() or not self.fields['code'].hasFocus():
+            return
+        if not self._catalog_model.stringList():
+            self._catalog_completer.popup().hide()
+            return
+        try:
+            resolve_contract(self.fields['code'].text().strip())
+        except TraderError:
+            self._catalog_completer.setCompletionPrefix('')
+            self._catalog_completer.complete()
+        else:
+            self._catalog_completer.popup().hide()
 
     def _refresh_contract_suggestions(self, text, *, popup=False):
         try:
@@ -173,6 +194,7 @@ class SymbolEditorDialog(QDialog):
         except TraderError:
             pass
         else:
+            self._popup_timer.stop()
             self._catalog_completer.popup().hide()
             if self._catalog_model.stringList():
                 self._catalog_model.setStringList([])
@@ -187,9 +209,9 @@ class SymbolEditorDialog(QDialog):
             else:
                 self.contract_hint.setText(f'已匹配 {len(matches)} 个常用月份，可用上下键或点击下拉选择。')
             if popup or self.fields['code'].hasFocus():
-                self._catalog_completer.setCompletionPrefix('')
-                self._catalog_completer.complete()
+                self._popup_timer.start()
         else:
+            self._popup_timer.stop()
             self._catalog_completer.popup().hide()
             if text.strip() and self._contract_catalog:
                 self.contract_hint.setText('当前目录没有匹配合约；可继续输入或手动填写完整代码。')
