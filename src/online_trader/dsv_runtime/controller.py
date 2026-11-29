@@ -1329,6 +1329,42 @@ class ExplicitOrderController:
             outstanding = [order for order in previous if not terminal(order)]
             accounting = self.target_accounting(state, position, effect)
             needed = accounting.needed_qty
+            supervisor = getattr(self, '_algo_supervisor', None)
+            if opening and supervisor is not None:
+                now_ns = (
+                    int(state['monotonic_ms']) * 1_000_000
+                    if state.get('monotonic_ms') is not None
+                    else time.monotonic_ns()
+                )
+                rec, newly_completed = supervisor.sync_plan_progress(
+                    position.get('target_id', position['id']),
+                    int(position.get('target_revision', 1)),
+                    filled_qty=int(position.get('entry_filled', 0)),
+                    pending_qty=accounting.pending_qty,
+                    entry_notional=position.get('entry_notional', '0'),
+                    stopped=bool(position.get('entry_stopped') or position.get('exit_target') is not None),
+                    now_mono_ns=now_ns,
+                )
+                if newly_completed and rec is not None:
+                    summary = rec.to_summary_dict()
+                    diag.emit(
+                        'ALGO_PLAN_COMPLETED',
+                        level=logging.INFO,
+                        component='EXECUTION',
+                        priority='NORMAL',
+                        log_to_logger=False,
+                        contract_id=contract_id,
+                        position_id=position['id'],
+                        algorithm=summary['algorithm'],
+                        status=summary['status'],
+                        target_qty=summary['target_qty'],
+                        filled_qty=summary['filled_qty'],
+                        unfilled_qty=summary['unfilled_qty'],
+                        fill_rate=summary['fill_rate'],
+                        slippage_ticks=summary['slippage_ticks'],
+                        reprice_cancels=summary['reprice_cancel_count'],
+                        duration_ms=summary['duration_ms'],
+                    )
             algo_proposal = None
             algo_cfg = None
             algo_now_mono_ns = None
@@ -1479,6 +1515,11 @@ class ExplicitOrderController:
                         price_intent=price_intent,
                     )
                 )
+                if algo_proposal is not None and self._algo_supervisor is not None:
+                    self._algo_supervisor.record_child_order(
+                        position.get('target_id', position['id']),
+                        int(position.get('target_revision', 1)),
+                    )
             else:
                 routes = self._reduction_routes(state, position, market, needed)
                 if routes:

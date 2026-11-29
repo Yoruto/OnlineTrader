@@ -17,6 +17,7 @@ import sys
 import time
 from typing import Any
 
+from online_trader.execution.algorithm_metrics import AlgorithmExecutionMetricsTracker
 from online_trader.execution.algorithm_port import (
     ALGORITHM_API_VERSION,
     AlgorithmEngineProtocol,
@@ -189,6 +190,7 @@ class AlgorithmExecutionSupervisor:
         self._plan_last_clock_mono_ns: dict[tuple[str, int], int] = {}
         self._recent_ticks: dict[str, list] = {}
         self._last_eval_summary: dict[str, dict[str, Any]] = {}
+        self.metrics = AlgorithmExecutionMetricsTracker()
 
     @classmethod
     def from_runtime_root(
@@ -223,6 +225,7 @@ class AlgorithmExecutionSupervisor:
             'config_status': self.config_meta.get('status', 'DISABLED'),
             'config_detail': self.config_meta.get('detail'),
             'faulted_plan_count': len(self._faulted_plans),
+            'metrics': self.metrics.aggregate_summary(recent_limit=20),
         }
 
     def is_plan_faulted(self, target_id: str, target_revision: int) -> str | None:
@@ -292,6 +295,31 @@ class AlgorithmExecutionSupervisor:
 
     def mark_repriced(self, target_id: str, target_revision: int, *, now_mono_ns: int) -> None:
         self._last_reprice_mono_ns[(target_id, target_revision)] = now_mono_ns
+        self.metrics.record_reprice_cancel(target_id, target_revision)
+
+    def record_child_order(self, target_id: str, target_revision: int) -> None:
+        self.metrics.record_child_order(target_id, target_revision)
+
+    def sync_plan_progress(
+        self,
+        target_id: str,
+        target_revision: int,
+        *,
+        filled_qty: int,
+        pending_qty: int,
+        entry_notional: Any,
+        stopped: bool,
+        now_mono_ns: int,
+    ):
+        return self.metrics.sync_progress(
+            target_id,
+            target_revision,
+            filled_qty=filled_qty,
+            pending_qty=pending_qty,
+            entry_notional=entry_notional,
+            stopped=stopped,
+            now_mono_ns=now_mono_ns,
+        )
 
     def evaluate(self, snapshot: ExecutionSnapshot) -> ValidatedProposal:
         """Run optional engine with strict error isolation and core final validation."""
@@ -302,12 +330,35 @@ class AlgorithmExecutionSupervisor:
         if prior_fault is not None:
             return ValidatedProposal(False, 'ALGO_PLAN_FAULTED', detail=prior_fault)
 
+        initial_opp = snapshot.ask1 if snapshot.direction == 'BUY' else snapshot.bid1
+        self.metrics.ensure_plan(
+            target_id=snapshot.target_id,
+            target_revision=snapshot.target_revision,
+            contract_id=snapshot.contract_id,
+            direction=snapshot.direction,
+            execution_category=snapshot.execution_category,
+            algorithm=snapshot.config.algorithm,
+            adaptive_enabled=snapshot.config.adaptive_enabled,
+            aggressive_offset_ticks=snapshot.config.aggressive_offset_ticks,
+            package_version=self.load_result.package_version,
+            api_version=self.load_result.api_version,
+            theory_reference_price=snapshot.theory_price,
+            initial_opponent_price=initial_opp or snapshot.last,
+            tick_size=snapshot.tick_size,
+            target_qty=snapshot.plan_initial_remaining_qty,
+            started_mono_ns=snapshot.plan_started_mono_ns,
+        )
+
         t0 = time.perf_counter()
         try:
             proposal = self.load_result.engine.propose(snapshot)
         except Exception as exc:
             detail = f'{type(exc).__name__}: {exc}'
             self._faulted_plans[plan_key] = detail
+            self.metrics.mark_faulted(
+                snapshot.target_id, snapshot.target_revision,
+                now_mono_ns=snapshot.now_mono_ns, reason_code='ALGO_RUNTIME_EXCEPTION',
+            )
             _LOGGER.warning(
                 'Algorithm execution engine raised an exception for %s (%s rev %s): %s',
                 snapshot.contract_id, snapshot.target_id, snapshot.target_revision, detail,
@@ -322,9 +373,23 @@ class AlgorithmExecutionSupervisor:
 
         if not isinstance(proposal, ExecutionProposal):
             self._faulted_plans[plan_key] = f'Unexpected return type {type(proposal).__name__}'
+            self.metrics.mark_faulted(
+                snapshot.target_id, snapshot.target_revision,
+                now_mono_ns=snapshot.now_mono_ns, reason_code='ALGO_INVALID_RETURN_TYPE',
+            )
             return ValidatedProposal(False, 'ALGO_INVALID_RETURN_TYPE', detail=type(proposal).__name__)
 
         validated = validate_execution_proposal(snapshot, proposal)
+        self.metrics.record_proposal(
+            snapshot.target_id,
+            snapshot.target_revision,
+            accepted=validated.accepted,
+            candidate_price=proposal.candidate_limit_price,
+            accepted_price=validated.limit_price,
+            cumulative_release_qty=proposal.cumulative_release_qty,
+            urgency=proposal.urgency,
+            reason_code=validated.reason_code,
+        )
         self._last_eval_summary[snapshot.contract_id] = {
             'target_id': snapshot.target_id,
             'target_revision': snapshot.target_revision,

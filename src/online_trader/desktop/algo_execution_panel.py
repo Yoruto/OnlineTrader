@@ -270,6 +270,26 @@ class AlgoExecutionPanel(QWidget):
             action_bar.addWidget(widget)
         action_bar.addWidget(self.feedback_label, 1)
         root_layout.addLayout(action_bar)
+
+        # 5. Read-only execution quality & slippage summary (section 11)
+        metrics_group = QGroupBox('执行效果与方向性滑点统计（只读，按原始理论参考价固定计算）')
+        metrics_layout = QVBoxLayout(metrics_group)
+        self.metrics_summary_label = QLabel('尚无算法执行计划记录。')
+        self.metrics_summary_label.setWordWrap(True)
+        metrics_layout.addWidget(self.metrics_summary_label)
+
+        self.metrics_table = QTableWidget(0, 10)
+        self.metrics_table.setHorizontalHeaderLabels([
+            '合约', '方向', '算法', '目标/成交/未成', '成交率',
+            '参考价', '成交均价', '滑点(Tick)', '改价/子单', '状态/耗时',
+        ])
+        self.metrics_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.metrics_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.metrics_table.verticalHeader().setVisible(False)
+        self.metrics_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.metrics_table.setMinimumHeight(140)
+        metrics_layout.addWidget(self.metrics_table)
+        root_layout.addWidget(metrics_group)
         root_layout.addStretch()
 
         self._update_field_states()
@@ -507,3 +527,52 @@ class AlgoExecutionPanel(QWidget):
         if st.get('config_detail'):
             detail_parts.append(f"配置诊断：{st['config_detail']}")
         self.status_detail_label.setText(' · '.join(detail_parts))
+        self._render_metrics(st.get('metrics'))
+
+    def _render_metrics(self, metrics: Mapping[str, Any] | None) -> None:
+        if not isinstance(metrics, Mapping) or int(metrics.get('total_plans') or 0) <= 0:
+            self.metrics_summary_label.setText('尚无算法执行计划记录（滑点按交易意图创建时的理论参考价计算，含未成交统计）。')
+            self.metrics_table.setRowCount(0)
+            return
+        fill_rate = metrics.get('overall_fill_rate')
+        fill_rate_text = '-' if fill_rate is None else f'{float(fill_rate) * 100:.1f}%'
+        avg_slip = metrics.get('avg_slippage_ticks')
+        slip_text = '不可计算' if avg_slip is None else f'{avg_slip} Tick'
+        self.metrics_summary_label.setText(
+            f"计划总数：{metrics.get('total_plans', 0)}（进行中 {metrics.get('active_plans', 0)} / "
+            f"已结束 {metrics.get('completed_plans', 0)}） · "
+            f"总成交/目标：{metrics.get('total_filled_qty', 0)}/{metrics.get('total_target_qty', 0)} 手"
+            f"（未成 {metrics.get('total_unfilled_qty', 0)} 手，成交率 {fill_rate_text}） · "
+            f"平均方向性滑点：{slip_text}（样本 {metrics.get('slippage_sample_count', 0)}） · "
+            f"子单 {metrics.get('total_child_orders', 0)} 笔 / 撤单改价 {metrics.get('total_reprice_cancels', 0)} 次"
+        )
+        rows = list(metrics.get('recent_plans') or ())
+        self.metrics_table.setRowCount(len(rows))
+        for row_idx, item in enumerate(rows):
+            if not isinstance(item, Mapping):
+                continue
+            rate_val = item.get('fill_rate')
+            rate_str = '-' if rate_val is None else f'{float(rate_val) * 100:.0f}%'
+            slip_val = item.get('slippage_ticks')
+            slip_str = '-' if slip_val is None else str(slip_val)
+            dur = item.get('duration_ms')
+            status_str = str(item.get('status') or '-')
+            if dur is not None:
+                status_str = f'{status_str} ({dur}ms)'
+            algo_label = str(item.get('algorithm') or 'DIRECT')
+            if item.get('adaptive_enabled'):
+                algo_label += f"+Adp({item.get('aggressive_offset_ticks', 3)}T)"
+            cells = (
+                str(item.get('contract_id') or '-'),
+                str(item.get('direction') or '-'),
+                algo_label,
+                f"{item.get('target_qty', 0)}/{item.get('filled_qty', 0)}/{item.get('unfilled_qty', 0)}",
+                rate_str,
+                str(item.get('theory_reference_price') or '-'),
+                str(item.get('avg_fill_price') or '-'),
+                slip_str,
+                f"{item.get('reprice_cancel_count', 0)}/{item.get('child_order_count', 0)}",
+                status_str,
+            )
+            for col_idx, text in enumerate(cells):
+                self.metrics_table.setItem(row_idx, col_idx, QTableWidgetItem(text))
