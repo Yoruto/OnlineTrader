@@ -740,6 +740,13 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
             dict(algo_status)
             if isinstance((algo_status := snapshot.get('algorithm_execution')), dict) else None
         ),
+        'market_feed': (
+            dict(mf)
+            if isinstance(
+                (mf := snapshot.get('market_feed') or (projection_inputs or {}).get('market_feed')),
+                dict,
+            ) else None
+        ),
     }
     account_snapshot = snapshot.get('account_snapshot')
     if account_snapshot is not None:

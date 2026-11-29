@@ -28,6 +28,7 @@ from online_trader.configuration.rollover import expiry_date, expiry_warning, fu
 from online_trader.configuration.symbol_csv import PRODUCT_NAMES, match_contract_catalog
 from online_trader.contracts.codec import strict_loads
 from online_trader.desktop.algo_execution_panel import AlgoExecutionPanel
+from online_trader.desktop.market_feed_panel import MarketFeedMonitorPanel
 from online_trader.desktop.preferences import workbench_preferences
 from online_trader.desktop.reports import EquityChart
 from online_trader.desktop.runtime_logs import (
@@ -3561,6 +3562,8 @@ class WorkbenchLayout:
         self.external_positions_tab = self.external_panel()
         details.addTab(self.external_positions_tab, '柜台持仓差异')
         details.addTab(self.tables['blocks'], '阻挡详情')
+        self.market_feed_panel = MarketFeedMonitorPanel(parent=w)
+        details.addTab(self.market_feed_panel, '双行情源对照')
         positions = group('实时持仓', layout, stretch=3)
         positions.addWidget(details)
         positions.addLayout(row(self.buttons['close'], self.buttons['flatten']))
@@ -5510,6 +5513,9 @@ class WorkbenchLayout:
         algo_panel = getattr(self, 'algo_execution_panel', None)
         if algo_panel is not None:
             algo_panel.apply_runtime_status(view.get('algorithm_execution'), contracts=codes)
+        mf_panel = getattr(self, 'market_feed_panel', None)
+        if mf_panel is not None:
+            mf_panel.apply_view(view)
         self.home_updated_at = datetime.now(BEIJING).strftime('%H:%M:%S')
         self.render_home()
         self.record_balance(account,view)

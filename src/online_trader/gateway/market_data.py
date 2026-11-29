@@ -80,6 +80,19 @@ class CtpFeedConfig:
 
 
 @dataclass(frozen=True)
+class DualFeedRecordingConfig:
+    """Optional bounded local raw-comparison recording config (disabled by default)."""
+
+    enabled: bool = False
+    directory: str | None = None
+    max_file_bytes: int = 8 * 1024 * 1024
+    max_total_bytes: int = 64 * 1024 * 1024
+    max_files: int = 8
+    max_duration_seconds: int = 14_400
+    max_buffer_items: int = 2_048
+
+
+@dataclass(frozen=True)
 class MarketDataConfig:
     """Normalized dual market-feed settings decoupled from file placement."""
 
@@ -87,11 +100,13 @@ class MarketDataConfig:
     preferred_source: str = 'TQ'
     auto_failover_enabled: bool = False
     compare_tolerance_ms: int = 500
+    summary_interval_seconds: int = 10
     ctp: CtpFeedConfig = field(default_factory=CtpFeedConfig)
+    recording: DualFeedRecordingConfig = field(default_factory=DualFeedRecordingConfig)
 
     @property
     def effective_mode_p1(self) -> str:
-        """P1 only enables TQ_ONLY or DUAL_OBSERVE; TQ stays authoritative."""
+        """P1/P2 only enables TQ_ONLY or DUAL_OBSERVE; TQ stays authoritative."""
         if self.mode == 'TQ_ONLY' or not self.ctp.enabled:
             return 'TQ_ONLY'
         return 'DUAL_OBSERVE'
@@ -152,13 +167,54 @@ def _parse_ctp_section(raw: Mapping[str, Any] | None) -> CtpFeedConfig:
     )
 
 
+def _parse_recording_section(raw: Mapping[str, Any] | None) -> DualFeedRecordingConfig:
+    if raw is None:
+        return DualFeedRecordingConfig()
+    if not isinstance(raw, Mapping):
+        raise ValueError('market_data.recording must be an object')
+    allowed = {
+        'enabled', 'directory', 'max_file_bytes', 'max_total_bytes',
+        'max_files', 'max_duration_seconds', 'max_buffer_items',
+    }
+    unknown = set(raw.keys()) - allowed
+    if unknown:
+        raise ValueError(f'Unsupported market_data.recording fields: {sorted(unknown)}')
+    enabled = raw.get('enabled', False)
+    if not isinstance(enabled, bool):
+        raise ValueError('market_data.recording.enabled must be boolean')
+    directory = raw.get('directory')
+    if directory is not None and (not isinstance(directory, str) or not directory.strip()):
+        raise ValueError('market_data.recording.directory must be a non-empty string or null')
+
+    def _int_bound(key: str, default: int, lo: int, hi: int) -> int:
+        val = raw.get(key, default)
+        if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
+            raise ValueError(f'market_data.recording.{key} must be an integer in [{lo}, {hi}]')
+        return val
+
+    max_file = _int_bound('max_file_bytes', 8 * 1024 * 1024, 65_536, 128 * 1024 * 1024)
+    max_total = _int_bound('max_total_bytes', 64 * 1024 * 1024, max_file, 1024 * 1024 * 1024)
+    return DualFeedRecordingConfig(
+        enabled=enabled,
+        directory=None if directory is None else directory.strip(),
+        max_file_bytes=max_file,
+        max_total_bytes=max_total,
+        max_files=_int_bound('max_files', 8, 1, 64),
+        max_duration_seconds=_int_bound('max_duration_seconds', 14_400, 60, 86_400),
+        max_buffer_items=_int_bound('max_buffer_items', 2_048, 64, 32_768),
+    )
+
+
 def parse_market_data_section(raw: Mapping[str, Any] | None) -> MarketDataConfig:
     """Parse a ``market_data`` dict from either a standalone or unified config."""
     if raw is None:
         return MarketDataConfig()
     if not isinstance(raw, Mapping):
         raise ValueError('market_data section must be an object')
-    allowed = {'mode', 'preferred_source', 'auto_failover_enabled', 'compare_tolerance_ms', 'ctp'}
+    allowed = {
+        'mode', 'preferred_source', 'auto_failover_enabled',
+        'compare_tolerance_ms', 'summary_interval_seconds', 'ctp', 'recording',
+    }
     unknown = set(raw.keys()) - allowed
     if unknown:
         raise ValueError(f'Unsupported market_data fields: {sorted(unknown)}')
@@ -174,13 +230,19 @@ def parse_market_data_section(raw: Mapping[str, Any] | None) -> MarketDataConfig
     tol = raw.get('compare_tolerance_ms', 500)
     if isinstance(tol, bool) or not isinstance(tol, int) or not (0 <= tol <= 5_000):
         raise ValueError('compare_tolerance_ms must be an integer in [0, 5000]')
+    summary_sec = raw.get('summary_interval_seconds', 10)
+    if isinstance(summary_sec, bool) or not isinstance(summary_sec, int) or not (1 <= summary_sec <= 300):
+        raise ValueError('summary_interval_seconds must be an integer in [1, 300]')
     ctp = _parse_ctp_section(raw.get('ctp'))
+    recording = _parse_recording_section(raw.get('recording'))
     return MarketDataConfig(
         mode=mode,
         preferred_source=preferred,
         auto_failover_enabled=auto_failover,
         compare_tolerance_ms=tol,
+        summary_interval_seconds=summary_sec,
         ctp=ctp,
+        recording=recording,
     )
 
 

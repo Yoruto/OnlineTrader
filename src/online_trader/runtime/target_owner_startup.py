@@ -207,8 +207,14 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
         from online_trader.dsv_runtime.market_feed import DualMarketFeedManager
         runtime_root = getattr(configured_store, 'directory', None)
         algo_supervisor = AlgorithmExecutionSupervisor.from_runtime_root(runtime_root)
+        diag_cb = (
+            (lambda event_name, payload: diagnostic_sink.record(
+                event_name, component='MARKET_DATA', priority='NORMAL', payload=payload,
+            ))
+            if diagnostic_sink is not None else None
+        )
         market_feed_manager = DualMarketFeedManager.from_runtime_root(
-            runtime_root, boot_id=binding.boot_id,
+            runtime_root, boot_id=binding.boot_id, diagnostic_callback=diag_cb,
         )
         contracts = tuple(row['code'] for row in profile.to_record()['settings']['symbols'])
         market_feed_manager.start(contracts)
