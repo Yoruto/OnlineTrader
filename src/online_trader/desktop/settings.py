@@ -300,7 +300,11 @@ class SettingsDialog(QDialog):
         self.preview_changed.emit(self._profile)
 
     def _failure(self, code):
-        hint = "请重新载入模板后再操作。" if code == "E_TEMPLATE_CONFLICT" else ""
+        hints = {
+            "E_TEMPLATE_CONFLICT": "请重新载入模板后再操作。",
+            "E_CONFIG_CONFLICT": "参数预览已变化，请重新打开编辑后再试。",
+        }
+        hint = hints.get(code, "")
         self.error_label.setText(f"操作未完成，当前预览已保留。错误代码：{code}。{hint}")
         return False
 
@@ -391,7 +395,7 @@ class SettingsDialog(QDialog):
                 self._symbol_editor = None
             dialog.deleteLater()
 
-    def open_edit_preview(self, *, symbol_row=None, add_symbol=False, on_finished=None):
+    def open_edit_preview(self, *, symbol_row=None, add_symbol=False, on_finished=None, apply_result=None, on_failed=None):
         """Open SymbolEditorDialog non-blockingly via open() to avoid nested exec() loops."""
         if not (add_symbol or symbol_row is not None):
             applied = self.edit_preview()
@@ -410,6 +414,9 @@ class SettingsDialog(QDialog):
         self._symbol_editor = dialog
         dialog.start_catalog_load()
         completed = False
+        apply_fn = apply_result or (
+            lambda candidate, expected_hash: self.apply_edited_preview(candidate, expected_hash=expected_hash)
+        )
 
         def _complete(result_code):
             nonlocal completed
@@ -418,12 +425,18 @@ class SettingsDialog(QDialog):
             completed = True
             if dialog is self._symbol_editor:
                 self._symbol_editor = None
+            accepted = result_code == QDialog.Accepted
             applied = False
+            error_message = ""
             try:
-                if result_code == QDialog.Accepted:
-                    applied = self.apply_edited_preview(dialog.result_profile, expected_hash=dialog.base_hash)
+                if accepted:
+                    applied = bool(apply_fn(dialog.result_profile, dialog.base_hash))
+                    if not applied:
+                        error_message = self.error_label.text().strip()
             finally:
                 dialog.deleteLater()
+            if accepted and not applied and on_failed is not None:
+                on_failed(error_message)
             if on_finished is not None:
                 on_finished(applied)
             return applied

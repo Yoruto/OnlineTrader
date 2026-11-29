@@ -1257,6 +1257,10 @@ class WorkbenchLayout:
         from online_trader.desktop.ui_hang_monitor import UiHangMonitor
         self.hang_monitor = UiHangMonitor(log_dir_getter=self._hang_diagnostic_directory)
         self.log_timer.timeout.connect(self.hang_monitor.heartbeat)
+        self.tabs.currentChanged.connect(
+            lambda index: self._record_ui_hang_context(current_page=self.tabs.tabText(index))
+        )
+        self._record_ui_hang_context(current_page=self.tabs.tabText(self.tabs.currentIndex()))
         self.hang_monitor.start()
         self.log_timer.start()
         self._log_poll_timer.start()
@@ -1301,6 +1305,15 @@ class WorkbenchLayout:
             page = area
         tabs.addTab(page, title)
         return page
+
+    def _record_ui_hang_context(self, **fields):
+        monitor = getattr(self, 'hang_monitor', None)
+        if monitor is None:
+            return
+        try:
+            monitor.update_context(**fields)
+        except Exception:
+            pass
 
     def _hang_diagnostic_directory(self):
         if self.log_directory is not None:
@@ -3359,28 +3372,36 @@ class WorkbenchLayout:
             dialog._symbol_editor.raise_()
             dialog._symbol_editor.activateWindow()
             return
-        prev_preserve = self._preserving_trade_panel_widgets
-        if preserve:
-            self._preserving_trade_panel_widgets = True
 
-        def _on_finished(applied):
+        action_name = 'symbol_editor.add' if add_symbol else 'symbol_editor.edit'
+        self._record_ui_hang_context(last_action=action_name, active_dialog='SymbolEditorDialog')
+
+        def _apply_result(candidate, expected_hash):
+            prev_preserve = self._preserving_trade_panel_widgets
+            if preserve:
+                self._preserving_trade_panel_widgets = True
             try:
-                if applied and on_applied is not None:
-                    on_applied()
+                return dialog.apply_edited_preview(candidate, expected_hash=expected_hash)
             finally:
                 self._preserving_trade_panel_widgets = prev_preserve
 
-        try:
-            started = dialog.open_edit_preview(
-                symbol_row=symbol_row,
-                add_symbol=add_symbol,
-                on_finished=_on_finished,
-            )
-        except Exception:
-            self._preserving_trade_panel_widgets = prev_preserve
-            raise
-        if not started:
-            self._preserving_trade_panel_widgets = prev_preserve
+        def _on_failed(error_message):
+            message = error_message or '参数预览已变化，品种修改未应用；请重新打开编辑。'
+            self.set_parameter_feedback(message)
+            self.window.show_home_feedback(message)
+
+        def _on_finished(applied):
+            self._record_ui_hang_context(last_action=action_name + '.closed', active_dialog='')
+            if applied and on_applied is not None:
+                on_applied()
+
+        dialog.open_edit_preview(
+            symbol_row=symbol_row,
+            add_symbol=add_symbol,
+            apply_result=_apply_result,
+            on_failed=_on_failed,
+            on_finished=_on_finished,
+        )
 
     def add_symbol(self):
         def _after_add():
@@ -5197,6 +5218,10 @@ class WorkbenchLayout:
 
     def render(self, view):
         self.rendered_view = view
+        self._record_ui_hang_context(
+            last_snapshot_ns=getattr(self.window, 'snapshot_published_ns', None),
+            last_snapshot_at=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+        )
         self.sync_runtime_profile(view)
         self.render_session_hours(view)
         orders = self.tables['orders']

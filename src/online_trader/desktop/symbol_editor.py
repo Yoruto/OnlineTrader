@@ -2,9 +2,9 @@
 from decimal import Decimal
 import re
 
-from PySide6.QtCore import QStringListModel, Qt, QTimer
-from PySide6.QtWidgets import (QCompleter, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QComboBox)
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from online_trader.configuration.editor import EditError, form_values, integer_text, number_text, profile_from_form
 from online_trader.configuration.symbol_csv import PRODUCT_NAMES, match_contract_catalog, resolve_contract, suggest_contracts
@@ -69,6 +69,20 @@ class SymbolEditorDialog(QDialog):
         field('code', '合约代码 *', source['code'], identity, '例如 cu2701、铜2701 或 SHFE.cu2701')
         self.contract_hint = QLabel('填写具体月份的合约，名称会自动补全。'); self.contract_hint.setWordWrap(True)
         self.contract_hint.setStyleSheet('color: #63738a;'); identity.addRow('', self.contract_hint)
+        self.suggestion_list = QListWidget()
+        self.suggestion_list.setObjectName('symbol_contract_suggestions')
+        self.suggestion_list.setAccessibleName('匹配合约列表')
+        self.suggestion_list.setFocusPolicy(Qt.NoFocus)
+        self.suggestion_list.setSelectionMode(QListWidget.SingleSelection)
+        self.suggestion_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.suggestion_list.setStyleSheet(
+            'QListWidget { border: 1px solid #d0d7e2; border-radius: 4px; background: #ffffff; }'
+            'QListWidget::item { padding: 4px 8px; }'
+            'QListWidget::item:hover { background: #eef4ff; }'
+            'QListWidget::item:selected { background: #dbeafe; color: #172438; }'
+        )
+        self.suggestion_list.hide()
+        identity.addRow('', self.suggestion_list)
         field('name', '品种名称 *', source['name'], identity, '自动补全后也可以自行修改')
         content.addLayout(identity)
         parameters = QGroupBox('交易参数'); form = QFormLayout(parameters); form.setVerticalSpacing(9)
@@ -108,21 +122,11 @@ class SymbolEditorDialog(QDialog):
         actions.addWidget(self.cancel_button); actions.addWidget(self.confirm_button); layout.addWidget(footer)
         self.cancel_button.clicked.connect(self.reject); self.confirm_button.clicked.connect(self.validate_symbol)
         self._auto_name = ''
-        self._catalog_model = QStringListModel(self)
-        self._catalog_completer = QCompleter(self._catalog_model, self)
-        self._catalog_completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
-        self._catalog_completer.setCaseSensitivity(Qt.CaseInsensitive)
-        self._catalog_completer.setMaxVisibleItems(MAX_CONTRACT_SUGGESTIONS)
-        # Attach via setWidget() instead of QLineEdit.setCompleter() so QCompleter does not
-        # install an automatic event filter that races with Windows IME composition events.
-        self._catalog_completer.setWidget(self.fields['code'])
-        self._popup_timer = QTimer(self)
-        self._popup_timer.setSingleShot(True)
-        self._popup_timer.setInterval(0)
-        self._popup_timer.timeout.connect(self._show_suggestion_popup)
-        self._catalog_completer.activated[str].connect(self._on_suggestion_activated)
+        self._suggestion_codes = []
+        self.suggestion_list.itemClicked.connect(self._on_suggestion_selected)
+        self.suggestion_list.itemActivated.connect(self._on_suggestion_selected)
         self.fields['code'].textChanged.connect(self._on_code_changed)
-        self.fields['code'].textEdited.connect(lambda text: self._refresh_contract_suggestions(text, popup=True))
+        self.fields['code'].textEdited.connect(self._refresh_contract_suggestions)
         self.fields['code'].editingFinished.connect(self._normalize_contract)
         self._sync_contract()
         fit_dialog(self, 620, 610)
@@ -157,62 +161,61 @@ class SymbolEditorDialog(QDialog):
         except TraderError:
             matches, _ = suggest_contracts(text, self._contract_catalog, limit=MAX_CONTRACT_SUGGESTIONS)
             if matches:
-                if matches != self._catalog_model.stringList():
-                    self._catalog_model.setStringList(matches)
-                self.contract_hint.setText(f'目录暂不可用（{code}），已生成 {len(matches)} 个常用月份供选择。')
+                self._set_suggestions(matches)
+                self.contract_hint.setText(f'目录暂不可用（{code}），已生成 {len(matches)} 个常用月份供点击选择。')
             else:
-                self.contract_hint.setText(f'合约目录加载失败（{code}），仍可输入简称后从下拉选择或手动填写完整代码。')
+                self._set_suggestions(())
+                self.contract_hint.setText(f'合约目录加载失败（{code}），仍可输入简称选择月份或手动填写完整代码。')
+
+    def _set_suggestions(self, matches):
+        codes = list(matches[:MAX_CONTRACT_SUGGESTIONS])
+        if codes != self._suggestion_codes:
+            self._suggestion_codes = codes
+            self.suggestion_list.clear()
+            for code in codes:
+                product = PRODUCT_NAMES.get(re.sub(r'\d+$', '', code), '')
+                label = f'{code}  ·  {product}' if product else code
+                item = QListWidgetItem(label)
+                item.setData(Qt.UserRole, code)
+                self.suggestion_list.addItem(item)
+        if codes:
+            row_height = self.suggestion_list.sizeHintForRow(0)
+            if row_height <= 0:
+                row_height = 28
+            visible_rows = min(len(codes), MAX_CONTRACT_SUGGESTIONS)
+            self.suggestion_list.setFixedHeight(row_height * visible_rows + 6)
+            self.suggestion_list.show()
+        else:
+            self.suggestion_list.hide()
 
     def _on_code_changed(self, text):
-        # QCompleter also changes the line edit during activation. Do not reset
-        # its model or reopen its popup while Qt is processing that selection.
         self._sync_contract()
 
-    def _on_suggestion_activated(self, text):
-        self._popup_timer.stop()
-        self.fields['code'].setText(text)
+    def _on_suggestion_selected(self, item):
+        if item is None:
+            return
+        code = item.data(Qt.UserRole) or item.text()
+        self._set_suggestions(())
+        self.fields['code'].setText(code)
         self._sync_contract()
-        self._catalog_completer.popup().hide()
 
-    def _show_suggestion_popup(self):
-        if not self.isVisible() or not self.fields['code'].hasFocus():
-            return
-        if not self._catalog_model.stringList():
-            self._catalog_completer.popup().hide()
-            return
-        try:
-            resolve_contract(self.fields['code'].text().strip())
-        except TraderError:
-            self._catalog_completer.setCompletionPrefix('')
-            self._catalog_completer.complete()
-        else:
-            self._catalog_completer.popup().hide()
-
-    def _refresh_contract_suggestions(self, text, *, popup=False):
+    def _refresh_contract_suggestions(self, text):
         try:
             resolve_contract(text.strip())
         except TraderError:
             pass
         else:
-            self._popup_timer.stop()
-            self._catalog_completer.popup().hide()
-            if self._catalog_model.stringList():
-                self._catalog_model.setStringList([])
+            self._set_suggestions(())
             return
 
         matches, from_catalog = suggest_contracts(text, self._contract_catalog, limit=MAX_CONTRACT_SUGGESTIONS)
-        if matches != self._catalog_model.stringList():
-            self._catalog_model.setStringList(matches)
+        self._set_suggestions(matches)
         if matches:
             if from_catalog:
-                self.contract_hint.setText(f'找到 {len(matches)} 个可选合约，可用上下键选择并按 Enter 确认。')
+                self.contract_hint.setText(f'找到 {len(matches)} 个可选合约，点击下方列表即可选中。')
             else:
-                self.contract_hint.setText(f'已匹配 {len(matches)} 个常用月份，可用上下键或点击下拉选择。')
-            if popup or self.fields['code'].hasFocus():
-                self._popup_timer.start()
+                self.contract_hint.setText(f'已匹配 {len(matches)} 个常用月份，点击下方列表即可选中。')
         else:
-            self._popup_timer.stop()
-            self._catalog_completer.popup().hide()
             if text.strip() and self._contract_catalog:
                 self.contract_hint.setText('当前目录没有匹配合约；可继续输入或手动填写完整代码。')
             elif text.strip() and self._catalog_loading:
@@ -222,7 +225,7 @@ class SymbolEditorDialog(QDialog):
         try: code = resolve_contract(self.fields['code'].text().strip())
         except TraderError:
             if not self._catalog_loading and not self._contract_catalog:
-                self.contract_hint.setText('支持品种简称（如 ag、白银）从下拉选月份，或直接输入完整代码。')
+                self.contract_hint.setText('支持品种简称（如 ag、白银）从下方列表选月份，或直接输入完整代码。')
             return None
         name = PRODUCT_NAMES.get(re.sub(r'\d+$', '', code), '')
         self.contract_hint.setText('已识别：' + code)

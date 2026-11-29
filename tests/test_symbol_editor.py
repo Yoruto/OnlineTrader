@@ -160,14 +160,16 @@ class SymbolEditorTests(unittest.TestCase):
         self.app.processEvents()
         dialog.fields['code'].setFocus()
         QTest.keyClicks(dialog.fields['code'], 'ag')
-        self.assertEqual(dialog._catalog_completer.maxVisibleItems(), 6)
-        self.assertEqual(len(dialog._catalog_model.stringList()), 6)
-        self.assertTrue(all(item.startswith('SHFE.ag') for item in dialog._catalog_model.stringList()))
+        codes = [dialog.suggestion_list.item(i).data(Qt.UserRole) for i in range(dialog.suggestion_list.count())]
+        self.assertEqual(len(codes), 6)
+        self.assertTrue(dialog.suggestion_list.isVisible())
+        self.assertTrue(all(item.startswith('SHFE.ag') for item in codes))
 
         catalog = [f'SHFE.ag2612', *(f'SHFE.ag270{m}' for m in range(1, 9)), 'SHFE.cu2701']
         dialog.set_contract_catalog(catalog)
+        codes = [dialog.suggestion_list.item(i).data(Qt.UserRole) for i in range(dialog.suggestion_list.count())]
         self.assertEqual(
-            dialog._catalog_model.stringList(),
+            codes,
             ['SHFE.ag2612', 'SHFE.ag2701', 'SHFE.ag2702', 'SHFE.ag2703', 'SHFE.ag2704', 'SHFE.ag2705'],
         )
 
@@ -182,28 +184,26 @@ class SymbolEditorTests(unittest.TestCase):
         QTest.keyClicks(code, 'ag')
         self.app.processEvents()
 
-        popup = dialog._catalog_completer.popup()
-        self.assertTrue(popup.isVisible())
-        index = popup.model().index(1, 0)
-        self.assertEqual(index.data(), 'SHFE.ag2701')
-        activated = []
-        dialog._catalog_completer.activated[str].connect(activated.append)
-        QTest.mouseClick(popup.viewport(), Qt.LeftButton, pos=popup.visualRect(index).center())
+        suggestion_list = dialog.suggestion_list
+        self.assertTrue(suggestion_list.isVisible())
+        item = suggestion_list.item(1)
+        self.assertEqual(item.data(Qt.UserRole), 'SHFE.ag2701')
+        rect = suggestion_list.visualItemRect(item)
+        QTest.mouseClick(suggestion_list.viewport(), Qt.LeftButton, pos=rect.center())
         self.app.processEvents()
 
-        self.assertEqual(activated, ['SHFE.ag2701'])
         self.assertEqual(code.text(), 'SHFE.ag2701')
         self.assertEqual(dialog.fields['name'].text(), '白银')
-        self.assertFalse(popup.isVisible())
+        self.assertFalse(suggestion_list.isVisible())
         self.assertIsNone(dialog.result_profile)  # Still requires form confirmation.
         dialog.set_contract_catalog(catalog + ['SHFE.ag2703'])
         self.app.processEvents()
-        self.assertFalse(popup.isVisible())
+        self.assertFalse(suggestion_list.isVisible())
         self.assertEqual(code.text(), 'SHFE.ag2701')
         dialog.fields['stop_offset'].setText('12')
         self.assertEqual(code.text(), 'SHFE.ag2701')
 
-    def test_contract_dropdown_keyboard_selection(self):
+    def test_contract_dropdown_item_activation_selects_and_closes(self):
         dialog = self.dialog()
         dialog.set_contract_catalog(['SHFE.ag2612', 'SHFE.ag2701', 'SHFE.ag2702'])
         dialog.show()
@@ -212,17 +212,15 @@ class SymbolEditorTests(unittest.TestCase):
         code.setFocus()
         QTest.keyClicks(code, 'ag')
         self.app.processEvents()
-        popup = dialog._catalog_completer.popup()
-        self.assertTrue(popup.isVisible())
-        QTest.keyClick(popup, Qt.Key_Down)
-        index = popup.currentIndex()
-        self.assertTrue(index.isValid())
-        expected = index.data()
-        QTest.keyClick(popup, Qt.Key_Return)
+        suggestion_list = dialog.suggestion_list
+        self.assertTrue(suggestion_list.isVisible())
+        item = suggestion_list.item(1)
+        self.assertIsNotNone(item)
+        dialog._on_suggestion_selected(item)
         self.app.processEvents()
-        self.assertEqual(code.text(), expected)
+        self.assertEqual(code.text(), 'SHFE.ag2701')
         self.assertEqual(dialog.fields['name'].text(), '白银')
-        self.assertFalse(popup.isVisible())
+        self.assertFalse(suggestion_list.isVisible())
         self.assertIsNone(dialog.result_profile)
 
     def test_complete_contract_input_does_not_keep_popup_open(self):
@@ -236,7 +234,7 @@ class SymbolEditorTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(code.text(), 'ag2701')
         self.assertEqual(dialog.fields['name'].text(), '白银')
-        self.assertFalse(dialog._catalog_completer.popup().isVisible())
+        self.assertFalse(dialog.suggestion_list.isVisible())
 
     def test_runtime_symbol_limit_enforces_eleven_contracts(self):
         settings = self.profile.to_settings()
@@ -252,6 +250,33 @@ class SymbolEditorTests(unittest.TestCase):
         dialog.fields['code'].setText('ag2702')
         self.assertFalse(dialog.validate_symbol())
         self.assertIn('11', dialog.error_label.text())
+
+    def test_open_edit_preview_reports_config_conflict_to_caller(self):
+        settings = SettingsDialog(baseline_loader=lambda: (self.profile, {}))
+        self.windows.append(settings)
+        failures = []
+        finished = []
+
+        def conflict_exec(dialog):
+            from online_trader.configuration.dsv import DsvProfile
+            s1 = settings.profile.to_settings()
+            s1['trade']['max_volume'] = 12
+            settings.set_preview_profile(DsvProfile.from_settings(s1))
+            s2 = self.profile.to_settings()
+            s2['trade']['max_volume'] = 15
+            dialog.result_profile = DsvProfile.from_settings(s2)
+            return QDialog.Accepted
+
+        with patch.object(SymbolEditorDialog, 'exec', conflict_exec):
+            started = settings.open_edit_preview(
+                add_symbol=True,
+                on_failed=failures.append,
+                on_finished=finished.append,
+            )
+        self.assertFalse(started)
+        self.assertEqual(finished, [False])
+        self.assertEqual(len(failures), 1)
+        self.assertIn('E_CONFIG_CONFLICT', failures[0])
 
 
 if __name__ == '__main__': unittest.main()

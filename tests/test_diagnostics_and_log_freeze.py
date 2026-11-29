@@ -266,6 +266,7 @@ class LogTailAndUiHangMonitorTests(unittest.TestCase):
                 cooldown_s=0.5,
                 log_dir_getter=lambda: run_dir,
             )
+            monitor.update_context(current_page='品种参数', active_dialog='SymbolEditorDialog')
             monitor.start()
             try:
                 time.sleep(0.14)
@@ -282,6 +283,12 @@ class LogTailAndUiHangMonitorTests(unittest.TestCase):
             self.assertIn('UI_HANG_RECOVERED', events)
             detected = next(row for row in records if row['event'] == 'UI_HANG_DETECTED')
             self.assertTrue(detected['stack'])
+            self.assertTrue(detected['last_heartbeat_at'])
+            self.assertEqual(detected['context']['current_page'], '品种参数')
+            self.assertEqual(detected['context']['active_dialog'], 'SymbolEditorDialog')
+            fault_file = run_dir / 'ui-hang-faulthandler.log'
+            self.assertTrue(fault_file.is_file())
+            self.assertIn('UI_HANG_DETECTED', fault_file.read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':
