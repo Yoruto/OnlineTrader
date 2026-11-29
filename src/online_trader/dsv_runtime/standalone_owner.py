@@ -140,6 +140,9 @@ class StandaloneDsvOwner:
             state['maintenance_completion'] = copy.deepcopy(self.maintenance_completion)
         if self.config_recovery_notice is not None:
             state['config_recovery_notice'] = copy.deepcopy(self.config_recovery_notice)
+        algo_supervisor = getattr(self.session, '_algo_supervisor', None)
+        if algo_supervisor is not None:
+            state['algorithm_execution'] = algo_supervisor.status_summary()
         state['responsibility_summary'] = evaluate_responsibility(
             state,
             strategy_intent=self.strategy_intent,
@@ -644,7 +647,7 @@ class StandaloneDsvOwner:
 
 
 def create_standalone_owner(database, *, binding, connection, profile, calendar, clock,
-                            configuration_revision):
+                            configuration_revision, algo_supervisor=None):
     binding.validate()
     grant = getattr(connection, 'grant', None)
     schema = None if grant is None else grant.value.get('schema_version')
@@ -669,7 +672,7 @@ def create_standalone_owner(database, *, binding, connection, profile, calendar,
     session = DsvSession(
         database, profile=profile, port=adapter, _execution_lock=binding.account_lock,
         _owner_binding=binding, account_key=binding.account_key, provider=binding.provider,
-        trading_day=grant.value['trading_day'])
+        trading_day=grant.value['trading_day'], algo_supervisor=algo_supervisor)
     # A complete broker baseline is still processed through the first native
     # frame.  Construction never grants entry authority.
     session.disconnect('STANDALONE_OWNER_CREATED_DISARMED')

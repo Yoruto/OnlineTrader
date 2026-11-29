@@ -2260,11 +2260,21 @@ class DsvSdkAdapter:
                     opp = None if live_tick is None else live_tick.get('ask1' if buy else 'bid1')
                     ref_price = opp if price_value(opp) is not None else (
                         None if live_tick is None else live_tick.get('last'))
-                    price_still_safe = (
-                        live_tick is not None
-                        and legal_price(live_tick, limit_dec) == effect['limit_price']
-                        and price_value(ref_price) is not None
-                        and (Decimal(ref_price) <= limit_dec if buy else Decimal(ref_price) >= limit_dec))
+                    if effect.get('price_intent') == 'PASSIVE':
+                        # Passive queue orders must remain legal and must not accidentally cross
+                        # the opposite side if the book moves favorably before submission.
+                        price_still_safe = (
+                            live_tick is not None
+                            and legal_price(live_tick, limit_dec) == effect['limit_price']
+                            and price_value(opp) is not None
+                            and (limit_dec <= Decimal(opp) if buy else limit_dec >= Decimal(opp))
+                        )
+                    else:
+                        price_still_safe = (
+                            live_tick is not None
+                            and legal_price(live_tick, limit_dec) == effect['limit_price']
+                            and price_value(ref_price) is not None
+                            and (Decimal(ref_price) <= limit_dec if buy else Decimal(ref_price) >= limit_dec))
                     if not price_still_safe:
                         rejection_reason = 'QUOTE_REVISION_CHANGED'
                         raise TraderError('E_QUOTE_REVISION_CHANGED',

@@ -24,9 +24,14 @@ resources = [
     for path in sorted(resource_root.rglob('*'))
     if path.is_file() and path != resource_root / 'dsv-baseline-20261109.json'
 ]
+optional_algo_src = root / 'optional/algo_execution/src'
+optional_pathex = [str(optional_algo_src)] if optional_algo_src.is_dir() else []
+optional_hiddenimports = ['online_trader_algo_execution', 'online_trader_algo_execution.adaptive'] if optional_algo_src.is_dir() else []
+
 analysis = Analysis(
     [str(release / 'entry.py')],
-    pathex=[str(root / 'src')],
+    pathex=[str(root / 'src')] + optional_pathex,
+    hiddenimports=optional_hiddenimports,
     datas=resources
           + [(str(package / path), str(Path('online_trader', path).parent)) for path in fingerprinted_sources]
           + collect_data_files('tqsdk') + copy_metadata('tqsdk'),

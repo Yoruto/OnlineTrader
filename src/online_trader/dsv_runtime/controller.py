@@ -20,6 +20,11 @@ from online_trader.dsv_runtime.target_execution import (
     effective_position_target,
 )
 from online_trader.errors import TraderError, exception_record
+from online_trader.execution.algorithm_port import (
+    ActiveOrderSummary,
+    ExecutionSnapshot,
+    TickObservation,
+)
 from online_trader.execution.close_routes import close_routes, replay_lots
 
 
@@ -128,10 +133,11 @@ def _clamp_to_limits(tick, raw):
 
 
 class ExplicitOrderController:
-    def __init__(self, scope, journal, port):
+    def __init__(self, scope, journal, port, *, algo_supervisor=None):
         self.scope = scope
         self.journal = journal
         self.port = port
+        self._algo_supervisor = algo_supervisor
         self._diagnostics = OrderDiagnosticTracker(account_key=scope.get('account_key'))
 
     def _diag(self):
@@ -549,7 +555,7 @@ class ExplicitOrderController:
                                                      'new_fill_qty': order['filled_qty'] + qty})
         return position
 
-    def new_order(self, state, position, market, effect, qty, price, offset):
+    def new_order(self, state, position, market, effect, qty, price, offset, *, price_intent=None):
         child_id = 'child-' + uuid4().hex
         opening = effect == 'OPEN'
         side = 'BUY' if (position['direction'] == 'LONG') == opening else 'SELL'
@@ -560,6 +566,8 @@ class ExplicitOrderController:
                            parent_child_order_id=parent, ordinal=len(chain) + 1,
                            native_offset=offset, native_trading_day=state['trading_day']).to_dict()
         order.update(contract_id=contract, direction=side, position_id=position['id'], native_id=None, cancel_reason=None)
+        if price_intent is not None:
+            order['price_intent'] = price_intent
         if not opening:
             order['exit_revision'] = position.get('exit_revision', 0)
         tick = market.get('tick')
@@ -567,7 +575,9 @@ class ExplicitOrderController:
             order['quote_at'] = tick['native_time']
         state['orders'][child_id] = order
         position['children'].append(child_id)
-        effect_record = self._prepare(order, 'SEND', quantity=qty, limit_price=price, native_offset=offset, direction=side)
+        extra = {'price_intent': price_intent} if price_intent is not None else {}
+        effect_record = self._prepare(order, 'SEND', quantity=qty, limit_price=price, native_offset=offset,
+                                      direction=side, **extra)
         self._diag().emit(
             'ORDER_PREPARED',
             level=logging.INFO,
@@ -1162,6 +1172,112 @@ class ExplicitOrderController:
                     break
         return effects, True
 
+    def _evaluate_algo_open(self, state, position, market, accounting, outstanding, wall_time):
+        """Consult the optional algorithm supervisor for ordinary OPEN targets only.
+
+        Returns ``(validated_proposal, resolved_cfg, now_mono_ns)`` when the
+        algorithm path applies, or ``(None, None, None)`` to stay on the native
+        execution path without side effects.
+        """
+        supervisor = getattr(self, '_algo_supervisor', None)
+        if supervisor is None or not supervisor.active:
+            return None, None, None
+        if position.get('exit_target') is not None or position.get('entry_stopped'):
+            return None, None, None
+        contract_id = market['contract_id']
+        resolved_cfg = supervisor.config.resolve_for_contract(contract_id)
+        if not resolved_cfg.enabled:
+            return None, None, None
+        tick = market.get('tick')
+        if tick is None:
+            return None, None, None
+        target_id = position.get('target_id', position['id'])
+        target_revision = int(position.get('target_revision', 1))
+        if supervisor.is_plan_faulted(target_id, target_revision) is not None:
+            position['algo_execution_active'] = False
+            return None, None, None
+
+        now_mono_ns = (
+            int(state['monotonic_ms']) * 1_000_000
+            if state.get('monotonic_ms') is not None
+            else time.monotonic_ns()
+        )
+        obs = TickObservation(
+            mono_ns=now_mono_ns,
+            last=None if tick.get('last') is None else str(tick.get('last')),
+            bid1=None if tick.get('bid1') is None else str(tick.get('bid1')),
+            ask1=None if tick.get('ask1') is None else str(tick.get('ask1')),
+        )
+        recent = supervisor.record_tick(contract_id, obs)
+        started_mono_ns, initial_remaining = supervisor.ensure_plan_tracking(
+            target_id,
+            target_revision,
+            now_mono_ns=now_mono_ns,
+            initial_remaining_qty=accounting.needed_qty + accounting.pending_qty,
+        )
+        perm = market.get('market_permission') or {}
+        quote_obs = market.get('quote_observation') or {}
+        quote_fresh = quote_obs.get('age_quality', 'VALID') == 'VALID'
+        side = 'BUY' if position['direction'] == 'LONG' else 'SELL'
+        active_summaries = tuple(
+            ActiveOrderSummary(
+                child_order_id=order['child_order_id'],
+                direction=order['direction'],
+                limit_price=str(order['limit_price']),
+                original_qty=int(order['original_qty']),
+                filled_qty=int(order['filled_qty']),
+                send_state=str(order['send_state']),
+                cancel_pending=bool(order.get('cancel_status')),
+            )
+            for order in outstanding
+        )
+        snapshot = ExecutionSnapshot(
+            target_id=target_id,
+            target_revision=target_revision,
+            contract_id=contract_id,
+            direction=side,
+            effect='OPEN',
+            execution_category='ORDINARY_OPEN',
+            target_qty=accounting.target_qty,
+            confirmed_qty=accounting.confirmed_qty,
+            pending_qty=accounting.pending_qty,
+            needed_qty=accounting.needed_qty,
+            uncertain_qty=len(accounting.uncertain_children),
+            has_cancel_pending=bool(accounting.cancel_pending_children),
+            active_orders=active_summaries,
+            tick_size=None if tick.get('tick_size') is None else str(tick.get('tick_size')),
+            bid1=obs.bid1,
+            ask1=obs.ask1,
+            last=obs.last,
+            lower_limit=None if tick.get('lower_limit') is None else str(tick.get('lower_limit')),
+            upper_limit=None if tick.get('upper_limit') is None else str(tick.get('upper_limit')),
+            quote_fresh=quote_fresh,
+            quote_revision=tick.get('native_quote_stamp'),
+            continuous_matching=bool(perm.get('continuous_matching', True)),
+            allow_new_order=bool(market.get('allow_new_entry', market.get('allow_new_order', True))),
+            theory_price=None if position.get('theory') is None else str(position.get('theory')),
+            strategy_price_cap=None if position.get('cap') is None else str(position.get('cap')),
+            plan_initial_remaining_qty=initial_remaining,
+            plan_started_mono_ns=started_mono_ns,
+            now_mono_ns=now_mono_ns,
+            min_order_qty=int(market.get('min_order_qty', 1)),
+            max_order_qty=int(market.get('max_order_qty', 2_147_483_647)),
+            config=resolved_cfg,
+            recent_ticks=recent,
+            trading_day=state.get('trading_day'),
+            session_id=state.get('session_id'),
+        )
+        validated = supervisor.evaluate(snapshot)
+        if validated.accepted:
+            position['algo_execution_active'] = True
+            position['algo_execution_reason'] = validated.reason_code
+            return validated, resolved_cfg, now_mono_ns
+        # On runtime exception or rejection, disable algorithm for this plan
+        # without clearing pending/UNKNOWN responsibility.
+        position['algo_execution_active'] = False
+        position['algo_execution_reason'] = validated.reason_code
+        return None, None, None
+
     def plan_priced_effects(self, state, row, market, wall_time):
         if row.get('detached_positions'):
             return self.plan_detached(state, row, market, wall_time)
@@ -1199,7 +1315,19 @@ class ExplicitOrderController:
             outstanding = [order for order in previous if not terminal(order)]
             accounting = self.target_accounting(state, position, effect)
             needed = accounting.needed_qty
-            desired = self._desired(position, market, effect, wall_time)
+            algo_proposal = None
+            algo_cfg = None
+            algo_now_mono_ns = None
+            price_intent = None
+            if opening:
+                algo_proposal, algo_cfg, algo_now_mono_ns = self._evaluate_algo_open(
+                    state, position, market, accounting, outstanding, wall_time,
+                )
+            if algo_proposal is not None:
+                desired = algo_proposal.limit_price
+                price_intent = algo_proposal.price_intent
+            else:
+                desired = self._desired(position, market, effect, wall_time)
             repricing = False
             can_reprice = (
                 proven_position
@@ -1207,6 +1335,15 @@ class ExplicitOrderController:
                 and market.get('allow_cancel', True)
                 and (market.get('market_permission') or {}).get('continuous_matching', True)
             )
+            if can_reprice and algo_proposal is not None and algo_cfg is not None:
+                target_id = position.get('target_id', position['id'])
+                target_revision = int(position.get('target_revision', 1))
+                can_reprice = self._algo_supervisor.can_reprice_now(
+                    target_id,
+                    target_revision,
+                    now_mono_ns=algo_now_mono_ns,
+                    min_interval_ms=algo_cfg.min_reprice_interval_ms,
+                )
             if can_reprice:
                 for order in outstanding:
                     pending = order['original_qty'] - order['filled_qty']
@@ -1223,6 +1360,12 @@ class ExplicitOrderController:
                         effects.append(request)
                         repricing = True
                         position['execution_reason'] = 'PRICE_REPRICE_REQUIRED'
+                        if algo_proposal is not None and self._algo_supervisor is not None:
+                            self._algo_supervisor.mark_repriced(
+                                position.get('target_id', position['id']),
+                                int(position.get('target_revision', 1)),
+                                now_mono_ns=algo_now_mono_ns,
+                            )
             if not proven_position:
                 position['execution_reason'] = 'POSITION_CHANGED'
                 diag.observe_block(
@@ -1309,9 +1452,17 @@ class ExplicitOrderController:
                             needed_qty=needed)
                         continue
             if opening:
+                open_qty = needed if algo_proposal is None else min(needed, algo_proposal.release_qty)
+                if open_qty <= 0:
+                    continue
                 diag.observe_block(block_key, active=False, contract_id=contract_id,
                                    position_id=position['id'], effect=effect)
-                effects.append(self.new_order(state, position, market, effect, needed, desired, 'OPEN'))
+                effects.append(
+                    self.new_order(
+                        state, position, market, effect, open_qty, desired, 'OPEN',
+                        price_intent=price_intent,
+                    )
+                )
             else:
                 routes = self._reduction_routes(state, position, market, needed)
                 if routes:

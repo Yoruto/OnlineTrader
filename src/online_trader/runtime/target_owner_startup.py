@@ -203,10 +203,14 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                     'offset_changes': preparation['offset_changes'],
                     'entry_authority': 'DISARMED',
                 }), output / 'auto-offsets-completed.json')
+        from online_trader.execution.algorithm_loader import AlgorithmExecutionSupervisor
+        runtime_root = getattr(configured_store, 'directory', None)
+        algo_supervisor = AlgorithmExecutionSupervisor.from_runtime_root(runtime_root)
         owner = create_standalone_owner(
             session_storage.ledger, binding=binding, connection=connection,
             profile=profile, calendar=calendar, clock=clock,
-            configuration_revision=configuration_revision)
+            configuration_revision=configuration_revision,
+            algo_supervisor=algo_supervisor)
         if diagnostic_sink is not None:
             trackers = (
                 getattr(owner.session, '_diagnostics', None),

@@ -81,7 +81,7 @@ class DsvSession:
     """Public synchronous offline runtime. Pass complete scoped snapshots and ordered native changes."""
 
     def __init__(self, database, *, account_key, provider, trading_day, profile, port, _execution_lock=None,
-                 _owner_binding=None):
+                 _owner_binding=None, algo_supervisor=None):
         identifier(account_key)
         offline = account_key.startswith('DEV:') and provider == 'OFFLINE' and not isinstance(port, OnlineSimulationPort)
         if not offline:
@@ -142,7 +142,10 @@ class DsvSession:
                 position = row['position']
                 if position is not None and 'fills' not in position:
                     position.update(open_day=trading_day, legacy_owned=position['owned'], fills=[])
-            self._controller = ExplicitOrderController(self._scope, self._journal, port)
+            self._algo_supervisor = algo_supervisor
+            self._controller = ExplicitOrderController(
+                self._scope, self._journal, port, algo_supervisor=algo_supervisor,
+            )
             self._diagnostics = OrderDiagnosticTracker(
                 account_key=account_key,
                 boot_id=_owner_binding.boot_id if isinstance(_owner_binding, StandaloneOwnerBinding) else None,
@@ -1895,14 +1898,18 @@ class DsvSession:
                 return [close]
         if position['entry_filled'] and not row.get('night_had_open_fill') and is_night_session(_utc(market['session_open'])):
             row['night_had_open_fill'] = True
-        if position['entry_filled'] and not position.get('entry_slip_checked'):
+        pre_exempt_slip = bool(position.get('entry_slip_checked') and 'entry_slip_checked_qty' not in position)
+        if (position['entry_filled'] and not pre_exempt_slip and not position.get('entry_slip_aborted')
+                and position['entry_filled'] > int(position.get('entry_slip_checked_qty', 0))):
             position['entry_slip_checked'] = True
+            position['entry_slip_checked_qty'] = int(position['entry_filled'])
             if self._trade['entry_slip_abort'] and position['exit_target'] != 0:
                 actual = float(position['entry_notional']) / position['entry_filled']
                 theory = float(position['theory'])
                 slip = actual - theory if position['direction'] == 'LONG' else theory - actual
                 cap = max(2.0, float(position['stop']) * float(self._trade['entry_slip_abort_ratio']))
                 if slip > cap:
+                    position['entry_slip_aborted'] = True
                     tighten_target(position, 0)
                     position['rollback_exit'] = {'reason': 'ADVERSE_SLIPPAGE', 'at': frame['wall_time'],
                                                  'price': None, 'slip': str(slip)}
@@ -1924,7 +1931,9 @@ class DsvSession:
                     position['entry_stopped'] = True
                     timing.retire(position, 'passive_wait', 'price_context')
                     return [{'reason': 'ENTRY_CONFIRM_TIMEOUT', 'rule_ids': ['D12']}]
-                if position['mode'] == 'PASSIVE' and timing.due(position, 'passive_wait', position['id'], consume=True):
+                if (position['mode'] == 'PASSIVE'
+                        and not position.get('algo_execution_active')
+                        and timing.due(position, 'passive_wait', position['id'], consume=True)):
                     position.update(mode='CAP', context_at=str(timing.sample.utc.timestamp()))
                     position.pop('price_context_expired', None)
                     timing.arm(position, 'price_context', position['id'], 90, strict=True)
