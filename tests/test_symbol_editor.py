@@ -252,28 +252,28 @@ class SymbolEditorTests(unittest.TestCase):
         self.assertIn('11', dialog.error_label.text())
 
     def test_open_edit_preview_reports_config_conflict_to_caller(self):
+        from online_trader.configuration.dsv import DsvProfile
         settings = SettingsDialog(baseline_loader=lambda: (self.profile, {}))
         self.windows.append(settings)
         failures = []
         finished = []
 
-        def conflict_exec(dialog):
-            from online_trader.configuration.dsv import DsvProfile
-            s1 = settings.profile.to_settings()
-            s1['trade']['max_volume'] = 12
-            settings.set_preview_profile(DsvProfile.from_settings(s1))
-            s2 = self.profile.to_settings()
-            s2['trade']['max_volume'] = 15
-            dialog.result_profile = DsvProfile.from_settings(s2)
-            return QDialog.Accepted
+        started = settings.open_edit_preview(
+            add_symbol=True,
+            on_failed=failures.append,
+            on_finished=finished.append,
+        )
+        self.assertTrue(started)
+        editor = settings._symbol_editor
+        self.assertIsNotNone(editor)
 
-        with patch.object(SymbolEditorDialog, 'exec', conflict_exec):
-            started = settings.open_edit_preview(
-                add_symbol=True,
-                on_failed=failures.append,
-                on_finished=finished.append,
-            )
-        self.assertFalse(started)
+        s1 = settings.profile.to_settings()
+        s1['trade']['max_volume'] = 12
+        settings.set_preview_profile(DsvProfile.from_settings(s1))
+
+        editor.fields['code'].setText('ag2702')
+        self.assertTrue(editor.validate_symbol())
+        self.app.processEvents()
         self.assertEqual(finished, [False])
         self.assertEqual(len(failures), 1)
         self.assertIn('E_CONFIG_CONFLICT', failures[0])

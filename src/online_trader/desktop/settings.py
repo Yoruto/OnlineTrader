@@ -441,15 +441,6 @@ class SettingsDialog(QDialog):
                 on_finished(applied)
             return applied
 
-        # Compatibility shim: if a test monkey-patches SymbolEditorDialog.exec, run it synchronously.
-        if type(dialog).exec is not QDialog.exec:
-            result_code = QDialog.Rejected
-            try:
-                result_code = dialog.exec()
-            finally:
-                applied = _complete(result_code)
-            return bool(applied)
-
         dialog.finished.connect(_complete)
         dialog.open()
         return True

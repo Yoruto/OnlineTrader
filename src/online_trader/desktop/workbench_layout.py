@@ -3387,7 +3387,7 @@ class WorkbenchLayout:
 
         def _on_failed(error_message):
             message = error_message or '参数预览已变化，品种修改未应用；请重新打开编辑。'
-            self.set_parameter_feedback(message)
+            self.set_parameter_feedback(message, error=True)
             self.window.show_home_feedback(message)
 
         def _on_finished(applied):
@@ -3395,13 +3395,19 @@ class WorkbenchLayout:
             if applied and on_applied is not None:
                 on_applied()
 
-        dialog.open_edit_preview(
-            symbol_row=symbol_row,
-            add_symbol=add_symbol,
-            apply_result=_apply_result,
-            on_failed=_on_failed,
-            on_finished=_on_finished,
-        )
+        try:
+            started = dialog.open_edit_preview(
+                symbol_row=symbol_row,
+                add_symbol=add_symbol,
+                apply_result=_apply_result,
+                on_failed=_on_failed,
+                on_finished=_on_finished,
+            )
+        except Exception:
+            self._record_ui_hang_context(last_action=action_name + '.error', active_dialog='')
+            raise
+        if not started:
+            self._record_ui_hang_context(last_action=action_name + '.aborted', active_dialog='')
 
     def add_symbol(self):
         def _after_add():
@@ -5219,8 +5225,8 @@ class WorkbenchLayout:
     def render(self, view):
         self.rendered_view = view
         self._record_ui_hang_context(
-            last_snapshot_ns=getattr(self.window, 'snapshot_published_ns', None),
-            last_snapshot_at=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+            last_snapshot_published_ns=getattr(self.window, 'snapshot_published_ns', None),
+            last_snapshot_rendered_at=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
         )
         self.sync_runtime_profile(view)
         self.render_session_hours(view)

@@ -171,8 +171,8 @@ class UiHangMonitor:
             'context': context,
             'stack': ''.join(stack[-16:]),
         }
-        self._emit(payload, level=logging.WARNING)
         self._dump_faulthandler(detected_at=detected_at, dump_index=dump_index, stall_ms=stall_ms, context=context)
+        self._emit(payload, level=logging.WARNING)
 
     def _dump_faulthandler(self, *, detected_at: str, dump_index: int, stall_ms: int, context: dict) -> None:
         if self._log_dir_getter is None:
@@ -203,19 +203,19 @@ class UiHangMonitor:
     def _emit(self, payload: dict, *, level: int) -> None:
         try:
             line = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-            self._logger.log(level, line)
         except Exception:
             return
-        if self._log_dir_getter is None:
-            return
+        if self._log_dir_getter is not None:
+            try:
+                directory = self._log_dir_getter()
+                if directory is not None:
+                    path = Path(directory)
+                    if path.is_dir():
+                        with (path / 'ui-hang-diagnostics.jsonl').open('a', encoding='utf-8') as stream:
+                            stream.write(line + '\n')
+            except Exception:
+                pass
         try:
-            directory = self._log_dir_getter()
-            if directory is None:
-                return
-            path = Path(directory)
-            if not path.is_dir():
-                return
-            with (path / 'ui-hang-diagnostics.jsonl').open('a', encoding='utf-8') as stream:
-                stream.write(line + '\n')
+            self._logger.log(level, line)
         except Exception:
             pass

@@ -290,6 +290,37 @@ class LogTailAndUiHangMonitorTests(unittest.TestCase):
             self.assertTrue(fault_file.is_file())
             self.assertIn('UI_HANG_DETECTED', fault_file.read_text(encoding='utf-8'))
 
+    def test_ui_hang_monitor_still_dumps_when_logger_raises(self):
+        import json
+        from online_trader.desktop.ui_hang_monitor import UiHangMonitor
+
+        class _FailingLogger:
+            def log(self, *_args, **_kwargs):
+                raise RuntimeError('logger lock failure')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            monitor = UiHangMonitor(
+                threshold_s=0.05,
+                poll_interval_s=0.02,
+                cooldown_s=0.5,
+                log_dir_getter=lambda: run_dir,
+                logger=_FailingLogger(),
+            )
+            monitor.start()
+            try:
+                time.sleep(0.12)
+                self.assertGreaterEqual(monitor.dump_count, 1)
+            finally:
+                monitor.stop()
+
+            fault_file = run_dir / 'ui-hang-faulthandler.log'
+            diag_file = run_dir / 'ui-hang-diagnostics.jsonl'
+            self.assertTrue(fault_file.is_file())
+            self.assertTrue(diag_file.is_file())
+            records = [json.loads(line) for line in diag_file.read_text(encoding='utf-8').splitlines() if line.strip()]
+            self.assertTrue(any(row['event'] == 'UI_HANG_DETECTED' for row in records))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -217,6 +217,14 @@ class RuntimeWorkbenchTests(unittest.TestCase):
             },
         }
 
+    def _add_silver_via_open(self, window, code='ag2702'):
+        window.dashboard.add_symbol()
+        editor = window.dashboard.parameter_dialog()._symbol_editor
+        self.assertIsNotNone(editor)
+        editor.fields['code'].setText(code)
+        self.assertTrue(editor.validate_symbol())
+        self.app.processEvents()
+
     def test_runtime_view_syncs_effective_profile_without_overwriting_unsaved_draft(self):
         base = single_contract_profile()
         root = self._portable_runtime_root(base)
@@ -226,13 +234,7 @@ class RuntimeWorkbenchTests(unittest.TestCase):
         self.assertEqual([row['code'] for row in window.dashboard.symbols], ['DCE.p2701'])
         self.assertEqual(window.dashboard.symbol_grid.rowCount(), 1)
 
-        def accept_silver(dialog):
-            dialog.fields['code'].setText('ag2702')
-            self.assertTrue(dialog.validate_symbol())
-            return QDialog.Accepted
-
-        with patch.object(SymbolEditorDialog, 'exec', accept_silver):
-            window.dashboard.add_symbol()
+        self._add_silver_via_open(window)
         self.assertEqual(window.dashboard.symbol_grid.rowCount(), 2)
         self.assertIn('SHFE.ag2702', window.dashboard.symbol_preview_state.text())
 
@@ -255,13 +257,7 @@ class RuntimeWorkbenchTests(unittest.TestCase):
             time.monotonic_ns(),
         )
 
-        def accept_silver(dialog):
-            dialog.fields['code'].setText('ag2702')
-            self.assertTrue(dialog.validate_symbol())
-            return QDialog.Accepted
-
-        with patch.object(SymbolEditorDialog, 'exec', accept_silver):
-            window.dashboard.add_symbol()
+        self._add_silver_via_open(window)
         self.assertTrue(window.dashboard.has_unsaved_symbol_changes())
 
         submitted = []
@@ -321,13 +317,7 @@ class RuntimeWorkbenchTests(unittest.TestCase):
             time.monotonic_ns(),
         )
 
-        def accept_silver(dialog):
-            dialog.fields['code'].setText('ag2702')
-            self.assertTrue(dialog.validate_symbol())
-            return QDialog.Accepted
-
-        with patch.object(SymbolEditorDialog, 'exec', accept_silver):
-            window.dashboard.add_symbol()
+        self._add_silver_via_open(window)
 
         class _ClickSaveNextBoot:
             Icon = QMessageBox.Icon
@@ -387,13 +377,7 @@ class RuntimeWorkbenchTests(unittest.TestCase):
         self.addCleanup(lambda w=window: self._cleanup_runtime_window(w))
         window._runtime_client_store.apply(self._state_from_profile(base), {'generation': 'g1', 'sequence': '1', 'digest': 'a' * 64}, time.monotonic_ns())
 
-        def accept_silver(dialog):
-            dialog.fields['code'].setText('ag2702')
-            self.assertTrue(dialog.validate_symbol())
-            return QDialog.Accepted
-
-        with patch.object(SymbolEditorDialog, 'exec', accept_silver):
-            window.dashboard.add_symbol()
+        self._add_silver_via_open(window)
         # Removing DCE.p2701 turns the draft into a replacement rather than a pure live addition.
         window.dashboard.symbol_grid.selectRow(0)
         with patch('online_trader.desktop.workbench_layout.QMessageBox.question', return_value=QMessageBox.Yes):
@@ -483,13 +467,7 @@ class RuntimeWorkbenchTests(unittest.TestCase):
             time.monotonic_ns(),
         )
 
-        def accept_silver(dialog):
-            dialog.fields['code'].setText('ag2702')
-            self.assertTrue(dialog.validate_symbol())
-            return QDialog.Accepted
-
-        with patch.object(SymbolEditorDialog, 'exec', accept_silver):
-            window.dashboard.add_symbol()
+        self._add_silver_via_open(window)
         window.dashboard.symbol_grid.selectRow(0)
         with patch('online_trader.desktop.workbench_layout.QMessageBox.question', return_value=QMessageBox.Yes):
             window.dashboard.remove_selected_symbols()
