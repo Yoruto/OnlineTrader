@@ -1218,6 +1218,19 @@ class ExplicitOrderController:
         perm = market.get('market_permission') or {}
         quote_obs = market.get('quote_observation') or {}
         quote_fresh = quote_obs.get('age_quality', 'VALID') == 'VALID'
+        continuous_matching = bool(perm.get('continuous_matching', True))
+        allow_new_order = bool(market.get('allow_new_entry', market.get('allow_new_order', True)))
+        slice_ms = max(
+            1_000,
+            (resolved_cfg.twap_duration_seconds * 1_000) // max(1, resolved_cfg.twap_slices),
+        )
+        active_elapsed_ms = supervisor.advance_active_elapsed_ms(
+            target_id,
+            target_revision,
+            now_mono_ns=now_mono_ns,
+            can_advance=(allow_new_order and continuous_matching and quote_fresh),
+            max_step_ms=min(5_000, max(500, slice_ms // 2)),
+        )
         side = 'BUY' if position['direction'] == 'LONG' else 'SELL'
         active_summaries = tuple(
             ActiveOrderSummary(
@@ -1253,8 +1266,8 @@ class ExplicitOrderController:
             upper_limit=None if tick.get('upper_limit') is None else str(tick.get('upper_limit')),
             quote_fresh=quote_fresh,
             quote_revision=tick.get('native_quote_stamp'),
-            continuous_matching=bool(perm.get('continuous_matching', True)),
-            allow_new_order=bool(market.get('allow_new_entry', market.get('allow_new_order', True))),
+            continuous_matching=continuous_matching,
+            allow_new_order=allow_new_order,
             theory_price=None if position.get('theory') is None else str(position.get('theory')),
             strategy_price_cap=None if position.get('cap') is None else str(position.get('cap')),
             plan_initial_remaining_qty=initial_remaining,
@@ -1263,6 +1276,7 @@ class ExplicitOrderController:
             min_order_qty=int(market.get('min_order_qty', 1)),
             max_order_qty=int(market.get('max_order_qty', 2_147_483_647)),
             config=resolved_cfg,
+            active_elapsed_ms=active_elapsed_ms,
             recent_ticks=recent,
             trading_day=state.get('trading_day'),
             session_id=state.get('session_id'),
@@ -1454,6 +1468,8 @@ class ExplicitOrderController:
             if opening:
                 open_qty = needed if algo_proposal is None else min(needed, algo_proposal.release_qty)
                 if open_qty <= 0:
+                    if algo_proposal is not None:
+                        position['execution_reason'] = 'ALGO_SCHEDULE_WAIT'
                     continue
                 diag.observe_block(block_key, active=False, contract_id=contract_id,
                                    position_id=position['id'], effect=effect)

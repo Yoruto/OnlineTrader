@@ -41,6 +41,9 @@ _DEFAULT_MIN_REPRICE_INTERVAL_MS = 1_000
 _DEFAULT_VELOCITY_WINDOW_MS = 3_000
 _DEFAULT_VELOCITY_AGGRESSIVE_TICKS = 2
 _DEFAULT_PATIENCE_TIMEOUT_MS = 3_000
+_DEFAULT_TWAP_DURATION_SECONDS = 120
+_DEFAULT_TWAP_SLICES = 4
+_DEFAULT_TWAP_MIN_SLICE_QTY = 1
 
 
 def _parse_decimal(value: Any, *, positive: bool = False) -> Decimal | None:
@@ -91,6 +94,9 @@ class AlgorithmContractOverride:
     price_velocity_window_ms: int | None = None
     velocity_aggressive_ticks: int | None = None
     patience_timeout_ms: int | None = None
+    twap_duration_seconds: int | None = None
+    twap_slices: int | None = None
+    twap_min_slice_qty: int | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +113,9 @@ class ResolvedContractAlgorithmConfig:
     price_velocity_window_ms: int
     velocity_aggressive_ticks: int
     patience_timeout_ms: int
+    twap_duration_seconds: int
+    twap_slices: int
+    twap_min_slice_qty: int
     source: str  # 'DEFAULT' | 'GLOBAL' | 'CONTRACT_OVERRIDE'
 
 
@@ -129,6 +138,9 @@ class AlgorithmExecutionConfig:
     price_velocity_window_ms: int = _DEFAULT_VELOCITY_WINDOW_MS
     velocity_aggressive_ticks: int = _DEFAULT_VELOCITY_AGGRESSIVE_TICKS
     patience_timeout_ms: int = _DEFAULT_PATIENCE_TIMEOUT_MS
+    twap_duration_seconds: int = _DEFAULT_TWAP_DURATION_SECONDS
+    twap_slices: int = _DEFAULT_TWAP_SLICES
+    twap_min_slice_qty: int = _DEFAULT_TWAP_MIN_SLICE_QTY
     contracts: Mapping[str, AlgorithmContractOverride] = field(default_factory=dict)
 
     def resolve_for_contract(self, contract_id: str) -> ResolvedContractAlgorithmConfig:
@@ -146,6 +158,9 @@ class AlgorithmExecutionConfig:
                 price_velocity_window_ms=self.price_velocity_window_ms,
                 velocity_aggressive_ticks=self.velocity_aggressive_ticks,
                 patience_timeout_ms=self.patience_timeout_ms,
+                twap_duration_seconds=self.twap_duration_seconds,
+                twap_slices=self.twap_slices,
+                twap_min_slice_qty=self.twap_min_slice_qty,
                 source=source,
             )
         effective_enabled = self.enabled if override.enabled is None else (self.enabled and override.enabled)
@@ -184,6 +199,19 @@ class AlgorithmExecutionConfig:
                 if override.patience_timeout_ms is None
                 else override.patience_timeout_ms
             ),
+            twap_duration_seconds=(
+                self.twap_duration_seconds
+                if override.twap_duration_seconds is None
+                else override.twap_duration_seconds
+            ),
+            twap_slices=(
+                self.twap_slices if override.twap_slices is None else override.twap_slices
+            ),
+            twap_min_slice_qty=(
+                self.twap_min_slice_qty
+                if override.twap_min_slice_qty is None
+                else override.twap_min_slice_qty
+            ),
             source='CONTRACT_OVERRIDE',
         )
 
@@ -201,6 +229,7 @@ def _parse_contract_override(raw: Mapping[str, Any]) -> AlgorithmContractOverrid
         'enabled', 'algorithm', 'adaptive_enabled', 'aggressive_offset_ticks',
         'max_child_qty', 'deadline_seconds', 'min_reprice_interval_ms',
         'price_velocity_window_ms', 'velocity_aggressive_ticks', 'patience_timeout_ms',
+        'twap_duration_seconds', 'twap_slices', 'twap_min_slice_qty',
     }
     unknown = set(raw.keys()) - allowed_keys
     if unknown:
@@ -240,6 +269,18 @@ def _parse_contract_override(raw: Mapping[str, Any]) -> AlgorithmContractOverrid
             None if raw.get('patience_timeout_ms') is None
             else _parse_int(raw.get('patience_timeout_ms'), minimum=0, maximum=300_000)
         ),
+        twap_duration_seconds=(
+            None if raw.get('twap_duration_seconds') is None
+            else _parse_int(raw.get('twap_duration_seconds'), minimum=5, maximum=14_400)
+        ),
+        twap_slices=(
+            None if raw.get('twap_slices') is None
+            else _parse_int(raw.get('twap_slices'), minimum=1, maximum=240)
+        ),
+        twap_min_slice_qty=(
+            None if raw.get('twap_min_slice_qty') is None
+            else _parse_int(raw.get('twap_min_slice_qty'), minimum=1, maximum=1_000)
+        ),
     )
 
 
@@ -258,6 +299,7 @@ def parse_algo_execution_section(raw: Mapping[str, Any] | None) -> AlgorithmExec
         'enabled', 'algorithm', 'adaptive_enabled', 'aggressive_offset_ticks',
         'max_child_qty', 'deadline_seconds', 'min_reprice_interval_ms',
         'price_velocity_window_ms', 'velocity_aggressive_ticks', 'patience_timeout_ms',
+        'twap_duration_seconds', 'twap_slices', 'twap_min_slice_qty',
         'contracts',
     }
     unknown = set(raw.keys()) - allowed_keys
@@ -308,8 +350,84 @@ def parse_algo_execution_section(raw: Mapping[str, Any] | None) -> AlgorithmExec
             minimum=0,
             maximum=300_000,
         ),
+        twap_duration_seconds=_parse_int(
+            raw.get('twap_duration_seconds', _DEFAULT_TWAP_DURATION_SECONDS),
+            minimum=5,
+            maximum=14_400,
+        ),
+        twap_slices=_parse_int(
+            raw.get('twap_slices', _DEFAULT_TWAP_SLICES),
+            minimum=1,
+            maximum=240,
+        ),
+        twap_min_slice_qty=_parse_int(
+            raw.get('twap_min_slice_qty', _DEFAULT_TWAP_MIN_SLICE_QTY),
+            minimum=1,
+            maximum=1_000,
+        ),
         contracts=parsed_contracts,
     )
+
+
+def serialize_algo_execution_section(config: AlgorithmExecutionConfig) -> dict[str, Any]:
+    """Serialize config into the canonical section dict shared by standalone/embedded files."""
+    contracts_out: dict[str, dict[str, Any]] = {}
+    for cid, override in sorted(config.contracts.items()):
+        row: dict[str, Any] = {}
+        for field_name in (
+            'enabled', 'algorithm', 'adaptive_enabled', 'aggressive_offset_ticks',
+            'max_child_qty', 'deadline_seconds', 'min_reprice_interval_ms',
+            'price_velocity_window_ms', 'velocity_aggressive_ticks', 'patience_timeout_ms',
+            'twap_duration_seconds', 'twap_slices', 'twap_min_slice_qty',
+        ):
+            val = getattr(override, field_name)
+            if val is not None:
+                row[field_name] = val
+        if row:
+            contracts_out[cid] = row
+    section: dict[str, Any] = {
+        'enabled': bool(config.enabled),
+        'algorithm': str(config.algorithm),
+        'adaptive_enabled': bool(config.adaptive_enabled),
+        'aggressive_offset_ticks': int(config.aggressive_offset_ticks),
+        'max_child_qty': config.max_child_qty,
+        'deadline_seconds': config.deadline_seconds,
+        'min_reprice_interval_ms': int(config.min_reprice_interval_ms),
+        'price_velocity_window_ms': int(config.price_velocity_window_ms),
+        'velocity_aggressive_ticks': int(config.velocity_aggressive_ticks),
+        'patience_timeout_ms': int(config.patience_timeout_ms),
+        'twap_duration_seconds': int(config.twap_duration_seconds),
+        'twap_slices': int(config.twap_slices),
+        'twap_min_slice_qty': int(config.twap_min_slice_qty),
+        'contracts': contracts_out,
+    }
+    # Re-validate before returning to guarantee persisted output always round-trips.
+    parse_algo_execution_section(section)
+    return section
+
+
+def save_algo_execution_config(runtime_root: Path | str, config: AlgorithmExecutionConfig) -> Path:
+    """Atomically write ``algo-execution.json`` inside ``runtime_root``.
+
+    Preserves forward compatibility by storing the normalized section under the
+    ``algo_execution`` key with ``schema_version``.
+    """
+    root = Path(runtime_root).resolve()
+    target = (root / ALGO_EXECUTION_CONFIG_FILENAME).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError('algo-execution.json must resolve inside runtime_root')
+    payload = {
+        'schema_version': ALGO_EXECUTION_CONFIG_SCHEMA,
+        'algo_execution': serialize_algo_execution_section(config),
+    }
+    encoded = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode('utf-8')
+    if len(encoded) > _MAX_CONFIG_BYTES:
+        raise ValueError('Serialized algo-execution config exceeds size limit')
+    root.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f'.{target.name}.tmp')
+    tmp.write_bytes(encoded)
+    tmp.replace(target)
+    return target
 
 
 def load_algo_execution_config(
@@ -442,6 +560,7 @@ class ExecutionSnapshot:
     min_order_qty: int
     max_order_qty: int
     config: ResolvedContractAlgorithmConfig
+    active_elapsed_ms: int = 0
     recent_ticks: tuple[TickObservation, ...] = ()
     cumulative_market_volume: int | None = None
     volume_baseline: int | None = None

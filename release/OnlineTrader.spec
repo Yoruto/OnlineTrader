@@ -26,7 +26,10 @@ resources = [
 ]
 optional_algo_src = root / 'optional/algo_execution/src'
 optional_pathex = [str(optional_algo_src)] if optional_algo_src.is_dir() else []
-optional_hiddenimports = ['online_trader_algo_execution', 'online_trader_algo_execution.adaptive'] if optional_algo_src.is_dir() else []
+optional_hiddenimports = (
+    ['online_trader_algo_execution', 'online_trader_algo_execution.adaptive', 'online_trader_algo_execution.twap']
+    if optional_algo_src.is_dir() else []
+)
 
 analysis = Analysis(
     [str(release / 'entry.py')],

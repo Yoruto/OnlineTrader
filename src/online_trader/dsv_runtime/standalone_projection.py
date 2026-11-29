@@ -736,6 +736,10 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
             }
             if isinstance((notice := snapshot.get('config_recovery_notice')), dict) else None
         ),
+        'algorithm_execution': (
+            dict(algo_status)
+            if isinstance((algo_status := snapshot.get('algorithm_execution')), dict) else None
+        ),
     }
     account_snapshot = snapshot.get('account_snapshot')
     if account_snapshot is not None:

@@ -20,6 +20,7 @@ from online_trader.execution.algorithm_port import (
     ExecutionSnapshot,
     TickObservation,
 )
+from online_trader_algo_execution.twap import compute_twap_cumulative_release
 
 
 def _dec(value: Any, *, positive: bool = True) -> Decimal | None:
@@ -99,7 +100,10 @@ class AdaptiveExecutionEngine:
         ask1: Decimal | None,
     ) -> tuple[str, str]:
         cfg = snapshot.config
-        elapsed_ms = max(0, (snapshot.now_mono_ns - snapshot.plan_started_mono_ns) // 1_000_000)
+        if cfg.algorithm == 'TWAP':
+            elapsed_ms = max(0, int(snapshot.active_elapsed_ms))
+        else:
+            elapsed_ms = max(0, (snapshot.now_mono_ns - snapshot.plan_started_mono_ns) // 1_000_000)
 
         if cfg.deadline_seconds is not None:
             deadline_ms = cfg.deadline_seconds * 1_000
@@ -200,15 +204,30 @@ class AdaptiveExecutionEngine:
                     return None, intent, 'ADAPTIVE_ALIGNED_EXCEEDS_CAP'
             return aligned, intent, reason
 
+    def _compute_quantity_release(self, snapshot: ExecutionSnapshot) -> tuple[int | None, str]:
+        cfg = snapshot.config
+        if cfg.algorithm == 'DIRECT':
+            return snapshot.plan_initial_remaining_qty, 'DIRECT_ALL'
+        if cfg.algorithm == 'TWAP':
+            return compute_twap_cumulative_release(
+                snapshot.plan_initial_remaining_qty,
+                active_elapsed_ms=snapshot.active_elapsed_ms,
+                duration_seconds=cfg.twap_duration_seconds,
+                slices=cfg.twap_slices,
+                min_slice_qty=cfg.twap_min_slice_qty,
+            )
+        return None, f'ALGO_SCHEDULE_NOT_IMPLEMENTED_{cfg.algorithm}'
+
     def propose(self, snapshot: ExecutionSnapshot) -> ExecutionProposal:
         cfg = snapshot.config
-        if cfg.algorithm != 'DIRECT':
+        cumulative_qty, schedule_reason = self._compute_quantity_release(snapshot)
+        if cumulative_qty is None:
             return ExecutionProposal(
                 cumulative_release_qty=0,
                 candidate_limit_price=None,
                 urgency='NORMAL',
                 algorithm=cfg.algorithm,
-                reason_code=f'ALGO_SCHEDULE_NOT_IMPLEMENTED_{cfg.algorithm}',
+                reason_code=schedule_reason,
                 plan_revision=snapshot.target_revision,
                 price_intent='ACTIVE',
             )
@@ -221,7 +240,7 @@ class AdaptiveExecutionEngine:
                 cumulative_release_qty=0,
                 candidate_limit_price=None,
                 urgency='NORMAL',
-                algorithm='DIRECT',
+                algorithm=cfg.algorithm,
                 reason_code='ADAPTIVE_TICK_OR_LIMIT_INVALID',
                 plan_revision=snapshot.target_revision,
                 price_intent='ACTIVE',
@@ -253,18 +272,18 @@ class AdaptiveExecutionEngine:
                 cumulative_release_qty=0,
                 candidate_limit_price=None,
                 urgency=urgency,
-                algorithm='DIRECT',
+                algorithm=cfg.algorithm,
                 reason_code=price_reason,
                 plan_revision=snapshot.target_revision,
                 price_intent=price_intent,
             )
 
         return ExecutionProposal(
-            cumulative_release_qty=snapshot.plan_initial_remaining_qty,
+            cumulative_release_qty=cumulative_qty,
             candidate_limit_price=_fmt(price),
             urgency=urgency,
-            algorithm='DIRECT',
-            reason_code=f'{urgency_reason}:{price_reason}',
+            algorithm=cfg.algorithm,
+            reason_code=f'{schedule_reason}:{urgency_reason}:{price_reason}',
             plan_revision=snapshot.target_revision,
             price_intent=price_intent,
         )

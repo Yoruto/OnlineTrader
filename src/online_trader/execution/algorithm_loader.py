@@ -185,6 +185,8 @@ class AlgorithmExecutionSupervisor:
         self._last_reprice_mono_ns: dict[tuple[str, int], int] = {}
         self._plan_started_mono_ns: dict[tuple[str, int], int] = {}
         self._plan_initial_remaining: dict[tuple[str, int], int] = {}
+        self._plan_active_elapsed_ms: dict[tuple[str, int], int] = {}
+        self._plan_last_clock_mono_ns: dict[tuple[str, int], int] = {}
         self._recent_ticks: dict[str, list] = {}
         self._last_eval_summary: dict[str, dict[str, Any]] = {}
 
@@ -213,8 +215,13 @@ class AlgorithmExecutionSupervisor:
             'algorithm': self.config.algorithm,
             'adaptive_enabled': self.config.adaptive_enabled,
             'aggressive_offset_ticks': self.config.aggressive_offset_ticks,
+            'twap_duration_seconds': self.config.twap_duration_seconds,
+            'twap_slices': self.config.twap_slices,
+            'twap_min_slice_qty': self.config.twap_min_slice_qty,
+            'contract_override_count': len(self.config.contracts),
             'config_source': self.config_meta.get('source', 'DEFAULT'),
             'config_status': self.config_meta.get('status', 'DISABLED'),
+            'config_detail': self.config_meta.get('detail'),
             'faulted_plan_count': len(self._faulted_plans),
         }
 
@@ -243,7 +250,37 @@ class AlgorithmExecutionSupervisor:
         key = (target_id, target_revision)
         started = self._plan_started_mono_ns.setdefault(key, now_mono_ns)
         initial = self._plan_initial_remaining.setdefault(key, max(0, int(initial_remaining_qty)))
+        self._plan_active_elapsed_ms.setdefault(key, 0)
+        self._plan_last_clock_mono_ns.setdefault(key, now_mono_ns)
         return started, initial
+
+    def advance_active_elapsed_ms(
+        self,
+        target_id: str,
+        target_revision: int,
+        *,
+        now_mono_ns: int,
+        can_advance: bool,
+        max_step_ms: int = 5_000,
+    ) -> int:
+        """Advance TWAP active execution time only while trading/matching/fresh.
+
+        Pauses during market close, auction, halt, stale quote, or revoked entry
+        authority, and caps any single step after a resume so paused duration
+        never dumps all remaining slices in one burst.
+        """
+        key = (target_id, target_revision)
+        elapsed = self._plan_active_elapsed_ms.get(key, 0)
+        last_ns = self._plan_last_clock_mono_ns.get(key)
+        self._plan_last_clock_mono_ns[key] = now_mono_ns
+        if last_ns is None or not can_advance or now_mono_ns <= last_ns:
+            return elapsed
+        delta_ms = (now_mono_ns - last_ns) // 1_000_000
+        if delta_ms > 0:
+            step = min(delta_ms, max(100, int(max_step_ms)))
+            elapsed += step
+            self._plan_active_elapsed_ms[key] = elapsed
+        return elapsed
 
     def can_reprice_now(self, target_id: str, target_revision: int, *, now_mono_ns: int, min_interval_ms: int) -> bool:
         if min_interval_ms <= 0:

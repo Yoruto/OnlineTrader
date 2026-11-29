@@ -27,6 +27,7 @@ from online_trader.configuration.files import load_profile, publish_new_bytes
 from online_trader.configuration.rollover import expiry_date, expiry_warning, future_product, preview_rollover
 from online_trader.configuration.symbol_csv import PRODUCT_NAMES, match_contract_catalog
 from online_trader.contracts.codec import strict_loads
+from online_trader.desktop.algo_execution_panel import AlgoExecutionPanel
 from online_trader.desktop.preferences import workbench_preferences
 from online_trader.desktop.reports import EquityChart
 from online_trader.desktop.runtime_logs import (
@@ -198,6 +199,7 @@ ENTRY_MESSAGES = {
     'PROTECTED_FLOOR': '触发 80% 利润保护留利线',
     'PROTECTION_ACTIVATED': '利润保护已激活',
     'PARTIAL_STAGE_1': '触发第一档减仓',
+    'ALGO_SCHEDULE_WAIT': '算法执行等待下一时间片释放',
     'PARTIAL_STAGE_2': '触发第二档减仓',
     'SCHEDULED_CLOSE': '到达收盘平仓窗口',
     'SCHEDULED_CLOSE_PENDING': '收盘平仓待完成',
@@ -1211,6 +1213,9 @@ class WorkbenchLayout:
         self.symbol_tab = self.add_page(self.parameter_sections, '监控合约', self.symbol_parameters_page, scroll=True)
         self.add_page(self.parameter_sections, '交易参数与模板', self.strategy_page, scroll=True)
         self.add_page(self.parameter_sections, '偏移计算', self.offset_page, scroll=True)
+        self.algo_execution_tab = self.add_page(
+            self.parameter_sections, '算法执行', self.algo_execution_page, scroll=True,
+        )
 
         _, self.diagnostic_sections = self.section('日志与诊断')
         self.log_tab = self.add_page(self.diagnostic_sections, '运行事件', self.logs_page)
@@ -5125,6 +5130,23 @@ class WorkbenchLayout:
             populate(self.session_grid,rows)
             self.session_rows=rows
 
+    def algo_execution_page(self, layout):
+        def _resolve_root():
+            resolver = getattr(self.window, '_resolve_runtime_root', None)
+            if callable(resolver):
+                return resolver()
+            root = getattr(self.window, '_runtime_root', None)
+            if isinstance(root, Path):
+                return root
+            store_dir = getattr(getattr(self.window, 'store', None), 'directory', None)
+            return store_dir if isinstance(store_dir, Path) else None
+
+        self.algo_execution_panel = AlgoExecutionPanel(
+            parent=self.window,
+            runtime_root_resolver=_resolve_root,
+        )
+        layout.addWidget(self.algo_execution_panel)
+
     def offset_page(self, layout):
         from online_trader.desktop.calculator import OffsetCalculatorDialog
         calculator = OffsetCalculatorDialog(self.profile,self.window)
@@ -5485,6 +5507,9 @@ class WorkbenchLayout:
             self.last_reasons.clear()
         account = getattr(self.window,'_last_account_record',{})
         self.render_funds(account,view,markets)
+        algo_panel = getattr(self, 'algo_execution_panel', None)
+        if algo_panel is not None:
+            algo_panel.apply_runtime_status(view.get('algorithm_execution'), contracts=codes)
         self.home_updated_at = datetime.now(BEIJING).strftime('%H:%M:%S')
         self.render_home()
         self.record_balance(account,view)
