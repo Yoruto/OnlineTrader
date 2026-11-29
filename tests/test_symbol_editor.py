@@ -119,15 +119,31 @@ class SymbolEditorTests(unittest.TestCase):
 
     def test_main_entry_add_edit_cancel_and_saved_file_round_trip(self):
         settings = SettingsDialog(baseline_loader=lambda: (self.profile, self.manifest)); self.windows.append(settings)
-        def add(dialog):
-            dialog.fields['code'].setText('cu2701'); dialog.validate_symbol(); return dialog.result()
-        with patch.object(SymbolEditorDialog, 'exec', add): self.assertTrue(settings.edit_preview(add_symbol=True))
-        def edit(dialog):
-            dialog.fields['stop_offset'].setText('33'); dialog.validate_symbol(); return dialog.result()
-        with patch.object(SymbolEditorDialog, 'exec', edit): self.assertTrue(settings.edit_preview(symbol_row=5))
-        before = settings.profile.content_hash
-        with patch.object(SymbolEditorDialog, 'exec', return_value=QDialog.Rejected):
-            self.assertFalse(settings.edit_preview(symbol_row=5))
+        with patch.object(SymbolEditorDialog, 'exec', side_effect=AssertionError('nested exec must not be called')):
+            self.assertTrue(settings.open_edit_preview(add_symbol=True))
+            dialog = settings._symbol_editor
+            self.assertIsNotNone(dialog)
+            dialog.fields['code'].setText('cu2701')
+            dialog.confirm_button.click()
+            self.app.processEvents()
+            self.assertIsNone(settings._symbol_editor)
+
+            self.assertTrue(settings.open_edit_preview(symbol_row=5))
+            dialog = settings._symbol_editor
+            self.assertIsNotNone(dialog)
+            dialog.fields['stop_offset'].setText('33')
+            dialog.confirm_button.click()
+            self.app.processEvents()
+            self.assertIsNone(settings._symbol_editor)
+
+            before = settings.profile.content_hash
+            self.assertTrue(settings.open_edit_preview(symbol_row=5))
+            dialog = settings._symbol_editor
+            self.assertIsNotNone(dialog)
+            dialog.fields['stop_offset'].setText('99')
+            dialog.cancel_button.click()
+            self.app.processEvents()
+            self.assertIsNone(settings._symbol_editor)
         self.assertEqual(settings.profile.content_hash, before)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'saved.json'
@@ -138,11 +154,23 @@ class SymbolEditorTests(unittest.TestCase):
     def test_advanced_editor_new_form_cancel_and_accept_preserve_other_drafts(self):
         editor = ParameterEditorDialog(self.profile); self.windows.append(editor)
         editor.fields['trade.max_volume'].setText('12')
-        with patch.object(SymbolEditorDialog, 'exec', return_value=QDialog.Rejected): self.assertFalse(editor.add_symbol())
-        self.assertEqual(editor.symbols_table.rowCount(), 5)
-        def add(dialog):
-            dialog.fields['code'].setText('cu2701'); dialog.validate_symbol(); return dialog.result()
-        with patch.object(SymbolEditorDialog, 'exec', add): self.assertTrue(editor.add_symbol())
+        with patch.object(SymbolEditorDialog, 'exec', side_effect=AssertionError('nested exec must not be called')):
+            editor.add_button.click()
+            child = editor._symbol_editor
+            self.assertIsNotNone(child)
+            child.fields['code'].setText('cu2701')
+            child.cancel_button.click()
+            self.app.processEvents()
+            self.assertIsNone(editor._symbol_editor)
+            self.assertEqual(editor.symbols_table.rowCount(), 5)
+
+            editor.add_button.click()
+            child = editor._symbol_editor
+            self.assertIsNotNone(child)
+            child.fields['code'].setText('cu2701')
+            child.confirm_button.click()
+            self.app.processEvents()
+            self.assertIsNone(editor._symbol_editor)
         self.assertEqual(editor.fields['trade.max_volume'].text(), '12')
         self.assertTrue(editor.validate_preview())
         self.assertEqual(editor.result_profile.to_settings()['trade']['max_volume'], 12)
@@ -272,11 +300,140 @@ class SymbolEditorTests(unittest.TestCase):
         settings.set_preview_profile(DsvProfile.from_settings(s1))
 
         editor.fields['code'].setText('ag2702')
-        self.assertTrue(editor.validate_symbol())
+        editor.confirm_button.click()
         self.app.processEvents()
         self.assertEqual(finished, [False])
         self.assertEqual(len(failures), 1)
         self.assertIn('E_CONFIG_CONFLICT', failures[0])
+
+    def test_open_edit_preview_cancel_reopen_and_duplicate_click_guard(self):
+        settings = SettingsDialog(baseline_loader=lambda: (self.profile, self.manifest))
+        self.windows.append(settings)
+        finished = []
+
+        self.assertTrue(settings.open_edit_preview(add_symbol=True, on_finished=finished.append))
+        first = settings._symbol_editor
+        self.assertIsNotNone(first)
+        # Repeated add click while open must reuse existing dialog without spawning a second one.
+        self.assertFalse(settings.open_edit_preview(add_symbol=True, on_finished=finished.append))
+        self.assertIs(settings._symbol_editor, first)
+
+        first.fields['code'].setText('cu2701')
+        first.cancel_button.click()
+        self.app.processEvents()
+        self.assertIsNone(settings._symbol_editor)
+        self.assertEqual(finished, [False])
+        self.assertEqual(len(settings.profile.to_settings()['symbols']), 5)
+
+        self.assertTrue(settings.open_edit_preview(add_symbol=True, on_finished=finished.append))
+        second = settings._symbol_editor
+        self.assertIsNotNone(second)
+        second.fields['code'].setText('cu2701')
+        second.confirm_button.click()
+        self.app.processEvents()
+        self.assertIsNone(settings._symbol_editor)
+        self.assertEqual(finished, [False, True])
+        self.assertEqual(len(settings.profile.to_settings()['symbols']), 6)
+        self.assertEqual(settings.profile.to_settings()['symbols'][-1]['code'], 'SHFE.cu2701')
+
+    def test_two_level_parameter_editor_async_transactions_and_cancel_isolation(self):
+        settings = SettingsDialog(baseline_loader=lambda: (self.profile, self.manifest))
+        self.windows.append(settings)
+        initial_hash = settings.profile.content_hash
+
+        with (
+            patch.object(ParameterEditorDialog, 'exec', side_effect=AssertionError('nested exec must not be called')),
+            patch.object(SymbolEditorDialog, 'exec', side_effect=AssertionError('nested exec must not be called')),
+        ):
+            # 1) Child cancel keeps parent draft intact; child accept + parent cancel keeps settings intact.
+            settings.edit_button.click()
+            parent = settings._parameter_editor
+            self.assertIsNotNone(parent)
+            # Duplicate click on edit button reuses the open parent editor.
+            settings.edit_button.click()
+            self.assertIs(settings._parameter_editor, parent)
+
+            parent.add_button.click()
+            child = parent._symbol_editor
+            self.assertIsNotNone(child)
+            # Duplicate click on add button reuses the open child editor.
+            parent.add_button.click()
+            self.assertIs(parent._symbol_editor, child)
+            child.fields['code'].setText('cu2701')
+            child.cancel_button.click()
+            self.app.processEvents()
+            self.assertIsNone(parent._symbol_editor)
+            self.assertEqual(parent.symbols_table.rowCount(), 5)
+
+            parent.add_button.click()
+            child = parent._symbol_editor
+            self.assertIsNotNone(child)
+            child.fields['code'].setText('cu2701')
+            child.confirm_button.click()
+            self.app.processEvents()
+            self.assertIsNone(parent._symbol_editor)
+            self.assertEqual(parent.symbols_table.rowCount(), 6)
+            self.assertEqual(settings.profile.content_hash, initial_hash)
+
+            parent.cancel_button.click()
+            self.app.processEvents()
+            self.assertIsNone(settings._parameter_editor)
+            self.assertEqual(settings.profile.content_hash, initial_hash)
+            self.assertEqual(len(settings.profile.to_settings()['symbols']), 5)
+
+            # 2) Child confirm + parent confirm publishes final merged data to SettingsDialog.
+            settings.edit_button.click()
+            parent = settings._parameter_editor
+            self.assertIsNotNone(parent)
+            parent.fields['trade.max_volume'].setText('14')
+            parent.add_button.click()
+            child = parent._symbol_editor
+            self.assertIsNotNone(child)
+            child.fields['code'].setText('cu2701')
+            child.fields['stop_offset'].setText('22')
+            child.confirm_button.click()
+            self.app.processEvents()
+            self.assertIsNone(parent._symbol_editor)
+            self.assertEqual(parent.symbols_table.rowCount(), 6)
+
+            parent.apply_button.click()
+            self.app.processEvents()
+            self.assertIsNone(settings._parameter_editor)
+
+        final = settings.profile.to_settings()
+        self.assertEqual(final['trade']['max_volume'], 14)
+        self.assertEqual(len(final['symbols']), 6)
+        self.assertEqual(final['symbols'][-1]['code'], 'SHFE.cu2701')
+        self.assertEqual(final['symbols'][-1]['stop_offset'], 22)
+
+    def test_open_edit_preview_cleans_up_and_notifies_when_apply_callback_raises(self):
+        settings = SettingsDialog(baseline_loader=lambda: (self.profile, self.manifest))
+        self.windows.append(settings)
+        failures = []
+        finished = []
+
+        def broken_apply(_candidate, _expected_hash):
+            raise RuntimeError('simulated apply failure')
+
+        started = settings.open_edit_preview(
+            add_symbol=True,
+            apply_result=broken_apply,
+            on_failed=failures.append,
+            on_finished=finished.append,
+        )
+        self.assertTrue(started)
+        editor = settings._symbol_editor
+        self.assertIsNotNone(editor)
+        editor.fields['code'].setText('ag2702')
+        with self.assertLogs('online_trader.desktop.settings', level='ERROR') as logs:
+            editor.confirm_button.click()
+            self.app.processEvents()
+        self.assertIsNone(settings._symbol_editor)
+        self.assertEqual(finished, [False])
+        self.assertEqual(len(failures), 1)
+        self.assertIn('E_CONFIG_APPLY', failures[0])
+        self.assertTrue(any('Failed to apply edited parameter preview' in line for line in logs.output))
+        self.assertEqual(len(settings.profile.to_settings()['symbols']), 5)
 
 
 if __name__ == '__main__': unittest.main()

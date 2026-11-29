@@ -3368,9 +3368,10 @@ class WorkbenchLayout:
     def _open_symbol_dialog_edit(self, *, symbol_row=None, add_symbol=False, on_applied=None):
         _, preserve = self._sync_trade_panel_draft(update_calculator=True, create_dialog=True)
         dialog = self.parameter_dialog()
-        if dialog._symbol_editor is not None:
-            dialog._symbol_editor.raise_()
-            dialog._symbol_editor.activateWindow()
+        active_editor = dialog._symbol_editor or dialog._parameter_editor
+        if active_editor is not None:
+            active_editor.raise_()
+            active_editor.activateWindow()
             return
 
         action_name = 'symbol_editor.add' if add_symbol else 'symbol_editor.edit'

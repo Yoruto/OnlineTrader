@@ -89,11 +89,14 @@ class ParameterToolsDesktopTests(unittest.TestCase):
 
     def test_editor_add_and_remove_row_then_validate(self):
         dialog = self.editor()
-        def accept(symbol):
+        with patch.object(SymbolEditorDialog, 'exec', side_effect=AssertionError('nested exec must not be called')):
+            dialog.add_button.click()
+            symbol = dialog._symbol_editor
+            self.assertIsNotNone(symbol)
             symbol.fields['code'].setText('cu2701')
-            self.assertTrue(symbol.validate_symbol())
-            return QDialog.Accepted
-        with patch.object(SymbolEditorDialog, 'exec', accept): self.assertTrue(dialog.add_symbol())
+            symbol.confirm_button.click()
+            self.app.processEvents()
+        self.assertIsNone(dialog._symbol_editor)
         row = dialog.symbols_table.rowCount() - 1
         self.assertTrue(dialog.validate_preview())
         self.assertEqual(len(dialog.result_profile.to_record()["settings"]["symbols"]), 6)
@@ -183,10 +186,23 @@ class ParameterToolsDesktopTests(unittest.TestCase):
         settings = self.settings()
         values = form_values(self.profile); values["trade"]["max_volume"] = "12"
         candidate = profile_from_form(self.profile, values)
-        def accept(dialog): dialog.result_profile = candidate; return QDialog.Accepted
-        with patch.object(ParameterEditorDialog, "exec", accept): settings.edit_button.click()
-        self.assertEqual(settings.profile.content_hash, candidate.content_hash)
-        with patch.object(ParameterEditorDialog, "exec", return_value=QDialog.Rejected): settings.edit_button.click()
+        with patch.object(ParameterEditorDialog, "exec", side_effect=AssertionError("nested exec must not be called")):
+            settings.edit_button.click()
+            editor = settings._parameter_editor
+            self.assertIsNotNone(editor)
+            editor.fields["trade.max_volume"].setText("12")
+            editor.apply_button.click()
+            self.app.processEvents()
+            self.assertIsNone(settings._parameter_editor)
+            self.assertEqual(settings.profile.content_hash, candidate.content_hash)
+
+            settings.edit_button.click()
+            editor = settings._parameter_editor
+            self.assertIsNotNone(editor)
+            editor.fields["trade.max_volume"].setText("20")
+            editor.cancel_button.click()
+            self.app.processEvents()
+            self.assertIsNone(settings._parameter_editor)
         self.assertEqual(settings.profile.content_hash, candidate.content_hash)
         self.assertIn("运行参数与持仓计划未改变", settings.notice_label.text())
 

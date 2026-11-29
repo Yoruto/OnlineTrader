@@ -222,8 +222,9 @@ class RuntimeWorkbenchTests(unittest.TestCase):
         editor = window.dashboard.parameter_dialog()._symbol_editor
         self.assertIsNotNone(editor)
         editor.fields['code'].setText(code)
-        self.assertTrue(editor.validate_symbol())
+        editor.confirm_button.click()
         self.app.processEvents()
+        self.assertIsNone(window.dashboard.parameter_dialog()._symbol_editor)
 
     def test_runtime_view_syncs_effective_profile_without_overwriting_unsaved_draft(self):
         base = single_contract_profile()
@@ -727,6 +728,34 @@ class RuntimeWorkbenchTests(unittest.TestCase):
         self.window.view = view_fault
         self.window.render_view()
         self.assertEqual(self.window.dashboard.home_state.text(), '策略已因异常暂停')
+
+    def test_symbol_editor_apply_exception_clears_hang_dialog_context(self):
+        base = single_contract_profile()
+        root = self._portable_runtime_root(base)
+        window = WorkbenchWindow('Runtime.ApplyError.Test', runtime_view=True, runtime_root=root)
+        self.addCleanup(lambda w=window: self._cleanup_runtime_window(w))
+        window._runtime_client_store.apply(
+            self._state_from_profile(base),
+            {'generation': 'g1', 'sequence': '1', 'digest': 'a' * 64},
+            time.monotonic_ns(),
+        )
+        dialog = window.dashboard.parameter_dialog()
+        window.dashboard.add_symbol()
+        editor = dialog._symbol_editor
+        self.assertIsNotNone(editor)
+        self.assertEqual(window.dashboard.hang_monitor._context.get('active_dialog'), 'SymbolEditorDialog')
+
+        editor.fields['code'].setText('ag2702')
+        with (
+            patch.object(dialog, 'apply_edited_preview', side_effect=RuntimeError('apply boom')),
+            self.assertLogs('online_trader.desktop.settings', level='ERROR'),
+        ):
+            editor.confirm_button.click()
+            self.app.processEvents()
+
+        self.assertIsNone(dialog._symbol_editor)
+        self.assertNotIn('active_dialog', window.dashboard.hang_monitor._context)
+        self.assertIn('E_CONFIG_APPLY', window.dashboard.symbol_feedback_label.text())
 
 
 if __name__ == '__main__':

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 import json
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Signal
@@ -15,6 +16,7 @@ from online_trader.errors import TraderError
 
 
 MAX_IMPORT_BYTES = 1_048_576
+_LOGGER_NAME = "online_trader.desktop.settings"
 
 _TRADE_LABELS = {
     "max_volume": "策略数量上限（手）", "max_risk_ratio": "风险度参数",
@@ -151,6 +153,7 @@ class SettingsDialog(QDialog):
         self._contract_catalog_loader = contract_catalog_loader
         self._manual_only = manual_only
         self._symbol_editor = None
+        self._parameter_editor = None
         self.setWindowTitle("OnlineTrader · DSV参数中心")
         self.resize(1160, 760)
         layout = QVBoxLayout(self)
@@ -363,56 +366,66 @@ class SettingsDialog(QDialog):
         return True
 
     def _choose_editor(self):
-        self.edit_preview()
+        self.open_edit_preview()
+
+    def _close_active_editors(self):
+        for attr in ("_symbol_editor", "_parameter_editor"):
+            child = getattr(self, attr, None)
+            if child is not None:
+                setattr(self, attr, None)
+                child.reject()
+
+    def done(self, result):
+        self._close_active_editors()
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._close_active_editors()
+        super().closeEvent(event)
 
     def set_contract_catalog(self, contracts):
         self._contract_catalog = tuple(dict.fromkeys(code for code in (contracts or ()) if isinstance(code, str)))
         if self._symbol_editor is not None:
             self._symbol_editor.set_contract_catalog(self._contract_catalog)
+        if self._parameter_editor is not None:
+            self._parameter_editor.set_contract_catalog(self._contract_catalog)
 
     def set_contract_catalog_error(self, code):
         if self._symbol_editor is not None:
             self._symbol_editor.set_contract_catalog_error(code)
+        if self._parameter_editor is not None:
+            self._parameter_editor.set_contract_catalog_error(code)
 
-    def edit_preview(self, *, symbol_row=None, add_symbol=False):
-        if add_symbol or symbol_row is not None:
+    def open_edit_preview(self, *, symbol_row=None, add_symbol=False, on_finished=None, apply_result=None, on_failed=None):
+        """Open SymbolEditorDialog or ParameterEditorDialog non-blockingly via open()."""
+        is_symbol = bool(add_symbol or symbol_row is not None)
+        active = self._symbol_editor or self._parameter_editor
+        if active is not None:
+            active.raise_()
+            active.activateWindow()
+            return False
+        parent = self if self.isVisible() else self.parentWidget()
+        if is_symbol:
             from online_trader.desktop.symbol_editor import SymbolEditorDialog
-            dialog = SymbolEditorDialog(self._profile, self if self.isVisible() else self.parentWidget(),
-                                        symbol_row=None if add_symbol else symbol_row,
-                                        contract_catalog=self._contract_catalog,
-                                        catalog_loader=self._contract_catalog_loader)
+            dialog = SymbolEditorDialog(
+                self._profile,
+                parent,
+                symbol_row=None if add_symbol else symbol_row,
+                contract_catalog=self._contract_catalog,
+                catalog_loader=self._contract_catalog_loader,
+            )
             self._symbol_editor = dialog
             dialog.start_catalog_load()
         else:
             from online_trader.desktop.editor import ParameterEditorDialog
-            dialog = ParameterEditorDialog(self._profile, self, manual_only=self._manual_only)
-        try:
-            if dialog.exec() == QDialog.Accepted:
-                return self.apply_edited_preview(dialog.result_profile, expected_hash=dialog.base_hash)
-            return False
-        finally:
-            if dialog is self._symbol_editor:
-                self._symbol_editor = None
-            dialog.deleteLater()
-
-    def open_edit_preview(self, *, symbol_row=None, add_symbol=False, on_finished=None, apply_result=None, on_failed=None):
-        """Open SymbolEditorDialog non-blockingly via open() to avoid nested exec() loops."""
-        if not (add_symbol or symbol_row is not None):
-            applied = self.edit_preview()
-            if on_finished is not None:
-                on_finished(applied)
-            return applied
-        if self._symbol_editor is not None:
-            self._symbol_editor.raise_()
-            self._symbol_editor.activateWindow()
-            return False
-        from online_trader.desktop.symbol_editor import SymbolEditorDialog
-        dialog = SymbolEditorDialog(self._profile, self if self.isVisible() else self.parentWidget(),
-                                    symbol_row=None if add_symbol else symbol_row,
-                                    contract_catalog=self._contract_catalog,
-                                    catalog_loader=self._contract_catalog_loader)
-        self._symbol_editor = dialog
-        dialog.start_catalog_load()
+            dialog = ParameterEditorDialog(
+                self._profile,
+                parent,
+                manual_only=self._manual_only,
+                contract_catalog=self._contract_catalog,
+                catalog_loader=self._contract_catalog_loader,
+            )
+            self._parameter_editor = dialog
         completed = False
         apply_fn = apply_result or (
             lambda candidate, expected_hash: self.apply_edited_preview(candidate, expected_hash=expected_hash)
@@ -425,20 +438,34 @@ class SettingsDialog(QDialog):
             completed = True
             if dialog is self._symbol_editor:
                 self._symbol_editor = None
+            if dialog is self._parameter_editor:
+                self._parameter_editor = None
             accepted = result_code == QDialog.Accepted
             applied = False
             error_message = ""
             try:
                 if accepted:
-                    applied = bool(apply_fn(dialog.result_profile, dialog.base_hash))
-                    if not applied:
-                        error_message = self.error_label.text().strip()
+                    try:
+                        applied = bool(apply_fn(dialog.result_profile, dialog.base_hash))
+                        if not applied:
+                            error_message = self.error_label.text().strip()
+                    except Exception:
+                        logging.getLogger(_LOGGER_NAME).exception("Failed to apply edited parameter preview")
+                        self._failure("E_CONFIG_APPLY")
+                        error_message = self.error_label.text().strip() or "参数修改应用失败，当前预览已保留。"
+                        applied = False
+                if accepted and not applied and on_failed is not None:
+                    try:
+                        on_failed(error_message)
+                    except Exception:
+                        logging.getLogger(_LOGGER_NAME).exception("Error in edit preview failure callback")
             finally:
                 dialog.deleteLater()
-            if accepted and not applied and on_failed is not None:
-                on_failed(error_message)
-            if on_finished is not None:
-                on_finished(applied)
+                if on_finished is not None:
+                    try:
+                        on_finished(applied)
+                    except Exception:
+                        logging.getLogger(_LOGGER_NAME).exception("Error in edit preview finished callback")
             return applied
 
         dialog.finished.connect(_complete)

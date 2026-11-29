@@ -10,10 +10,14 @@ from online_trader.desktop.symbol_editor import SymbolEditorDialog, fit_dialog
 
 
 class ParameterEditorDialog(QDialog):
-    def __init__(self, profile, parent=None, *, manual_only=False):
+    def __init__(self, profile, parent=None, *, manual_only=False, contract_catalog=(), catalog_loader=None):
         super().__init__(parent)
         self.base_profile, self.result_profile = profile, None
         self.base_hash = profile.content_hash
+        self._contract_catalog = tuple(dict.fromkeys(contract_catalog or ()))
+        self._catalog_loader = catalog_loader
+        self._symbol_editor = None
+        self._closed = False
         self.fields = {}; self._form_rows = []
         self.setWindowTitle("OnlineTrader · 编辑业务参数预览")
         layout = QVBoxLayout(self)
@@ -136,20 +140,69 @@ class ParameterEditorDialog(QDialog):
             self.error_label.setText('请先选中一个品种。'); return False
         return self._edit_symbol(rows[0].row())
 
+    def set_contract_catalog(self, contracts):
+        self._contract_catalog = tuple(dict.fromkeys(code for code in (contracts or ()) if isinstance(code, str)))
+        if self._symbol_editor is not None:
+            self._symbol_editor.set_contract_catalog(self._contract_catalog)
+
+    def set_contract_catalog_error(self, code):
+        if self._symbol_editor is not None:
+            self._symbol_editor.set_contract_catalog_error(code)
+
+    def done(self, result):
+        self._closed = True
+        if self._symbol_editor is not None:
+            child = self._symbol_editor
+            self._symbol_editor = None
+            child.reject()
+        super().done(result)
+
     def _edit_symbol(self, row=None):
+        if self._symbol_editor is not None:
+            self._symbol_editor.raise_()
+            self._symbol_editor.activateWindow()
+            return False
         values = form_values(self.base_profile); values['symbols'] = self.values()['symbols']
         try: profile = profile_from_form(self.base_profile, values)
         except EditError as error: return self._failure(error)
-        dialog = SymbolEditorDialog(profile, self, symbol_row=row)
-        try:
-            if dialog.exec() != QDialog.Accepted: return False
-            if row is None:
-                row = self.symbols_table.rowCount(); self.symbols_table.insertRow(row)
-            symbol = form_values(dialog.result_profile)['symbols'][row]
-            for column, field in enumerate(FIELDS): _cell(self.symbols_table, row, column, symbol[field])
-            self.symbols_table.selectRow(row); self.symbols_table.scrollToItem(self.symbols_table.item(row, 0))
-            self.error_label.clear(); return True
-        finally: dialog.deleteLater()
+        dialog = SymbolEditorDialog(
+            profile,
+            self,
+            symbol_row=row,
+            contract_catalog=self._contract_catalog,
+            catalog_loader=self._catalog_loader,
+        )
+        self._symbol_editor = dialog
+        dialog.start_catalog_load()
+        completed = False
+
+        def _complete(result_code):
+            nonlocal completed
+            if completed:
+                return
+            completed = True
+            if dialog is self._symbol_editor:
+                self._symbol_editor = None
+            try:
+                if not self._closed and result_code == QDialog.Accepted and dialog.result_profile is not None:
+                    target_row = row
+                    if target_row is None:
+                        target_row = self.symbols_table.rowCount()
+                        self.symbols_table.insertRow(target_row)
+                    symbols = form_values(dialog.result_profile)['symbols']
+                    if 0 <= target_row < len(symbols) and target_row < self.symbols_table.rowCount():
+                        symbol = symbols[target_row]
+                        for column, field in enumerate(FIELDS):
+                            _cell(self.symbols_table, target_row, column, symbol[field])
+                        self.symbols_table.selectRow(target_row)
+                        self.symbols_table.scrollToItem(self.symbols_table.item(target_row, 0))
+                        self.error_label.clear()
+            finally:
+                dialog.deleteLater()
+
+        dialog.finished.connect(_complete)
+        dialog.open()
+        return True
 
     def remove_selected(self):
         for row in sorted({item.row() for item in self.symbols_table.selectionModel().selectedRows()}, reverse=True): self.symbols_table.removeRow(row)
