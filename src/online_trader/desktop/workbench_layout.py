@@ -1557,7 +1557,7 @@ class WorkbenchLayout:
     def _home_issue_banner(self):
         issue = str(self.window.home_issue)
         if any(code in issue for code in (
-            'E_STARTUP_METADATA', 'E_CALENDAR_INCOMPLETE', 'E_RUNTIME_CONFIG', 'E_DESKTOP_START_LIMITS',
+            'E_INVALID_CONTRACT', 'E_STARTUP_METADATA', 'E_CALENDAR_INCOMPLETE', 'E_RUNTIME_CONFIG', 'E_DESKTOP_START_LIMITS',
         )):
             return {
                 'title': '后台服务启动失败',

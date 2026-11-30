@@ -983,6 +983,116 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
         self.assertEqual(len(after_epoch), 1)
         self.assertEqual(after_epoch[0].last, '110')
 
+    # 12. 双合约断流后不同步恢复：B 先恢复解除全局门禁时，A 若仍停留在旧 quote_version，不得复用断流前速度样本
+    def test_12_asynchronous_feed_recovery_does_not_reuse_pre_stall_adaptive_velocity(self):
+        algo_cfg = AlgorithmExecutionConfig(
+            enabled=True,
+            algorithm='DIRECT',
+            adaptive_enabled=True,
+            price_velocity_window_ms=60_000,
+            velocity_aggressive_ticks=2,
+            patience_timeout_ms=60_000,
+            min_reprice_interval_ms=0,
+        )
+        clock, api, adapter, session, supervisor = self._start_session(
+            contracts=(CONTRACT_A, CONTRACT_B),
+            trade_overrides={'max_quote_age_seconds': 15},
+            order_volume=5,
+            algo_config=algo_cfg,
+        )
+        # Step 0 & Step 1: establish a +3 tick pre-stall velocity sample on CONTRACT_A (1060 -> 1063)
+        adapter.step(session, trading_day=DAY, complete=True)
+        clock.advance(500)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1063, bid1=1062, ask1=1063)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=4000.0, bid1=3999.8, ask1=4000.0)
+        adapter.step(session, trading_day=DAY, complete=True)
+        self.assertGreaterEqual(len(supervisor.recent_ticks(CONTRACT_A)), 2)
+
+        # Simulate global feed stall via OWNER_STALLED / FEED_SUSPECTED_STALLED while A stays within 15s max_quote_age_seconds
+        clock.advance(2_000)
+        adapter._last_pump_ns = time.monotonic_ns() - 2_000_000_000
+        adapter.step(session, trading_day=DAY, complete=True)
+        self.assertTrue(adapter.market_health['feed_entry_blocked'])
+        # Pending stale reset must hide pre-stall ticks immediately
+        self.assertEqual(supervisor.recent_ticks(CONTRACT_A), ())
+
+        # Now CONTRACT_B recovers and global feed_entry_blocked clears, while CONTRACT_A keeps its old quote_version
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=4000.2, bid1=4000.0, ask1=4000.2)
+        adapter._last_pump_ns = time.monotonic_ns()
+        adapter.step(session, trading_day=DAY, complete=True)
+        self.assertFalse(adapter.market_health['feed_entry_blocked'])
+        # Because CONTRACT_A has not emitted a new quote_version yet, pre-stall samples must NOT be returned
+        self.assertEqual(supervisor.recent_ticks(CONTRACT_A), ())
+        pos_a = session.snapshot()['symbols'][CONTRACT_A]['position']
+        self.assertNotIn('VELOCITY_AGGRESSIVE', str(pos_a.get('algo_execution_reason') or ''))
+
+        # Once CONTRACT_A emits a genuinely new quote_version, it establishes a clean 1-point baseline
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1066, bid1=1065, ask1=1066)
+        adapter.step(session, trading_day=DAY, complete=True)
+        bucket_a = supervisor.recent_ticks(CONTRACT_A)
+        self.assertEqual(len(bucket_a), 1)
+        self.assertEqual(Decimal(bucket_a[0].ask1), Decimal('1066'))
+
+    # 13. TWAP 执行中发生 90 秒断线重连：恢复首帧重新锚定时钟，不累加断线时间或提前释放切片
+    def test_13_twap_disconnect_90s_pauses_clock_without_early_slice_release(self):
+        algo_cfg = AlgorithmExecutionConfig(
+            enabled=True,
+            algorithm='TWAP',
+            adaptive_enabled=False,
+            twap_duration_seconds=60,
+            twap_slices=3,
+            twap_min_slice_qty=1,
+            min_reprice_interval_ms=0,
+        )
+        clock, api, adapter, session, supervisor = self._start_session(
+            trade_overrides={'max_quote_age_seconds': 5},
+            order_volume=6,
+            algo_config=algo_cfg,
+        )
+        # Step 0: releases only the first TWAP slice (2 of 6 lots)
+        r0 = adapter.step(session, trading_day=DAY, complete=True)
+        open_sends_0 = [e for e in r0['effects'] if e['kind'] == 'SEND']
+        self.assertEqual(len(open_sends_0), 1)
+        self.assertEqual(open_sends_0[0]['quantity'], 2)
+        first_oid = api.calls[-1][5]
+        self._fill_order(api, clock, first_oid, qty=2)
+        api.orders[first_oid].status = 'FINISHED'
+
+        # Advance 28s (< 30s second slice boundary for 60s/3-slice schedule); still only 1st slice released
+        for _ in range(28):
+            clock.advance(1_000)
+            api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
+            r_tick = adapter.step(session, trading_day=DAY, complete=True)
+            self.assertEqual([e for e in r_tick['effects'] if e['kind'] == 'SEND'], [])
+
+        pos = session.snapshot()['symbols'][CONTRACT_A]['position']
+        plan_key = (pos.get('target_id', pos['id']), int(pos.get('target_revision', 1)))
+        elapsed_before = supervisor._plan_active_elapsed_ms[plan_key]
+        self.assertEqual(elapsed_before, 28_000)
+
+        # Disconnect for 90s while keeping Owner clock continuous
+        adapter.disconnect(session)
+        for _ in range(18):
+            clock.advance(5_000)
+            res = adapter.step(session, trading_day=DAY, complete=False)
+            self.assertEqual(res['type'], 'DISCONNECTED')
+
+        # Reconnect and resync: first fresh step must re-anchor TWAP clock with 0ms added (not +5000ms -> 33s)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
+        r_resume = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual([e for e in r_resume['effects'] if e['kind'] == 'SEND'], [])
+        self.assertEqual(supervisor._plan_active_elapsed_ms[plan_key], elapsed_before)
+
+        # Advance 2 more real active seconds -> reaches 30s boundary and releases 2nd slice (2 lots)
+        clock.advance(2_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
+        r_slice2 = adapter.step(session, trading_day=DAY, complete=True)
+        open_sends_2 = [e for e in r_slice2['effects'] if e['kind'] == 'SEND']
+        self.assertEqual(len(open_sends_2), 1)
+        self.assertEqual(open_sends_2[0]['quantity'], 2)
+
 
 if __name__ == '__main__':
     unittest.main()

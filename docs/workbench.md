@@ -32,24 +32,32 @@ Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Tradi
 - **投影过期与 `OWNER_RECHECK_OPERATIONS`**：
   - 当客户端处于 `STALE` / `SYNCHRONIZING`（界面未更新/正在重连）时，阻止开新仓、启动策略、修改参数等依赖最新完整快照的操作；
   - 若已有目标归属基线且未断连/存储故障（`E_STORAGE`），仍放行降风险操作（停策略、暂停开仓、撤单、人工平仓、全平并停止、重新核对），由 Owner 按最新实态裁决；
-  - 客户端不得把界面投影过期误判为“Owner 行情滞后”；仅当 Owner 明确返回 quote-age 失败或 `DSV_QUOTE_AGE_EXCEEDED` 时显示行情滞后。
+  - 客户端不得把界面投影过期误判为“Owner 行情滞后”；仅当 Owner 明确返回 Standalone 的 `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>`（或 Legacy 路径的 `DSV_QUOTE_AGE_EXCEEDED`）时显示行情滞后或断流提示。
 - **四档故障与核对引导**：明确区分自动同步（无需操作）、持久 Owner/时钟故障（显示具体原因与“重新核对”）、本机 `UNKNOWN` 委托（保留占量责任、引导查看委托而不诱导重发）及非对齐/外部持仓。
 - **断线重连提示**：运行中失联时底部显示已等待时间与 30 秒重试倒计时，支持“立即重连”查询原执行器状态。
+- **左侧导航分区（`WorkbenchLayout`）**：统一组织为 5 个一级分区——`交易工作台`（行情监控、策略持仓）、`订单与成交`（当前委托、自有成交、自有历史订单、账号委托历史、账号成交历史、对账与报表、手动下单）、`策略参数`（监控合约、交易参数与模板、偏移计算、算法执行）、`日志与诊断`（运行事件、连接与行情、命令回执）、`账户与设置`（账户、系统设置、品种信息及可选软件更新）。
 
 ---
 
-## 4. 托盘与退出生命周期
+## 4. 托盘、账户冷切换与退出生命周期
 
 - **关闭窗口（`X`）**：默认最小化到托盘，Runtime Owner 继续在后台维持订单与保护责任。
+- **监控态账户冷切换**：在 `MONITORING`（无本机活跃交易责任）下，可在保持 Workbench 打开的前提下经 `SAFE_STOP_FOR_MAINTENANCE` 安全退出旧账户 Runtime 并拉起新账户 Runtime，绝不触发平仓。
 - **显式退出**：从托盘选择「退出 OnlineTrader」（或关闭托盘驻留后点 `X`），触发受控安全停机核对：
   - 若无持仓与活动委托，自动安全停机；
   - 若存在持仓或在途委托，需用户确认「全部平仓并停止（`FLATTEN_THEN_STOP`）」；
   - Qt 进程必须等待目标 Owner 与 `runtime-view-process` 完全退出后才结束。若用户取消或停机失败，保持窗口与原保护不变。
-- **子进程隔离**：Workbench 或 `runtime-view-process` 崩溃时，Owner 独立保持既有责任；`runtime-view` 按有界策略重启，绝不新建第二个 Owner。
+- **子进程隔离与 UI 卡顿监控**：Workbench 或 `runtime-view-process` 崩溃时，Owner 独立保持既有责任；`runtime-view` 按有界策略重启，绝不新建第二个 Owner。内置 `UiHangMonitor` 后台线程每 1 秒巡检主线程心跳（默认 5 秒卡顿阈值），触发时异步落盘 `ui-hang-diagnostics.jsonl` 与 `ui-hang-faulthandler.log`（不阻塞交易）。
 
 ---
 
-## 5. 参数中心、模板与偏移计算（只读预览边界）
+## 5. 参数中心、模板、算法配置与只读报表导出
 
-- **33 项模板与批量 CSV**：模板应用与整批合约 CSV 导入/导出仅生成界面预览值，不直接授予交易权、修改生效配置或覆盖保护计划；模板编辑要求显式预期 revision，并在账本外追加不可变局部历史。
+- **交易参数面板（`TradeParametersPanel`）与草稿保护**：
+  - 将交易参数组织为 5 张语义卡片（资金与风控、开仓与时间窗口、止盈/止损与利润保护、滑点与执行偏好、可折叠高级参数），支持开关联动禁用、`需重启` 标记及底部吸顶保存/撤销栏；
+  - `SymbolEditorDialog`（单次上限 `MAX_RUNTIME_SYMBOLS = 11`，支持异步合约目录联想与过期合约校验）与 `ParameterEditorDialog` 均采用非阻塞 `open()` 打开并实施单实例保护；
+  - 远端 Runtime 配置变化时保留本地未保存草稿并提示同步冲突警告，阻止静默覆盖未保存编辑或带非法输入应用偏移计算结果。
+- **33 项模板与批量 `.xlsx` / `.csv`**：模板应用与整批合约 Excel（`symbol_xlsx.py`，8 列 `品种列表` 工作表，内置大小/公式/实体安全限额）或 CSV（含第 9 列换月候选）导入/导出仅生成界面预览值，不直接授予交易权、修改生效配置或覆盖保护计划；模板编辑要求显式预期 revision，并在账本外追加不可变局部历史。
 - **DSV 偏移计算器**：基于显式离线日线序列标识与截止交易日计算，严禁推断实盘行情完整性或以今日未完结 K 线作回退；计算与参数应用均绑定数据哈希与预览哈希。
+- **可选算法执行面板（`AlgoExecutionPanel`）**：展示当前运行态加载状态与回退原因，编辑全局与合约级覆盖参数并保存至 `<runtime-root>/algo-execution.json`（仅作用于普通开仓，默认关闭），并在底部只读展示计划成交率、定向滑点（Tick）与改价/子单统计。
+- **独立只读报表与导出（`StandaloneReportsWindow`）**：以 SQLite 只读模式查询 `account-history.db` 并展示资金曲线与 4 张明细表，支持通过后台 `QThread` 导出当前表 CSV（含公式注入转义）、完整 5 表 Excel、DSV 风格单日 5 表日报 Excel 及完整 JSON（`STANDALONE_ACCOUNT_REPORT/1`）。

@@ -1,6 +1,6 @@
 # 计划：可选算法执行模块（Adaptive + TWAP / VWAP / POV）
 
-> **状态**：`PLAN / DESIGN_ONLY`。本 PR 只提交设计与实施规格，不改变当前交易行为、不新增运行时代码，也不代表算法已经实现或通过测试。实施完成后，应将稳定的模块边界和配置说明合入正式架构文档，再删除本计划文件。
+> **状态**：`PARTIALLY_IMPLEMENTED`（Phase 0 端口/懒加载、Phase 1 Adaptive 定价、Phase 2 DIRECT/TWAP 调度，以及 Phase 5 的 Workbench 配置/指标面板与 `-IncludeAlgoExecution` 可选出包开关均已落地源码，核心边界与运行合同已合入 [architecture.md](file:///e:/online-trader/docs/architecture.md)、[runtime.md](file:///e:/online-trader/docs/runtime.md)、[workbench.md](file:///e:/online-trader/docs/workbench.md) 与 [delivery.md](file:///e:/online-trader/docs/delivery.md)；Phase 3 VWAP、Phase 4 POV 与模拟账户端到端签收仍待实施）。
 
 ## 1. 背景与目标
 

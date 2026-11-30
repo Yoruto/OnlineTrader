@@ -344,6 +344,8 @@ class AlgorithmExecutionSupervisor:
             and self._last_quote_version.get(contract_id) == quote_version
             and self._tick_price_key(bucket[-1]) == sig
         ):
+            if self._stale_reset_pending.get(contract_id):
+                return ()
             return self.recent_ticks(contract_id, now_mono_ns=obs_ns, window_ms=window_ms)
 
         if self._stale_reset_pending.pop(contract_id, False):
@@ -396,6 +398,8 @@ class AlgorithmExecutionSupervisor:
         window_ms: int | None = None,
     ) -> tuple:
         """Return currently retained tick observations without recording stale data."""
+        if self._stale_reset_pending.get(contract_id):
+            return ()
         bucket = self._recent_ticks.get(contract_id)
         if not bucket:
             return ()
@@ -460,6 +464,10 @@ class AlgorithmExecutionSupervisor:
         key = (target_id, target_revision)
         if key in self._plan_last_clock_mono_ns:
             self._plan_last_clock_mono_ns[key] = now_mono_ns
+
+    def pause_all_plan_clocks(self) -> None:
+        """Clear all TWAP clock anchors on disconnect so resume re-anchors cleanly."""
+        self._plan_last_clock_mono_ns.clear()
 
     def can_reprice_now(self, target_id: str, target_revision: int, *, now_mono_ns: int, min_interval_ms: int) -> bool:
         if min_interval_ms <= 0:

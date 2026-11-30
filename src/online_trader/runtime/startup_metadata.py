@@ -165,7 +165,7 @@ def build_metadata(calendar_dates, quote_records, contracts, *, now, provider):
         schedules[code] = {'day': day, 'night': night}
     if invalid:
         detail = '、'.join(invalid)
-        _error(f'以下合约校验未通过：{detail}。请在“策略参数”中修改或移除后再启动。')
+        _error(f'以下合约校验未通过：{detail}。请在“策略参数”中修改或移除后再启动。', 'E_INVALID_CONTRACT')
     days = sorted(day for day, trading in calendar_dates.items() if trading)
     candidates = [day for day in days if any(
         datetime.combine(day, datetime.min.time(), BEIJING) + timedelta(seconds=periods['day'][-1][1]) > local
@@ -232,8 +232,14 @@ def read_metadata(credential_reference, contracts, *, now=None, timeout_seconds=
                 quotes[code] = api.get_quote(code)
             except TraderError:
                 raise
+            except TimeoutError:
+                _error(f'读取合约 {code} 行情资料超时，请检查行情连接后重试。', 'E_STARTUP_METADATA_TIMEOUT')
+            except (ConnectionError, OSError):
+                _error(f'读取合约 {code} 行情资料时连接失败，请检查行情网络后重试。', 'E_STARTUP_METADATA')
             except Exception:
-                _error(f'合约 {code} 不存在或无法读取行情资料，请在“策略参数”中检查合约代码。')
+                if time.monotonic() >= deadline:
+                    _error('读取启动资料超时，请检查行情连接。', 'E_STARTUP_METADATA_TIMEOUT')
+                _error(f'合约 {code} 不存在或无法识别，请在“策略参数”中检查合约代码。', 'E_INVALID_CONTRACT')
         if quote_preview:
             return quote_reference(api, quotes, deadline)
         local_day = instant.astimezone(BEIJING).date()

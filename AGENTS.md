@@ -41,7 +41,7 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 4. **控制通道隔离**：交易控制仅通过同一 Windows 交互用户的 Workbench 通道提交；CLI、公开 API、委托工具仅只读。旧 `runtime-control.json`、`private/operators.json`、watchdog 与 handoff 文件一律忽略。
 5. **参数计算与模板预览边界**：33 项模板、批量 CSV 导入导出、偏移计算器（`offset_calc`）仅返回预览结果，不得直接写入交易权限或覆盖生效配置/保护计划；计算与生效绑定数据哈希与预览哈希，不得以今日未完结 K 线作回退。
 6. **外部对账单只读边界**：对账单比较只读；仅在 `ONLINE_SIM`/开发账本且 Owner 关闭、周期全部平仓、委托终态一致时允许原子登记费用与回执，不改写成交价量或保护，且保持 `DISARMED`。
-7. **路径隔离原则**：不得因 Legacy 路径存在某些检查而将其强行引入 Replacement/Standalone，也不得在维护 Legacy 时擅自移除其原有检查；QA 注入端口严禁接入在线生产模式。
+7. **路径隔离与可选算法边界**：不得因 Legacy 路径存在某些检查而将其强行引入 Replacement/Standalone，也不得在维护 Legacy 时擅自移除其原有检查；QA 注入端口严禁接入在线生产模式。可选算法执行模块（`optional/algo_execution/`）必须保持零核心静态导入、默认关闭与 fail-closed，且仅允许作用于普通开仓（`ORDINARY_OPEN`），严禁接管平仓、止损、保护、强平或收敛。
 
 ---
 
@@ -71,7 +71,8 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 ### 5.2 随包配置与完整制品交付
 - **本机私有账号与令牌优先从 `.local/` 查找**：极狐发布令牌、自动更新只读令牌、模拟期货账号等本地私有凭据统一放在仓库根目录被 `.gitignore` 忽略的 `.local/` 下（如 `.local/jihulab-release.json`、`.local/jihulab-release.token`、`.local/jihulab-read.token`、`.local/jihulab-owner.token`、`.local/sim-futures-accounts.txt`）；需要相关凭据时优先从 `.local/` 读取，严禁提交到 Git、严禁打印明文、严禁将 `.local/` 整体打入制品。
 - **完整交付制品必须随包带齐配置**（首次/全量安装器、便携包 `RuntimeConfigured`、客户包、测试包均适用）。禁止交付缺配置、空配置或占位配置包；含账户口令的制品只通过获准私有渠道交付。
-- **受管程序更新载荷（`ONLINE_TRADER_UPDATE_PAYLOAD/1`）例外**：仅含程序本体与 `update-payload.json`（`standalone: false, requires_managed_root: true`），严禁包含 `runtime/`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`update-source.json`、`active.json`、`OnlineTrader.ini`，以免覆盖用户既有配置；单独解压直接启动须 fail-closed 拒绝运行（详见 [delivery.md](file:///e:/online-trader/docs/delivery.md)）。
+- **受管程序更新载荷（`ONLINE_TRADER_UPDATE_PAYLOAD/1`）例外**：仅含程序本体与 `update-payload.json`（`standalone: false, requires_managed_root: true`），严禁包含 `runtime/`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`algo-execution.json`、`update-source.json`、`active.json`、`OnlineTrader.ini`，以免覆盖用户既有配置；单独解压直接启动须 fail-closed 拒绝运行（详见 [delivery.md](file:///e:/online-trader/docs/delivery.md)）。
+- **可选算法默认不随包打包**：`build-portable.ps1`、`build-test-portable.ps1`、`build-update-payload.ps1` 与 `freeze-portable.ps1` 默认排除 `optional/algo_execution/`，仅在显式传入 `-IncludeAlgoExecution` 时打入。
 - 独立 Trading Runtime 新交付必须显式带入 `runtime.json` 及已确认的 `OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`（不得依赖已废弃的 `runtime-control.json` / `private/operators.json`）。
 - **白银合约规则**：正式交付物允许随包配置白银（含白银主连及上期所 `ag` 具体合约月），适用与其它品种相同的配置校验要求；不得仅因存在白银配置而停止交付，也不得未经确认擅自增删或替换白银合约。
 - **交付前检查最终制品本身**：对 ZIP 检查归档内容，对安装器在隔离目录安装验证，使用用户实际启动入口验证配置可读取，记录版本、制品 SHA-256 与配置核对结果（省略口令等秘密）。任一检查失败则停止交付。

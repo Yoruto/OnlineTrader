@@ -5,14 +5,17 @@
 OnlineTrader 以包含 `EXE`、`_internal`、必需脚本与配置的**完整交付单元**出包（停用缺少配置的通用空包）：
 
 1. **首次/全量私有交付（`RuntimeConfigured`）**
-   - 构建入口：`scripts/build-portable.ps1 -DeliveryMode RuntimeConfigured -DeliveryConfigDirectory <confirmed-config>`，产出 `*-Runtime-Configured.zip`。
-   - 必须随包带齐已确认的 `runtime.json`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`，以及受控更新配置（可通过 `-UpdateHost` / `-UpdateProjectId` / `-UpdateChannel` / `-UpdateReadTokenFile` 注入）。
+   - 构建入口：`scripts/build-portable.ps1 -DeliveryMode RuntimeConfigured -DeliveryConfigDirectory <confirmed-config>`（内部先执行 [release_preflight.py](file:///e:/online-trader/scripts/release_preflight.py) 校验版本/工具链锁/配置完整性），产出 `*-Runtime-Configured.zip`。
+   - 必须随包带齐已确认的 `runtime.json`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、已启用的 `private/diagnostics-upload.json`（可通过 [configure_diagnostics_upload.py](file:///e:/online-trader/scripts/configure_diagnostics_upload.py) 生成），以及受控更新配置（可通过 `-UpdateHost` / `-UpdateProjectId` / `-UpdateChannel` / `-UpdateReadTokenFile` 注入）。
    - 含账户口令的制品只通过获准的私有渠道交付。
-   - **测试用临时实包**：尚未获准正式出包但需验证真实 EXE 时，使用 `scripts/build-test-portable.ps1` 生成显式标记 `TEST-ONLY` 的目录（不生成发布 ZIP）。
+   - **测试用临时实包**：尚未获准正式出包但需验证真实 EXE 时，使用 `scripts/build-test-portable.ps1`（使用 `CachedTest` 模式，支持 `-CleanCache`）生成显式标记 `TEST-ONLY` 的目录（不生成发布 ZIP）。
 2. **不可独立启动的程序更新载荷（`ONLINE_TRADER_UPDATE_PAYLOAD/1`）**
    - 构建入口：`scripts/build-update-payload.ps1`（或 `scripts/portable_delivery.py --update-payload`），产出 `OnlineTrader-<版本>-windows-x64.zip`。
-   - 根内仅含程序本体与 `update-payload.json`（`standalone: false, requires_managed_root: true`），**严禁包含** `runtime/`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`update-source.json`、`active.json`、`OnlineTrader.ini`。
+   - 根内仅含程序本体与 `update-payload.json`（`standalone: false, requires_managed_root: true`），**严禁包含** `runtime/`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`algo-execution.json`、`update-source.json`、`active.json`、`OnlineTrader.ini`。
    - 除安装期 `_offline_check`（`--verify-runtime` / `--update-smoke`）外，单独解压直接启动一律 fail-closed 拒绝运行。
+3. **可选算法执行出包开关（默认排除）**
+   - `build-portable.ps1`、`build-test-portable.ps1`、`build-update-payload.ps1` 与 `freeze-portable.ps1` 默认**不包含** `optional/algo_execution/`（`release/OnlineTrader.spec` 显式排除 `online_trader_algo_execution`）。
+   - 仅当显式传入 `-IncludeAlgoExecution`（或环境变量 `ONLINE_TRADER_INCLUDE_ALGO_EXECUTION=1`）时才将算法增强包打入制品，并在缓存指纹、`base-build-manifest.json` 与 `build-performance.json` 中记录 `include_algo_execution`。
 
 ### 白银合约配置规则
 正式交付的安装器、便携包和更新 ZIP 允许随包配置白银（包括白银主连及上期所 `ag` 具体合约月），适用与其它品种相同的配置来源确认、参数有效性、设备适配及最终制品核对要求；不得仅因存在白银配置而停止交付，也不得未经确认擅自增删或替换白银合约。

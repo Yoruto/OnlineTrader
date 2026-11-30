@@ -47,11 +47,46 @@ Runtime 按合约独立计算市场阶段与权限（`market_phase`、`can_open`
 - **权限来源**：优先使用可选实时交易状态（`TqApi.get_trading_status`，无商业权限或超时自动无错降级）；否则以完整交易日历 + 可信时钟 + 当前时段有效行情作为 `INFERRED` 路径，并结合柜台拒单回报修正。非配置合约仅在内存中构建临时时段覆盖，不因存在报价时间即视为连续交易。
 - **策略限制与减仓分离**：`participate_auction=False` 与 `no_open_after_open` 仅约束普通策略开仓；进入连续交易后（含开盘首分钟）立即允许收敛平仓、保护平仓与手动平仓等减仓操作。
 - **集合竞价与非连续阶段**：开盘前、撮合期（开盘前最后 1 分钟）、盘中休市、停牌及收盘后禁止主动开/平仓（撮合期禁止撤单）；集合竞价申报期禁止主动开/平仓及撤单追价，仅在允许时撤销多余开仓单。市场暂不可交易时保留目标差额，恢复连续交易后自动继续。
-- **拒单与失败分类**：`E_DSV_MARKET_PHASE` 不计入失败次数；`TRANSIENT` 拒单退避重试；结构性拒单基于原因与执行条件指纹判定是否可重算恢复，无交易权限等明确权限故障保持阻断报警。
+- **拒单、退避与撤单恢复**：
+  - `E_DSV_MARKET_PHASE` / `BROKER_MARKET_PHASE` 不计入收敛失败次数；柜台阶段覆写采用 `(5, 15, 30, 60)` 秒退避，并在拒单时若实时状态已为 `CONTINUOUS` 则置 `awaiting_status_transition`，需待状态切换或退避期满且有有效行情后再解除；
+  - `TRANSIENT` 拒单按指数退避重试（`DEFERRED_TRANSIENT_RETRY_BACKOFF`）；结构性拒单（含 `EXCHANGE_OPEN_OR_POSITION_LIMIT`、`SELF_TRADE_PREVENTED` 等）基于原因与执行条件指纹判定是否可重算恢复，无交易权限等明确权限故障保持阻断报警；
+  - 收敛撤单与非策略挂单撤单停滞于 `CALL_RETURNED` / `UNKNOWN` 时，按 5 秒间隔重试至 4 次（超限时记录 `ORDER_CANCEL_TIMEOUT_EXHAUSTED`），之后每 120 秒执行恢复探测至最多 12 次总尝试；遇 `E_DSV_MARKET_PHASE` 时回滚本次重试计数。
 
 ---
 
-## 5. 异常分级、授权代际与时钟约束
+## 5. 行情健康、新鲜度门禁与无效合约处理
+
+- **行情健康状态机（`market_health.py`）**：
+  - Feed 级状态分为 `HEALTHY`、`DEGRADED`、`FEED_SUSPECTED_STALLED`、`RECONNECTING`、`RESYNCHRONIZING`、`CLOCK_UNCERTAIN`、`OWNER_STALLED`，其中后五项构成 `FEED_ENTRY_BLOCKED_STATES`（投影同时发布 `MARKET_FEED_<status>` 阻断项）；单合约状态分为 `FRESH`、`STALE`、`QUIET`、`MARKET_CLOSED`、`WAITING_FIRST_QUOTE`、`INVALID_QUOTE`、`SESSION_MISMATCH`；投影透出 `age_filter_enabled` 与 `max_quote_age_seconds`。
+- **开仓新鲜度与 `QUOTE_AGE` 恢复**：
+  - `DsvSession._quote_fresh_for_open()` 将时间戳完整性（`SOURCE_ANOMALY`/`UNKNOWN`/`CLOCK_UNVERIFIED`，豁免 `QUOTE_LEADS_LOCAL_UTC`）与 `max_quote_age_seconds`（源时间年龄与单调静默时间 `silence_ns`）解耦校验；仅门禁新开仓（返回 `QUOTE_AGE` / `FEED_HEALTH_BLOCK`），**绝不阻断**保护平仓或撤单。
+  - 未发送开仓单因 `QUOTE_REVISION_CHANGED`、`NATIVE_QUOTE_NOT_CURRENT` 或 `QUOTE_AGE` 暂缓时，不计入收敛失败且不停止持仓，保持 `AWAITING_FRESH_QUOTE` 并在收到更新且新鲜的报价后自动重试。
+- **无效/过期合约校验**：
+  - `configuration/rollover.py` 提供 `is_contract_expired()` 与 `filter_active_contracts()` 过滤过期或非法合约；
+  - `runtime/startup_metadata.py` 启动时聚合全部无效合约（已过期、非 `FUTURE`、合约号不匹配或非法乘数）并在单次 `E_STARTUP_METADATA` 中完整列出；运行中热保存新增合约若已过期或查询失败，在 `sdk_adapter.py` 中快速失败，不空等超时。
+
+---
+
+## 6. 运行模式、维护停机与账户冷切换
+
+- **单一衍生模式（`runtime/maintenance_policy.py`）**：基于 Owner 单线程采集的只读 `ResponsibilitySummary`（`NONE` / `ACTIVE` / `DRAINING` / `UNKNOWN`、`blockers`、`maintenance_allowed`）派生运行模式 `MONITORING` / `TRADING` / `DRAINING`，不并行维护第二套状态机。
+- **无平仓维护停机（`SAFE_STOP_FOR_MAINTENANCE`）**：在 `MONITORING`（无本机活跃交易责任）下允许因 `SWITCH_ACCOUNT`、`UPDATE`、`RESTART_CONFIG` 触发无平仓安全停机，产出 `DSV_MAINTENANCE_COMPLETION/1` 回执；`shutdown.py` 的 `maintenance_stop_runtime_and_wait()` 仅核验该回执，绝不触发 `FLATTEN_THEN_STOP`。
+- **账户冷切换**：切换账户时保持 Workbench 打开，后台安全退出旧账户 Runtime 后再拉起新账户 Runtime，不实现同进程 SDK 热切换。
+
+---
+
+## 7. 可选算法执行（Adaptive + TWAP）运行时合同
+
+- **零静态依赖与默认关闭**：核心代码不静态导入 `optional/algo_execution/`（`online_trader_algo_execution`）；配置文件 `<runtime-root>/algo-execution.json`（`ONLINE_TRADER_ALGO_EXECUTION/1`，优先级 `EMBEDDED > STANDALONE_FILE > DEFAULT`）默认 `enabled=False`，任何配置非法、包缺失或版本不匹配（`API_VERSION != 1`）均 fail-closed 退回原生执行路径，不阻断启动或交易。
+- **严格作用域与核心终审门禁（`algorithm_port.py`）**：仅允许作用于普通开仓（`ALLOWED_ALGO_CATEGORIES = {'ORDINARY_OPEN'}`），严禁介入 `ORDINARY_REDUCE`、`PROTECTIVE_EXIT`、`SCHEDULED_CLOSE`、`GAP_EXIT`、`MANUAL_CLOSE`、`CONVERGENCE`；`validate_execution_proposal()` 强制核验 `plan_revision == target_revision`、`uncertain_qty == 0`、无撤单在途、连续交易且报价新鲜、涨跌停边界、真实 Decimal `tick_size` 对齐及 `strategy_price_cap`。
+- **支持算法与时钟/采样隔离**：
+  - 数量调度支持 `DIRECT` 与 `TWAP`（`VWAP` / `POV` 预留并被校验拒绝）；TWAP 仅由运行时按连续可开仓时间推进 `active_elapsed_ms`，休市/集合竞价/断流自动暂停不补发脉冲；
+  - Adaptive 定价支持 `PATIENT` / `NORMAL` / `AGGRESSIVE`（默认激进偏移 3 Tick，禁止缺省猜测 `tick_size = 1`），采用版本门控（`quote_version`）的时间窗口 Tick 采样，并在断线、换日、行情过期或非连续阶段重置速率基线；
+  - `AlgorithmExecutionSupervisor` 实施单计划故障隔离（`faulted_plans`）与 20 ms 提案耗时告警；`AlgorithmExecutionMetricsTracker` 基于重启/计划基线统计定向滑点与成交率。
+
+---
+
+## 8. 异常分级、授权代际与时钟约束
 
 - **三档 Owner 异常分类**：`TRANSIENT_DISCONNECT`（瞬时断连，保留授权代际并重连）、`PERSISTENT_DISARM`（持久故障，解除开仓权限并置 `NEEDS_REVIEW` + `recovery_required`）、`FAIL_STOP`（存储或核心不变量破坏，安全停机）。`ControlServer` 遇未预期异常关闭客户端连接并 fail-closed。
 - **授权代际（`authority_generation`）**：自动 `arm=True` 绑定当前代际；人工 `STOP`/`PAUSE` 或 `PERSISTENT_DISARM` 立即作废代际防复活，瞬时断线重连保留代际。

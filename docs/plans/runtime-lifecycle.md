@@ -1,6 +1,6 @@
 # 计划：Runtime 生命周期解耦与维护停机
 
-> **状态**：`PLAN / DESIGN_ONLY`（尚未实施；合并自原架构 V1.1、实施规格 V1.0 与业务连续性 ADR，待实施完成并合入正式文档后删除本文件）。
+> **状态**：`PARTIALLY_IMPLEMENTED`（PR1、PR2A–C、PR3 与 PR4A 已落地源码，稳定合同已合入 [architecture.md](file:///e:/online-trader/docs/architecture.md)、[runtime.md](file:///e:/online-trader/docs/runtime.md) 与 [workbench.md](file:///e:/online-trader/docs/workbench.md)；余下 PR5/PR6 历史兼容清理与独立验收待完成）。
 
 ---
 
@@ -25,12 +25,12 @@
 
 ---
 
-## 3. 待实施批次
+## 3. 实施批次与当前状态
 
-| 批次 | 内容 | 说明 |
-| --- | --- | --- |
-| **PR1** | 运行模式与维护门禁 | `ResponsibilitySummary` 纯函数派生 `mode` 与 `maintenance_blockers`，通过 `workbench/1` 发布给 `ClientStateStore` |
-| **PR2A** | 无平仓安全停机 | 在 `shutdown.py` 新增无平仓维护停机入口（复用等待 helper，绝不触发 `FLATTEN_THEN_STOP`） |
-| **PR2B / PR2C** | 账户冷切换与更新协调 | 共享同一停机门禁：等待旧 Owner 安全退出后切换目标 `account_key` 或交由稳定启动器更新 |
-| **PR3 / PR4** | Configuration 与 Persistence 收敛 | `PortableAccountStore` 职责分离、`BrokerHistoryWriter` 初始化故障隔离；若需跨 boot 保留 `day_stop`/`half_stage`/`peak` 等不可重建状态，须另行审批后实施 |
-| **PR5 / PR6** | 内部整理与独立验收 | 清理历史兼容入口并完成离线/实包验收 |
+| 批次 | 状态 | 内容 | 说明 |
+| --- | --- | --- | --- |
+| **PR1** | 已实施 | 运行模式与维护门禁 | `runtime/maintenance_policy.py` 纯函数派生 `MONITORING`/`TRADING`/`DRAINING` 与 `ResponsibilitySummary`，经 `workbench/1` 发布给 `ClientStateStore` |
+| **PR2A** | 已实施 | 无平仓安全停机 | `SAFE_STOP_FOR_MAINTENANCE`（产出 `DSV_MAINTENANCE_COMPLETION/1`）与 `shutdown.py:maintenance_stop_runtime_and_wait()`，绝不触发 `FLATTEN_THEN_STOP` |
+| **PR2B / PR2C** | 已实施 | 账户冷切换与更新协调 | 共享同一停机门禁：等待旧 Owner 安全退出后切换目标 `account_key` 或交由稳定启动器更新 |
+| **PR3 / PR4A** | 已实施 | Configuration 与 Persistence 收敛 | `PortableAccountStore` 配置恢复、`BrokerHistoryWriter` 初始化故障隔离；若需跨 boot 保留 `day_stop`/`half_stage`/`peak` 等不可重建状态，须另行审批后实施 |
+| **PR5 / PR6** | 待实施 | 内部整理与独立验收 | 清理历史兼容入口并完成离线/实包验收 |

@@ -358,6 +358,7 @@ class ControlServer:
             "E_CAPABILITY":"E_NOT_READY",
             "E_CONFIG_EDIT":"E_REVISION_CONFLICT",
             "E_CONFIG_FILE":"E_STORAGE",
+            "E_INVALID_CONTRACT":"E_NOT_READY",
             "E_STARTUP_METADATA":"E_NOT_READY",
             "E_CALENDAR_INCOMPLETE":"E_NOT_READY",
             "E_ONLINE_SCOPE":"E_SCOPE",

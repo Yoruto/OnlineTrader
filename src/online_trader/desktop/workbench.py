@@ -404,6 +404,7 @@ class WorkbenchWindow(StatusWindow):
         if self._runtime_client_store is not None:
             self._runtime_client_store.deleteLater()
         self._runtime_client_store = None
+        self.pipe_name = None
 
     def _resolve_runtime_root(self):
         if self._runtime_root is not None:
@@ -711,8 +712,8 @@ class WorkbenchWindow(StatusWindow):
                 reason = (pending.receipt or {}).get('reason') or pending.reason or '保存未通过校验'
                 receipt_code = (pending.receipt or {}).get('error_code') or ''
                 invalid_contract_rejection = (
-                    receipt_code == 'E_STARTUP_METADATA'
-                    or 'E_STARTUP_METADATA' in str(reason)
+                    receipt_code == 'E_INVALID_CONTRACT'
+                    or 'E_INVALID_CONTRACT' in str(reason)
                     or any(token in str(reason) for token in ('已到期', '不存在', '不是已确认的期货合约', '合约身份', '合约乘数'))
                 )
                 self.dashboard.set_parameter_feedback(f'参数保存未生效：{reason}', error=True)
@@ -2452,7 +2453,8 @@ class WorkbenchWindow(StatusWindow):
 
         from online_trader.runtime.instance import runtime_owner_exists
         runtime_not_running = (
-            self._runtime_mode and not self.pipe_name and self.view is None
+            self._runtime_mode and self.view is None
+            and self._runtime_coordinator is None
             and not runtime_owner_exists()
         )
         current_profile = self.dashboard.profile

@@ -31,6 +31,21 @@ from online_trader.runtime.startup_metadata import build_metadata, read_contract
 from tests.test_accounts import MemoryVault
 
 
+def _future_contract_codes(years_ahead=1, month=1):
+    target_year = date.today().year + years_ahead
+    yy = target_year % 100
+    y1 = target_year % 10
+    mm = f'{month:02d}'
+    return {
+        'pp': f'DCE.pp{yy:02d}{mm}',
+        'cu': f'SHFE.cu{yy:02d}{mm}',
+        'p': f'DCE.p{yy:02d}{mm}',
+        'zz': f'DCE.zz{yy:02d}{mm}',
+        'oi': f'CZCE.OI{y1}{mm}',
+        'bad_month': f'DCE.pp{yy:02d}13',
+    }
+
+
 def _quote(code, **changes):
     return {
         'instrument_id': code,
@@ -123,6 +138,7 @@ class InvalidContractHandlingTests(unittest.TestCase):
         self.assertTrue(from_catalog)
         self.assertEqual(matches, ['DCE.pp2701'])
 
+        future = _future_contract_codes()
         with tempfile.TemporaryDirectory() as tmp:
             store = AccountStore(Path(tmp), vault=MemoryVault())
             state = store.initialize_simulation_accounts({
@@ -134,7 +150,7 @@ class InvalidContractHandlingTests(unittest.TestCase):
             class CatalogApi:
                 def query_quotes(self, **kwargs):
                     seen_kwargs.append(kwargs)
-                    return ['DCE.pp2101', 'DCE.pp2701', 'SHFE.cu2701', 'KQ.m@SHFE.cu']
+                    return ['DCE.pp2101', future['pp'], future['cu'], 'KQ.m@SHFE.cu']
 
                 def close(self):
                     pass
@@ -145,17 +161,18 @@ class InvalidContractHandlingTests(unittest.TestCase):
             )
             self.assertEqual(seen_kwargs, [{'ins_class': 'FUTURE', 'expired': False}])
             self.assertNotIn('DCE.pp2101', contracts)
-            self.assertIn('DCE.pp2701', contracts)
-            self.assertIn('SHFE.cu2701', contracts)
+            self.assertIn(future['pp'], contracts)
+            self.assertIn(future['cu'], contracts)
 
     def test_symbol_editor_rejects_expired_and_invalid_contract_inputs(self):
+        future = _future_contract_codes()
         # 尝试输入过时/非法合约，均不可通过且提示明确
         for bad_input, expected_hint in (
             ('DCE.pp2101', 'DCE.pp2101'),
             ('pp2101', 'DCE.pp2101'),
             ('CZCE.OI501', 'CZCE.OI501'),
             ('INVALID_CODE', '合约代码'),
-            ('DCE.pp2713', '合约代码'),
+            (future['bad_month'], '合约代码'),
         ):
             dialog = SymbolEditorDialog(self.profile)
             self.windows.append(dialog)
@@ -169,7 +186,7 @@ class InvalidContractHandlingTests(unittest.TestCase):
         # 候选换月合约填写过期合约也必须拦截
         dialog = SymbolEditorDialog(self.profile)
         self.windows.append(dialog)
-        dialog.fields['code'].setText('DCE.pp2701')
+        dialog.fields['code'].setText(future['pp'])
         dialog.fields['code_new'].setText('DCE.pp2101')
         self.assertFalse(dialog.validate_symbol())
         self.assertIn('DCE.pp2101', dialog.error_label.text())
@@ -178,9 +195,9 @@ class InvalidContractHandlingTests(unittest.TestCase):
         # 合法未到期合约应正常通过
         dialog_ok = SymbolEditorDialog(self.profile)
         self.windows.append(dialog_ok)
-        dialog_ok.fields['code'].setText('DCE.pp2701')
+        dialog_ok.fields['code'].setText(future['pp'])
         self.assertTrue(dialog_ok.validate_symbol())
-        self.assertEqual(dialog_ok.result_symbol['code'], 'DCE.pp2701')
+        self.assertEqual(dialog_ok.result_symbol['code'], future['pp'])
 
     def _close_window(self, window):
         if window in self.windows:
@@ -262,17 +279,18 @@ class InvalidContractHandlingTests(unittest.TestCase):
             failure_path = run_dir / 'startup-failure.json'
             self.assertTrue(failure_path.is_file())
             failure_doc = json.loads(failure_path.read_text(encoding='utf-8'))
-            self.assertEqual(failure_doc['error_code'], 'E_STARTUP_METADATA')
+            self.assertEqual(failure_doc['error_code'], 'E_INVALID_CONTRACT')
             self.assertIn('DCE.pp2101', failure_doc['message'])
             self.assertIn('已到期', failure_doc['message'])
             self.assertIn('DCE.pp2101', failure_doc.get('detail', ''))
 
             frontend_error = _failure_error(failure_doc, failure_path, run_dir / 'stderr.log')
-            self.assertEqual(frontend_error.code, 'E_STARTUP_METADATA')
+            self.assertEqual(frontend_error.code, 'E_INVALID_CONTRACT')
             self.assertIn('DCE.pp2101', str(frontend_error))
             self.assertIn('已到期', str(frontend_error))
 
     def test_existing_json_config_with_nonexistent_contract_reports_code_without_hanging(self):
+        future = _future_contract_codes()
         with tempfile.TemporaryDirectory() as tmp:
             store = AccountStore(Path(tmp), vault=MemoryVault())
             state = store.initialize_simulation_accounts({
@@ -287,7 +305,7 @@ class InvalidContractHandlingTests(unittest.TestCase):
                     self.closed = False
 
                 def get_quote(self, code):
-                    if code == 'DCE.zz2701':
+                    if code == future['zz']:
                         raise RuntimeError('instrument not found')
                     return _quote(code)
 
@@ -299,12 +317,30 @@ class InvalidContractHandlingTests(unittest.TestCase):
 
             api = MissingContractApi()
             with self.assertRaises(TraderError) as ctx:
-                read_metadata(ref, ['DCE.p2701', 'DCE.zz2701'], now=now, sdk_factory=lambda *a, **kw: api)
-            self.assertEqual(ctx.exception.code, 'E_STARTUP_METADATA')
-            self.assertIn('DCE.zz2701', str(ctx.exception))
+                read_metadata(ref, [future['p'], future['zz']], now=now, sdk_factory=lambda *a, **kw: api)
+            self.assertEqual(ctx.exception.code, 'E_INVALID_CONTRACT')
+            self.assertIn(future['zz'], str(ctx.exception))
             self.assertTrue(api.closed)
 
+            # 行情连接失败和超时必须与无效合约区分，不得误报为 E_INVALID_CONTRACT
+            class NetworkErrorApi(MissingContractApi):
+                def get_quote(self, code):
+                    raise ConnectionError('market feed disconnected')
+
+            with self.assertRaises(TraderError) as net_ctx:
+                read_metadata(ref, [future['p']], now=now, sdk_factory=lambda *a, **kw: NetworkErrorApi())
+            self.assertEqual(net_ctx.exception.code, 'E_STARTUP_METADATA')
+
+            class TimeoutApi(MissingContractApi):
+                def get_quote(self, code):
+                    raise TimeoutError('quote request timed out')
+
+            with self.assertRaises(TraderError) as to_ctx:
+                read_metadata(ref, [future['p']], now=now, sdk_factory=lambda *a, **kw: TimeoutApi())
+            self.assertEqual(to_ctx.exception.code, 'E_STARTUP_METADATA_TIMEOUT')
+
     def test_hot_add_expired_or_nonexistent_contract_fast_fails_without_blocking(self):
+        future = _future_contract_codes()
         adapter = DsvSdkAdapter.__new__(DsvSdkAdapter)
         adapter.quotes = {}
         adapter.grant = {'trading_day': '2026-12-01'}
@@ -313,7 +349,7 @@ class InvalidContractHandlingTests(unittest.TestCase):
 
         class FakeApi:
             def get_quote(self, code):
-                if code == 'DCE.zz2701':
+                if code == future['zz']:
                     raise RuntimeError('unknown symbol')
                 return _quote(code, expired=True)
 
@@ -326,17 +362,18 @@ class InvalidContractHandlingTests(unittest.TestCase):
         # 已到期合约：直接快速失败，不得空等 wait_update
         with self.assertRaises(TraderError) as expired_err:
             adapter._read_added_contract_quotes(['DCE.pp2101'], require_schedule=True, timeout_seconds=5.0)
-        self.assertEqual(expired_err.exception.code, 'E_STARTUP_METADATA')
+        self.assertEqual(expired_err.exception.code, 'E_INVALID_CONTRACT')
         self.assertIn('DCE.pp2101', str(expired_err.exception))
         self.assertEqual(wait_calls, [])
 
         # 不存在的合约：立即捕获并给出明确合约代码，不抛未处理异常
         with self.assertRaises(TraderError) as missing_err:
-            adapter._read_added_contract_quotes(['DCE.zz2701'], require_schedule=True, timeout_seconds=5.0)
-        self.assertEqual(missing_err.exception.code, 'E_STARTUP_METADATA')
-        self.assertIn('DCE.zz2701', str(missing_err.exception))
+            adapter._read_added_contract_quotes([future['zz']], require_schedule=True, timeout_seconds=5.0)
+        self.assertEqual(missing_err.exception.code, 'E_INVALID_CONTRACT')
+        self.assertIn(future['zz'], str(missing_err.exception))
 
     def test_disconnected_workbench_recovers_after_fixing_expired_contract_in_json(self):
+        future = _future_contract_codes()
         with tempfile.TemporaryDirectory() as tmp:
             runtime_root = Path(tmp) / 'runtime'
             override_symbols = [dict(row) for row in self.profile.to_record()['settings']['symbols']]
@@ -357,7 +394,7 @@ class InvalidContractHandlingTests(unittest.TestCase):
             try:
                 window.home_issue = (
                     '以下合约校验未通过：DCE.pp2101（已到期或状态尚未确认）。请在“策略参数”中修改或移除后再启动。\n\n'
-                    '错误码：E_STARTUP_METADATA'
+                    '错误码：E_INVALID_CONTRACT'
                 )
 
                 # 1) 首页未连接状态应显示“后台服务启动失败”并引导直达“修改策略参数”
@@ -367,11 +404,11 @@ class InvalidContractHandlingTests(unittest.TestCase):
                 self.assertEqual(banner['detail_target'], 'parameters')
                 self.assertEqual(banner['detail_text'], '修改策略参数')
 
-                # 2) 用户修正 DCE.pp2101 -> DCE.pp2701 后保存，不因后台未连接被拦住，而是可直接立即启动后台服务
+                # 2) 用户修正 DCE.pp2101 -> 动态未来合约后保存，不因后台未连接被拦住，而是可直接立即启动后台服务
                 fixed_record = window.dashboard.profile.to_record()
                 for row in fixed_record['settings']['symbols']:
                     if row['code'] == 'DCE.pp2101':
-                        row['code'] = 'DCE.pp2701'
+                        row['code'] = future['pp']
                 fixed_profile = DsvProfile.from_record(fixed_record)
 
                 prompt_titles = []
@@ -396,6 +433,110 @@ class InvalidContractHandlingTests(unittest.TestCase):
                     def addButton(self, text, role):
                         btn = MagicMock(name=text)
                         self._buttons.append((text, btn))
+                        if text == '保存并立即启动后台服务':
+                            self._clicked = btn
+                        return btn
+
+                    def exec(self):
+                        return 0
+
+                    def clickedButton(self):
+                        return self._clicked
+
+                with patch('online_trader.runtime.instance.runtime_owner_exists', return_value=False), \
+                     patch('online_trader.desktop.workbench.QMessageBox', FakeMessageBox), \
+                     patch.object(window, '_restart_runtime_with_profile', return_value=True) as mock_restart:
+                    ok = window.save_runtime_parameters(fixed_profile)
+
+                self.assertTrue(ok)
+                self.assertEqual(prompt_titles, ['保存并启动后台服务'])
+                mock_restart.assert_called_once()
+            finally:
+                self._close_window(window)
+
+    def test_running_runtime_restart_failure_clears_pipe_and_allows_immediate_retry(self):
+        future = _future_contract_codes()
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime_root = Path(tmp) / 'runtime'
+            _write_portable_runtime(runtime_root, baseline_profile=self.profile)
+            window = WorkbenchWindow(None, runtime_view=True, runtime_root=runtime_root)
+            self.windows.append(window)
+            try:
+                # 模拟原先已连接的运行态，保留旧的 pipe_name
+                window.pipe_name = r'\\.\pipe\online-trader-test-old'
+                window.view = {'configuration': {'run_directory': str(runtime_root)}}
+                store = PortableAccountStore(runtime_root)
+
+                bad_record = self.profile.to_record()
+                bad_record['settings']['symbols'].append({
+                    'code': future['zz'],
+                    'name': '无效测试合约',
+                    'open_offset': '159',
+                    'stop_offset': '35',
+                    'profit_offset': '143',
+                    'order_volume': 1,
+                    'half_close_ratio': '0.5',
+                    'hysteresis_points': '0',
+                })
+                bad_profile = DsvProfile.from_record(bad_record)
+
+                class FailingBootstrapController:
+                    def __init__(self, *args, **kwargs):
+                        self._failed_cb = None
+                        self.ready = MagicMock()
+                        self.cancelled = MagicMock()
+                        self.failed = MagicMock()
+                        self.failed.connect.side_effect = self._capture_failed
+
+                    def _capture_failed(self, cb):
+                        self._failed_cb = cb
+
+                    def start(self):
+                        self._failed_cb(TraderError('E_INVALID_CONTRACT', f'合约 {future["zz"]} 不存在'))
+
+                    def deleteLater(self):
+                        pass
+
+                    def shutdown(self):
+                        pass
+
+                with patch.object(window, '_inspect_runtime_for_maintenance', return_value=(window.view, 1234, None)), \
+                     patch.object(window, '_run_runtime_shutdown', return_value=(True, None)), \
+                     patch('online_trader.desktop.runtime_bootstrap.BootstrapController', FailingBootstrapController), \
+                     patch.object(QMessageBox, 'critical'):
+                    started = window._restart_runtime_with_profile(store, bad_profile)
+
+                self.assertTrue(started)
+                # 重启失败后，旧 pipe_name 与 view 必须都已清理
+                self.assertIsNone(window.pipe_name)
+                self.assertIsNone(window.view)
+                self.assertIsNone(window._runtime_coordinator)
+
+                # 用户修正参数后再次保存，应允许立即启动后台服务，而非降级为“仅保存下次启动”
+                fixed_record = self.profile.to_record()
+                fixed_record['settings']['symbols'][0]['code'] = future['pp']
+                fixed_profile = DsvProfile.from_record(fixed_record)
+
+                prompt_titles = []
+
+                class FakeMessageBox:
+                    Icon = QMessageBox.Icon
+                    ButtonRole = QMessageBox.ButtonRole
+
+                    def __init__(self, parent=None):
+                        self._clicked = None
+
+                    def setIcon(self, icon):
+                        pass
+
+                    def setWindowTitle(self, title):
+                        prompt_titles.append(title)
+
+                    def setText(self, text):
+                        pass
+
+                    def addButton(self, text, role):
+                        btn = MagicMock(name=text)
                         if text == '保存并立即启动后台服务':
                             self._clicked = btn
                         return btn

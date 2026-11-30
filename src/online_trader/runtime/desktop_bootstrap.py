@@ -54,6 +54,7 @@ ERROR_MESSAGES = {
     'E_CALENDAR_INCOMPLETE': '当前交易日或合约时段未能完整核对，策略尚未启动。',
     'E_CREDENTIALS': '账号凭据不完整或不可用，请在账号信息中重新保存。',
     'E_GATEWAY_CONNECT': '模拟账号或行情连接未成功，请检查账号和网络后重新启动。',
+    'E_INVALID_CONTRACT': '所选合约已到期、不存在或资料无效，请在“策略参数”中修改或移除后再启动。',
     'E_STARTUP_METADATA': '未能取得完整的交易日历或合约资料，请检查行情连接和品种代码。',
     'E_STARTUP_METADATA_TIMEOUT': '读取交易日历或合约资料超时，请检查行情网络后重新启动。',
     'E_STARTUP_METADATA_CLOSE': '行情资料连接未正常关闭，策略启动已停止。',

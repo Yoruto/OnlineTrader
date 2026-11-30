@@ -323,6 +323,7 @@ class DsvSession:
             raise TraderError('E_DSV_STORE', 'Connection loss could not be recorded; owner requires restart') from error
         self._state = state
         self._reset_algo_velocity_baselines()
+        self._pause_algo_plan_clocks()
         return {'synchronized': False, 'running': state['running'],
                 'owner_fault_code': state.get('owner_fault_code'),
                 'owner_fault_detail': state.get('owner_fault_detail')}
@@ -331,6 +332,11 @@ class DsvSession:
         supervisor = getattr(self, '_algo_supervisor', None)
         if supervisor is not None and hasattr(supervisor, 'reset_velocity_baselines'):
             supervisor.reset_velocity_baselines(contract_id)
+
+    def _pause_algo_plan_clocks(self):
+        supervisor = getattr(self, '_algo_supervisor', None)
+        if supervisor is not None and hasattr(supervisor, 'pause_all_plan_clocks'):
+            supervisor.pause_all_plan_clocks()
 
     def set_owner_fault_detail(self, fault_detail):
         """Record human-readable persistent fault detail without resetting sync barrier."""

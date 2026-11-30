@@ -10,8 +10,9 @@
 | --- | --- | --- | --- |
 | **持仓、今昨仓桶、活动委托、成交、资金** | 期货账户（柜台）；Runtime 单向同步 | 每次 boot 与重连全量刷新 | 覆盖账户内全部合约；其他电脑可独立使用同一账户，不使用账号级本地锁互斥 |
 | **当前执行事实、子单、`UNKNOWN` 占量** | 当前 boot 临时执行库（`Journal`，单写者） | 仅当前 boot 存活，退出即删除 | 严禁跨 boot 交接；历史遗留 `ledger.db` 只读，绝不阻塞启动 |
-| **历史成交与账户收益缓存** | `account-history.db`（`BrokerHistoryWriter`） | 本机跨 boot 持久 | 仅用于辅助展示与历史统计，可从柜台重建，**不是下单或持仓权威** |
+| **历史成交与账户收益缓存** | `account-history.db`（`BrokerHistoryWriter`） | 本机跨 boot 持久 | 仅用于辅助展示、历史统计与只读报表导出（`runtime/export.py` 以 `?mode=ro` + `PRAGMA query_only=ON` 读取），可从柜台重建，**不是下单或持仓权威** |
 | **配置默认值与用户覆盖** | `OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`runtime.json` | 随交付与用户编辑持久保留 | 便携目录使用相对路径，不依赖 Windows 凭据库；更新时保留根目录既有配置 |
+| **可选算法执行配置** | `<runtime-root>/algo-execution.json`（`ONLINE_TRADER_ALGO_EXECUTION/1`） | 本机随用户编辑持久保留 | 默认关闭；非法配置或包缺失时 fail-closed 退回原生执行；不包含于受管更新载荷中 |
 | **页面草稿与未决命令** | Workbench 进程内存（`CommandBus`） | 仅当前 UI 进程存活 | 不落盘 `QSettings`/注册表，重启后丢弃 |
 
 ---

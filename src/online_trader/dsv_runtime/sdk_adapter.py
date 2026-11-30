@@ -268,17 +268,17 @@ class DsvSdkAdapter:
 
     def _validate_added_quote(self, code, quote, *, require_schedule):
         if _get(quote, 'expired') is not False:
-            raise TraderError('E_STARTUP_METADATA', f'所选合约 {code} 已到期或状态尚未确认。')
+            raise TraderError('E_INVALID_CONTRACT', f'所选合约 {code} 已到期或状态尚未确认。')
         if _get(quote, 'ins_class') != 'FUTURE':
-            raise TraderError('E_STARTUP_METADATA', f'所选代码 {code} 不是已确认的期货合约。')
+            raise TraderError('E_INVALID_CONTRACT', f'所选代码 {code} 不是已确认的期货合约。')
         if _get(quote, 'instrument_id') != code:
-            raise TraderError('E_STARTUP_METADATA', f'行情服务返回的合约身份与 {code} 不符。')
+            raise TraderError('E_INVALID_CONTRACT', f'行情服务返回的合约身份与 {code} 不符。')
         try:
             multiplier = Decimal(str(_get(quote, 'volume_multiple')))
         except InvalidOperation:
             multiplier = Decimal('NaN')
         if not multiplier.is_finite() or not 0 < multiplier <= 1_000_000_000 or multiplier != multiplier.to_integral_value():
-            raise TraderError('E_STARTUP_METADATA', f'所选合约 {code} 的合约乘数尚未确认。')
+            raise TraderError('E_INVALID_CONTRACT', f'所选合约 {code} 的合约乘数尚未确认。')
         schedule = None
         if require_schedule:
             periods = _get(quote, 'trading_time')
@@ -298,10 +298,15 @@ class DsvSdkAdapter:
                 quotes[code] = self.api.get_quote(code)
             except TraderError:
                 raise
-            except Exception:
+            except (TimeoutError, ConnectionError, OSError):
                 raise TraderError(
                     'E_STARTUP_METADATA',
-                    f'合约 {code} 不存在或无法读取行情资料，请检查合约代码是否有效。',
+                    f'读取合约 {code} 行情资料时连接异常，请检查行情网络后重试。',
+                ) from None
+            except Exception:
+                raise TraderError(
+                    'E_INVALID_CONTRACT',
+                    f'合约 {code} 不存在或无法识别，请检查合约代码是否有效。',
                 ) from None
         if not require_schedule and self.grant is None:
             return quotes, {}, {}
