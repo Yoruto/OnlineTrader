@@ -94,6 +94,14 @@ def main(argv=None):
             command.add_argument('--cursor', help='日期查询返回的下一页游标')
         if name == 'report':
             command.add_argument('--checkpoint-event-seq', help='读取指定的已提交账本水位')
+            command.add_argument('--output', type=Path, help='可选：将报表导出到指定文件（支持 .xlsx / .csv / .json）')
+            command.add_argument('--format', choices=('json', 'csv', 'xlsx'), help='导出格式，省略时按输出文件扩展名推断')
+            command.add_argument('--table', choices=('daily', 'by_contract', 'trades', 'orders'), default='trades',
+                                 help='CSV 导出时的表名，默认 trades')
+            command.add_argument('--day', help='导出指定交易日（YYYY-MM-DD）的多 Sheet 交易日报')
+            command.add_argument('--from-day', help='筛选起始交易日 YYYY-MM-DD')
+            command.add_argument('--to-day', help='筛选结束交易日 YYYY-MM-DD')
+            command.add_argument('--overwrite', action='store_true', help='允许覆盖已存在的导出文件')
         if name == 'quotes':
             command.add_argument('--symbol', action='append', help='合约代码，可重复指定，默认使用策略配置品种')
     runtime_view = commands.add_parser('runtime-view-process', help=argparse.SUPPRESS)

@@ -33,6 +33,49 @@ def run_cli(args):
         print(json.dumps(value, ensure_ascii=False))
         return 0
     if args.runtime_action == 'report':
+        output_path = getattr(args, 'output', None)
+        if output_path is not None:
+            from online_trader.runtime.export import (
+                export_standalone_daily_report,
+                export_standalone_report,
+                load_standalone_report_from_cache,
+            )
+            day = getattr(args, 'day', None)
+            from_day = getattr(args, 'from_day', None)
+            to_day = getattr(args, 'to_day', None)
+            fmt = getattr(args, 'format', None)
+            overwrite = bool(getattr(args, 'overwrite', False))
+            report_model = load_standalone_report_from_cache(
+                store.history_path(selected), selected['account_key'],
+                from_day=from_day, to_day=to_day,
+            )
+            if day is not None and (fmt == 'xlsx' or (fmt is None and output_path.suffix.lower() == '.xlsx')):
+                exported = export_standalone_daily_report(
+                    report_model, output_path, day, allow_empty=True, overwrite=overwrite,
+                )
+                export_kind = 'daily_xlsx'
+            else:
+                if day is not None:
+                    report_model = load_standalone_report_from_cache(
+                        store.history_path(selected), selected['account_key'],
+                        from_day=day, to_day=day,
+                    )
+                exported = export_standalone_report(
+                    report_model, output_path, format=fmt,
+                    table=getattr(args, 'table', 'trades'), overwrite=overwrite,
+                )
+                export_kind = fmt or output_path.suffix.lower().lstrip('.')
+            overview = report_model.get('overview', {})
+            print(json.dumps({
+                'exported': str(exported),
+                'account_key': selected['account_key'],
+                'format': export_kind,
+                'from_day': overview.get('from_day'),
+                'to_day': overview.get('to_day'),
+                'trade_count': overview.get('trade_count', 0),
+                'order_count': overview.get('order_count', 0),
+            }, ensure_ascii=False))
+            return 0
         from online_trader.runtime.account_cache import broker_report
         value = broker_report(store.history_path(selected), selected['account_key'])
         print(json.dumps(value, ensure_ascii=False))

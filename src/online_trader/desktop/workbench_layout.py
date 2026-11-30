@@ -2479,6 +2479,10 @@ class WorkbenchLayout:
         self.account_history_pending.clear()
         self.account_history_error = None
         self._set_account_history_status('账号历史尚未读取。')
+        self._sync_day_combos(
+            (self.account_order_from, self.account_order_to, self.account_trade_from, self.account_trade_to),
+            (),
+        )
         populate(self.account_history_orders, [])
         populate(self.account_history_trades, [])
         self.equity.set_rows([])
@@ -3616,6 +3620,11 @@ class WorkbenchLayout:
         controls.insertWidget(6, self.order_source)
         controls.addWidget(self.order_count)
         controls.addWidget(button('刷新', self.window.refresh))
+        controls.addWidget(button('导出当前委托', lambda: self.export_grid_table(
+            self.tables['orders'], ORDER_HEADERS, title='导出当前委托',
+            default_name='当前委托.xlsx', sheet_name='当前委托',
+            numeric_columns=('委托量', '未成交', '委托价'), visible_only=True,
+        )))
         filters.addLayout(controls)
         controls.addWidget(button('手动下单', lambda: self.show_details(self.manual_tab)))
         self.order_scope = QLabel()
@@ -3642,6 +3651,11 @@ class WorkbenchLayout:
         split.setSizes([950, 440])
 
     def fills_page(self, layout):
+        layout.addLayout(row(button('导出自有成交', lambda: self.export_grid_table(
+            self.tables['trades'], TRADE_HEADERS, title='导出自有成交',
+            default_name='自有成交.xlsx', sheet_name='自有成交',
+            numeric_columns=('手数', '成交价', '手续费'), visible_only=True,
+        ))))
         grid = self.tables['trades']
         grid.setColumnCount(len(TRADE_HEADERS))
         grid.setHorizontalHeaderLabels(TRADE_HEADERS)
@@ -3651,7 +3665,14 @@ class WorkbenchLayout:
     def history_page(self, layout):
         self.history_scope = QLabel()
         self.clear_history_scope = button('清除关联筛选', self.reset_order_scope)
-        layout.addLayout(row(self.history_scope, self.clear_history_scope))
+        layout.addLayout(row(
+            self.history_scope, self.clear_history_scope,
+            button('导出历史订单', lambda: self.export_grid_table(
+                self.historical_orders, ORDER_HEADERS, title='导出自有历史订单',
+                default_name='自有历史订单.xlsx', sheet_name='自有历史订单',
+                numeric_columns=('委托量', '未成交', '委托价'), visible_only=False,
+            )),
+        ))
         self.history_scope.hide()
         self.clear_history_scope.hide()
         self.historical_orders = table(ORDER_HEADERS)
@@ -3667,8 +3688,22 @@ class WorkbenchLayout:
     def account_orders_page(self, layout):
         self.account_history_status = QLabel('账号历史尚未读取。')
         self.account_history_status.setWordWrap(True)
-        layout.addLayout(row(self.account_history_status,
-                             button('刷新账号历史', lambda: self.request_account_history(force=True))))
+        self.account_order_from = QComboBox()
+        self.account_order_to = QComboBox()
+        for box in (self.account_order_from, self.account_order_to):
+            box.addItem('全部')
+            box.currentTextChanged.connect(self._render_account_history_tables)
+        layout.addLayout(row(
+            self.account_history_status,
+            QLabel('起'), self.account_order_from,
+            QLabel('止'), self.account_order_to,
+            button('刷新账号历史', lambda: self.request_account_history(force=True)),
+            button('导出委托历史', lambda: self.export_account_history_table(
+                'orders', title='导出账号委托历史', default_name='账号委托历史.xlsx',
+                sheet_name='账号委托历史',
+                from_combo=self.account_order_from, to_combo=self.account_order_to,
+            )),
+        ))
         self.account_history_orders = table(ACCOUNT_ORDER_HEADERS)
         self.account_history_orders.setObjectName('dashboardGrid')
         layout.addWidget(self.account_history_orders)
@@ -3676,6 +3711,11 @@ class WorkbenchLayout:
     def account_trades_page(self, layout):
         self.account_trade_history_status = QLabel('账号历史尚未读取。')
         self.account_trade_history_status.setWordWrap(True)
+        self.account_trade_from = QComboBox()
+        self.account_trade_to = QComboBox()
+        for box in (self.account_trade_from, self.account_trade_to):
+            box.addItem('全部')
+            box.currentTextChanged.connect(self._render_account_history_tables)
         self.sync_schedule_enabled = QCheckBox('定时同步')
         self.sync_schedule_enabled.setChecked(
             bool(self.settings.value('account_history/scheduled_sync_enabled', True, type=bool))
@@ -3689,8 +3729,15 @@ class WorkbenchLayout:
         self.sync_schedule_time.editingFinished.connect(self._save_sync_schedule)
         layout.addLayout(row(
             self.account_trade_history_status,
+            QLabel('起'), self.account_trade_from,
+            QLabel('止'), self.account_trade_to,
             button('立即同步当日成交', self.sync_account_trades_now),
             button('刷新账号历史', lambda: self.request_account_history(force=True)),
+            button('导出成交历史', lambda: self.export_account_history_table(
+                'trades', title='导出账号成交历史', default_name='账号成交历史.xlsx',
+                sheet_name='账号成交历史',
+                from_combo=self.account_trade_from, to_combo=self.account_trade_to,
+            )),
             self.sync_schedule_enabled,
             self.sync_schedule_time,
         ))
@@ -3849,14 +3896,160 @@ class WorkbenchLayout:
         if self.account_history_error:
             status = f'账号历史本次更新失败 · {self.account_history_error}；保留上次可信结果。 ' + status
         self._set_account_history_status(status)
+        order_days = sorted({item.get('trading_day') for item in self.account_history_records['orders'].values() if item.get('trading_day')})
+        trade_days = sorted({item.get('trading_day') for item in self.account_history_records['trades'].values() if item.get('trading_day')})
+        self._sync_day_combos((self.account_order_from, self.account_order_to), order_days)
+        self._sync_day_combos((self.account_trade_from, self.account_trade_to), trade_days)
+        self._render_account_history_tables()
+        self.render_equity_chart()
+        reports_window = getattr(self.window, '_reports_window', None)
+        if reports_window is not None and reports_window.isVisible() and hasattr(reports_window, 'refresh'):
+            from online_trader.desktop.reports import StandaloneReportsWindow
+            if isinstance(reports_window, StandaloneReportsWindow):
+                reports_window.refresh()
+
+    @staticmethod
+    def _sync_day_combos(combos, days):
+        entries = ['全部', *days]
+        for combo in combos:
+            if [combo.itemText(i) for i in range(combo.count())] != entries:
+                selected = combo.currentText()
+                combo.blockSignals(True)
+                combo.clear()
+                combo.addItems(entries)
+                combo.setCurrentText(selected if selected in entries else '全部')
+                combo.blockSignals(False)
+
+    def _filtered_account_history_records(self, section, from_combo=None, to_combo=None):
         first, last = getattr(self, 'account_history_range', (None, None))
-        inside = lambda item: (not first or item.get('trading_day', '') >= first) and (
-            not last or item.get('trading_day', '') <= last)
-        orders = sorted_account_history(filter(inside, self.account_history_records['orders'].values()))
-        trades = sorted_account_history(filter(inside, self.account_history_records['trades'].values()))
+        start = from_combo.currentText() if from_combo is not None else '全部'
+        end = to_combo.currentText() if to_combo is not None else '全部'
+        if start != '全部' and end != '全部' and start > end:
+            return []
+        def inside(item):
+            day = item.get('trading_day') or ''
+            if first and day < first:
+                return False
+            if last and day > last:
+                return False
+            if start != '全部' and day < start:
+                return False
+            if end != '全部' and day > end:
+                return False
+            return True
+        return sorted_account_history(filter(inside, self.account_history_records[section].values()))
+
+    def _render_account_history_tables(self, *_args):
+        orders = self._filtered_account_history_records('orders', getattr(self, 'account_order_from', None), getattr(self, 'account_order_to', None))
+        trades = self._filtered_account_history_records('trades', getattr(self, 'account_trade_from', None), getattr(self, 'account_trade_to', None))
         populate(self.account_history_orders, (account_order_cells(item) for item in orders))
         populate(self.account_history_trades, (account_trade_cells(item) for item in trades))
-        self.render_equity_chart()
+
+    def standalone_report_data(self, from_day=None, to_day=None):
+        from online_trader.runtime.export import build_standalone_report
+        account_key = (
+            (self.rendered_view or {}).get('account_key')
+            or (self.account_history_binding[0] if self.account_history_binding else None)
+            or getattr(self.window, '_account_key', None)
+            or 'UNKNOWN'
+        )
+        return build_standalone_report(
+            account_key,
+            funds_records=list(self.account_history_records['funds'].values()),
+            order_records=list(self.account_history_records['orders'].values()),
+            trade_records=list(self.account_history_records['trades'].values()),
+            coverage=self.account_history_coverage,
+            view=self.rendered_view,
+            from_day=from_day,
+            to_day=to_day,
+        )
+
+    def export_grid_table(self, grid, headers, *, title, default_name, sheet_name, numeric_columns=(), visible_only=True):
+        rows = []
+        for r in range(grid.rowCount()):
+            if visible_only and grid.isRowHidden(r):
+                continue
+            rows.append([
+                grid.item(r, c).text() if grid.item(r, c) is not None else ''
+                for c in range(len(headers))
+            ])
+        if not rows:
+            QMessageBox.information(self.window, title, '当前筛选下没有可导出的记录。')
+            return
+        path, _ = QFileDialog.getSaveFileName(self.window, title, default_name, 'Excel (*.xlsx);;CSV (*.csv)')
+        if not path:
+            return
+        from online_trader.runtime.export import export_table
+        try:
+            saved = export_table(
+                headers, rows, path, sheet_name=sheet_name,
+                numeric_columns=numeric_columns, overwrite=True,
+            )
+            self.window.show_home_feedback(f'已导出：{saved.name}')
+            QMessageBox.information(self.window, title, f'已成功导出 {len(rows)} 条记录：\n{saved}')
+        except TraderError as error:
+            QMessageBox.warning(self.window, title, f'{error}（{error.code}）')
+
+    def export_account_history_table(self, section, *, title, default_name, sheet_name, from_combo=None, to_combo=None):
+        from online_trader.runtime.export import STANDALONE_REPORT_TABLES, export_table
+        start = from_combo.currentText() if from_combo is not None else '全部'
+        end = to_combo.currentText() if to_combo is not None else '全部'
+        if start != '全部' and end != '全部' and start > end:
+            QMessageBox.warning(self.window, title, '起始交易日不能晚于结束交易日，请调整筛选区间。')
+            return
+        report = self.standalone_report_data(
+            None if start == '全部' else start,
+            None if end == '全部' else end,
+        )
+        records = report.get(section, [])
+        if not records:
+            QMessageBox.information(self.window, title, '当前筛选区间下没有可导出的记录。')
+            return
+        path, _ = QFileDialog.getSaveFileName(self.window, title, default_name, 'Excel (*.xlsx);;CSV (*.csv)')
+        if not path:
+            return
+        spec = STANDALONE_REPORT_TABLES[section]
+        headers = [label for _, label, _ in spec]
+        numeric_cols = [label for _, label, is_num in spec if is_num]
+        rows = [[item.get(field) for field, _, _ in spec] for item in records]
+        try:
+            saved = export_table(
+                headers, rows, path, sheet_name=sheet_name,
+                numeric_columns=numeric_cols, overwrite=True,
+            )
+            self.window.show_home_feedback(f'已导出：{saved.name}')
+            QMessageBox.information(self.window, title, f'已成功导出 {len(rows)} 条记录：\n{saved}')
+        except TraderError as error:
+            QMessageBox.warning(self.window, title, f'{error}（{error.code}）')
+
+    def export_standalone_daily_report_dialog(self):
+        from online_trader.runtime.export import _validate_day, export_standalone_daily_report
+        self.ensure_account_history()
+        report = self.standalone_report_data(None, None)
+        days = sorted(report.get('days', []), reverse=True)
+        current_day = self.current_trading_day(self.rendered_view) if self.rendered_view is not None else None
+        if current_day and current_day not in days:
+            days = [current_day, *days]
+        if days:
+            day, ok = QInputDialog.getItem(self.window, '导出日报', '选择或输入柜台交易日（YYYY-MM-DD）', days, 0, True)
+        else:
+            day, ok = QInputDialog.getText(self.window, '导出空白日报', '柜台交易日（YYYY-MM-DD）')
+        if not ok:
+            return
+        try:
+            day = _validate_day(day.strip())
+        except TraderError as error:
+            QMessageBox.warning(self.window, '导出日报', str(error))
+            return
+        target, _ = QFileDialog.getSaveFileName(self.window, '保存日报', f'日报_{day}.xlsx', 'Excel (*.xlsx)')
+        if not target:
+            return
+        try:
+            saved = export_standalone_daily_report(report, target, day, allow_empty=True, overwrite=True)
+            self.window.show_home_feedback(f'已导出日报：{saved.name}')
+            QMessageBox.information(self.window, '导出日报', f'已成功导出 {day} 交易日报：\n{saved}')
+        except TraderError as error:
+            QMessageBox.warning(self.window, '导出日报', f'{error}（{error.code}）')
 
     def order_details_panel(self, grid):
         panel = QWidget()
@@ -4364,7 +4557,8 @@ class WorkbenchLayout:
                     match = re.match(r'^\[(\d\d:\d\d:\d\d)\] \[([^\]]+)\]\s*(.*)$',line)
                     rows.append((index,*match.groups()) if match else (index,'','',line))
                 payload = tabular_workbook([('运行日志',rows,[6,11,10,110])])
-            publish_new_bytes(payload,name)
+            from online_trader.runtime.export import write_export_bytes
+            write_export_bytes(payload, name, overwrite=True)
         except TraderError as error:
             QMessageBox.warning(self.window,'导出日志',str(error))
 
@@ -4381,6 +4575,9 @@ class WorkbenchLayout:
         self.update_logs()
 
     def open_daily_report(self):
+        if self.window._runtime_mode:
+            self.export_standalone_daily_report_dialog()
+            return
         self.window.open_reports()
         reports = self.window._reports_window
         if reports._worker is not None:
@@ -5114,6 +5311,7 @@ class WorkbenchLayout:
 
     def export_equity_png(self):
         if not self.equity.rows:
+            QMessageBox.information(self.window, '导出权益曲线', '当前没有可导出的权益曲线数据。')
             return
         path,_ = QFileDialog.getSaveFileName(self.window,'导出曲线 PNG','权益曲线.png','PNG (*.png)')
         if not path:
@@ -5126,29 +5324,38 @@ class WorkbenchLayout:
     def export_equity_csv(self):
         daily,_ = self.equity_rows()
         if not daily:
+            QMessageBox.information(self.window, '导出每日权益', '当前筛选区间没有可导出的每日权益记录。')
             return
         path,_ = QFileDialog.getSaveFileName(self.window,'导出每日权益 CSV','每日权益.csv','CSV (*.csv)')
         if not path:
             return
-        stream = StringIO()
-        writer = csv.writer(stream)
+        from online_trader.runtime.export import _safe_decimal
+        stream = StringIO(newline='')
+        writer = csv.writer(stream, lineterminator='\r\n')
         writer.writerow(('日期','最近记录权益','当日盈亏','累计盈亏','区间收益率','记录时间（北京时间）','来源'))
         anchor = self.equity_anchor()
-        selected_start = Decimal(daily[0]['balance'])
+        selected_start = next((val for val in (_safe_decimal(r.get('balance')) for r in daily) if val is not None and val > 0), None)
         for row in daily:
-            equity = Decimal(row['balance'])
-            previous = row.get('pre_balance')
-            today = equity-Decimal(previous) if previous is not None and Decimal(previous)>0 else ''
-            writer.writerow((row['trading_day'],equity,today,equity-anchor if anchor is not None else '',
-                             f'{equity/selected_start-1:.2%}' if selected_start else '',
-                             beijing(row['observed_at_utc']).isoformat(),'柜台记录'))
+            equity = _safe_decimal(row.get('balance'))
+            previous = _safe_decimal(row.get('pre_balance'))
+            today = equity - previous if equity is not None and previous is not None and previous > 0 else ''
+            cumulative = equity - anchor if equity is not None and anchor is not None else ''
+            period_ret = f'{equity/selected_start-1:.2%}' if equity is not None and selected_start else ''
+            stamp = row.get('observed_at_utc')
+            try:
+                observed_bj = beijing(stamp).isoformat() if stamp else ''
+            except (TypeError, ValueError, OverflowError):
+                observed_bj = ''
+            writer.writerow((row.get('trading_day') or '', '' if equity is None else equity, today,
+                             cumulative, period_ret, observed_bj, '柜台记录'))
         self.write_equity_export(stream.getvalue().encode('utf-8-sig'),path)
 
     def write_equity_export(self, raw, path):
+        from online_trader.runtime.export import write_export_bytes
         try:
-            publish_new_bytes(raw,path)
-        except (TraderError,OSError):
-            QMessageBox.warning(self.window,'导出权益','文件未保存。请选择可写的新文件名。')
+            write_export_bytes(raw, path, overwrite=True)
+        except (TraderError,OSError) as error:
+            QMessageBox.warning(self.window,'导出权益',f'文件未保存：{error}')
 
     def render_funds(self, account, view, markets):
         known = account.get('funds_quality') not in ('UNKNOWN',None)

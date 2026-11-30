@@ -2169,6 +2169,25 @@ class WorkbenchWindow(StatusWindow):
             self._reports_window = None
         self.refresh()
 
+    def open_reports(self):
+        if not self._runtime_mode:
+            super().open_reports()
+            return
+        from online_trader.desktop.reports import StandaloneReportsWindow
+        self.dashboard.ensure_account_history()
+        if self._reports_window is None or not isinstance(self._reports_window, StandaloneReportsWindow):
+            if self._reports_window is not None:
+                self._reports_window.close()
+            self._reports_window = StandaloneReportsWindow(
+                self.dashboard.standalone_report_data,
+                refresh_history=lambda: self.dashboard.request_account_history(force=True),
+            )
+        else:
+            self._reports_window.refresh()
+        self._reports_window.show()
+        self._reports_window.raise_()
+        self._reports_window.activateWindow()
+
     def open_data(self):
         if self.store is None:
             self.notice_label.setText('请通过 --account-store 指定本产品账户目录，或使用 data desktop。');return
@@ -2697,6 +2716,8 @@ class WorkbenchWindow(StatusWindow):
         self.dashboard.log_timer.stop()
         if hasattr(self.dashboard, 'hang_monitor'):
             self.dashboard.hang_monitor.stop()
+        if self._reports_window is not None:
+            self._reports_window.close()
         self.timer.stop()
         self._finalize_diagnostic_sink(clean_shutdown=True)
         super().closeEvent(event)
