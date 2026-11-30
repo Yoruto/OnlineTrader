@@ -1203,14 +1203,15 @@ class AlgoControllerAndRuntimeIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(prop0)
         self.assertEqual([obs.mono_ns for obs in sup.recent_ticks(CODE)], [1_000 * 1_000_000])
 
-        # t=3500ms (stale quote) & t=3800ms (auction / non-continuous): must NOT refresh old timestamp
+        # t=3500ms (stale quote) & t=3800ms (auction / non-continuous):
+        # stale quote marks reset pending so recent_ticks hides pre-gap samples and neither refreshes timestamp
         self.state['monotonic_ms'] = 3_500
         stale_market = dict(self.market, quote_observation={'age_quality': 'STALE'})
         prop_stale, _, _ = ctrl._evaluate_algo_open(
             self.state, self.row['position'], stale_market, accounting, [], WALL_TS,
         )
         self.assertIsNone(prop_stale)
-        self.assertEqual([obs.mono_ns for obs in sup.recent_ticks(CODE)], [1_000 * 1_000_000])
+        self.assertEqual([obs.mono_ns for obs in sup.recent_ticks(CODE)], [])
 
         self.state['monotonic_ms'] = 3_800
         paused_market = dict(self.market, market_permission={'continuous_matching': False})
@@ -1218,7 +1219,7 @@ class AlgoControllerAndRuntimeIntegrationTests(unittest.TestCase):
             self.state, self.row['position'], paused_market, accounting, [], WALL_TS,
         )
         self.assertIsNone(prop_paused)
-        self.assertEqual([obs.mono_ns for obs in sup.recent_ticks(CODE)], [1_000 * 1_000_000])
+        self.assertEqual([obs.mono_ns for obs in sup.recent_ticks(CODE)], [])
 
         # t=5000ms (4s after last fresh sample > 3s window): feed resumes at +4 ticks (5005).
         # Must NOT misclassify the cross-gap jump as short-window velocity.
