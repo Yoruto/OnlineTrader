@@ -80,6 +80,21 @@ class DsvNewRequirementsTests(unittest.TestCase):
         res_with_fill = ordinary_entry(state, frame, market, spec, settings, active_symbols=0, open_symbols=0)
         self.assertIn("target", res_with_fill)
 
+    def test_night_opening_session_is_not_blocked_by_morning_open_gap(self):
+        """Night opening session (21:00) must not be misclassified as morning open gap."""
+        state, frame, market, spec, settings = _base_inputs()
+        settings["no_open_after_open"] = False
+        market["opening_session"] = True
+        market["session_open"] = "2026-11-09T21:00:00+08:00"
+        market["session_close"] = "2026-11-09T23:00:00+08:00"
+        market["tick"]["native_time"] = "2026-11-09T21:00:10+08:00"
+        frame["wall_time"] = "2026-11-09T21:00:10+08:00"
+        market["tick"]["last"] = "1057"
+        market["tick"]["ask1"] = "1057"
+        res = ordinary_entry(state, frame, market, spec, settings, active_symbols=0, open_symbols=0)
+        self.assertNotEqual(res["reason"], "MORNING_OPEN_GAP_BLOCK")
+        self.assertIn("target", res)
+
     def test_continuation_geometry_filter_blocks_on_exact_equality(self):
         """Rule 4: continuation_entry must also block when high - low >= 2 * opening - stop."""
         state, frame, market, spec, settings = _base_inputs()

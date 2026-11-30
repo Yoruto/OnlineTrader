@@ -682,6 +682,39 @@
       ],
       "case_overrides": {}
     },
+    "test_dev46_rollover_and_pending": {
+      "tier": "T2",
+      "domains": [
+        "dev46-rollover-and-pending"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [
+        "PySide6"
+      ],
+      "timeout_seconds": 120,
+      "cases": [
+        "PendingCommandRecoveryTests.test_10_scope_expired_projection_disables_arm_and_surfaces_block",
+        "PendingCommandRecoveryTests.test_6_two_same_operation_pending_commands_unlocks_only_targeted_command",
+        "PendingCommandRecoveryTests.test_7_save_parameters_acknowledge_unknown_does_not_trigger_failure_modal",
+        "PendingCommandRecoveryTests.test_8_e2e_overnight_rollover_clears_day_stop_accepts_day2_quotes_and_allows_start",
+        "PendingCommandRecoveryTests.test_9_control_server_maps_precommit_errors_so_command_bus_never_locks",
+        "StandaloneCalendarRolloverTests.test_1_expired_grant_rollover_forces_disarm_and_preserves_position",
+        "StandaloneCalendarRolloverTests.test_2_sdk_calendar_generic_exception_does_not_crash_and_emits_rate_limited_diag",
+        "StandaloneCalendarRolloverTests.test_3_failed_rollover_then_subsequent_success_recovers_without_auto_arming",
+        "StandaloneCalendarRolloverTests.test_4_day_rollover_preserves_open_position_and_reconciles_unfilled_order",
+        "StandaloneCalendarRolloverTests.test_5_sqlite_failure_during_rollover_propagates_fail_stop_and_blocks_trading"
+      ],
+      "case_overrides": {}
+    },
     "test_diagnostics_and_log_freeze": {
       "tier": "T2",
       "domains": [
@@ -707,6 +740,7 @@
       "cases": [
         "LogTailAndUiHangMonitorTests.test_json_log_tail_stat_fast_path_and_version_increment",
         "LogTailAndUiHangMonitorTests.test_ui_hang_monitor_detects_stall_and_recovery",
+        "LogTailAndUiHangMonitorTests.test_ui_hang_monitor_still_dumps_when_logger_raises",
         "OrderDiagnosticsDedupeTests.test_dedupe_signature_suppresses_dynamic_detail_spam",
         "OrderDiagnosticsDedupeTests.test_default_observe_block_still_tracks_detail_changes",
         "RunnerDiagnosticKeyIsolationTests.test_disarmed_ticks_do_not_oscillate_session_gate",
@@ -1524,6 +1558,33 @@
         "MonthRuntimeTests.test_roll_day_clears_day_stop_but_keeps_month_history",
         "MonthRuntimeTests.test_roll_does_not_erase_unknown_order_or_owned_exit",
         "MonthRuntimeTests.test_subsequent_round_does_not_restore_whole_month_stop"
+      ],
+      "case_overrides": {}
+    },
+    "test_dsv_new_requirements": {
+      "tier": "T1",
+      "domains": [
+        "trading"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline",
+        "Trading"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "DsvNewRequirementsTests.test_continuation_geometry_filter_blocks_on_exact_equality",
+        "DsvNewRequirementsTests.test_empty_position_reaching_100pct_profit_is_blocked_by_geometry",
+        "DsvNewRequirementsTests.test_geometry_filter_blocks_on_exact_equality",
+        "DsvNewRequirementsTests.test_morning_open_gap_over_3pct_without_night_fill_blocks_entry",
+        "DsvNewRequirementsTests.test_night_opening_session_is_not_blocked_by_morning_open_gap"
       ],
       "case_overrides": {}
     },
@@ -4308,6 +4369,7 @@
         "RuntimeWorkbenchTests.test_submit_without_a_current_view_does_not_reach_command_bus",
         "RuntimeWorkbenchTests.test_switch_runtime_account_aborts_when_maintenance_stop_fails",
         "RuntimeWorkbenchTests.test_switch_runtime_account_verifies_maintenance_and_boots_monitor_only",
+        "RuntimeWorkbenchTests.test_symbol_editor_apply_exception_clears_hang_dialog_context",
         "RuntimeWorkbenchTests.test_workbench_renders_config_recovery_notice_and_running_fault_intent"
       ],
       "case_overrides": {}
@@ -5112,7 +5174,7 @@
         "SymbolEditorTests.test_advanced_editor_new_form_cancel_and_accept_preserve_other_drafts",
         "SymbolEditorTests.test_cancel_add_and_edit_never_publish_partial_changes",
         "SymbolEditorTests.test_complete_contract_input_does_not_keep_popup_open",
-        "SymbolEditorTests.test_contract_dropdown_keyboard_selection",
+        "SymbolEditorTests.test_contract_dropdown_item_activation_selects_and_closes",
         "SymbolEditorTests.test_contract_dropdown_single_click_selects_and_closes",
         "SymbolEditorTests.test_contract_dropdown_suggests_up_to_six_months_offline_and_from_catalog",
         "SymbolEditorTests.test_duplicate_and_invalid_values_stay_open_with_inline_errors",
@@ -5121,7 +5183,11 @@
         "SymbolEditorTests.test_footer_is_inside_small_dialog_with_advanced_fields_and_error",
         "SymbolEditorTests.test_main_entry_add_edit_cancel_and_saved_file_round_trip",
         "SymbolEditorTests.test_name_tracks_known_product_until_manually_changed",
-        "SymbolEditorTests.test_runtime_symbol_limit_enforces_eleven_contracts"
+        "SymbolEditorTests.test_open_edit_preview_cancel_reopen_and_duplicate_click_guard",
+        "SymbolEditorTests.test_open_edit_preview_cleans_up_and_notifies_when_apply_callback_raises",
+        "SymbolEditorTests.test_open_edit_preview_reports_config_conflict_to_caller",
+        "SymbolEditorTests.test_runtime_symbol_limit_enforces_eleven_contracts",
+        "SymbolEditorTests.test_two_level_parameter_editor_async_transactions_and_cancel_isolation"
       ],
       "case_overrides": {}
     },

@@ -1893,6 +1893,8 @@ class DsvSession:
             close = self._scheduled_close(row, position, market, frame)
             if close is not None:
                 return [close]
+        if position['entry_filled'] and not row.get('night_had_open_fill') and is_night_session(_utc(market['session_open'])):
+            row['night_had_open_fill'] = True
         if position['entry_filled'] and not position.get('entry_slip_checked'):
             position['entry_slip_checked'] = True
             if self._trade['entry_slip_abort'] and position['exit_target'] != 0:

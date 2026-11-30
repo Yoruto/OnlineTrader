@@ -134,7 +134,7 @@ class ProfitStopRuntimeTests(unittest.TestCase):
         # This fixture does not claim to test broker/Journal flat reconciliation.
         self.row['position'] = None
         self.market['long_qty'] = 0
-        self.market['tick'].update(last='1000', day_high='1050', day_low='950')
+        self.market['tick'].update(last='1000', day_high='1040', day_low='960')
         events = self.runtime._evaluate_symbol(self.state, self.row, self.market, self.frame, self.spec)
         self.assertEqual(events[0]['reason'], 'DAY_STOP')
         self.assertEqual(self.row['target_count'], 3)
@@ -145,7 +145,7 @@ class ProfitStopRuntimeTests(unittest.TestCase):
         self.maintain()
         self.row['position'] = None
         self.market['long_qty'] = 0
-        self.market['tick'].update(last='1000', day_high='1050', day_low='950')
+        self.market['tick'].update(last='1000', day_high='1040', day_low='960')
         events = self.runtime._evaluate_symbol(self.state, self.row, self.market, self.frame, self.spec)
         self.assertEqual(events[0]['reason'], 'TRIGGER_NOT_REACHED')
 

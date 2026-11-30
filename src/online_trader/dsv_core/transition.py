@@ -104,6 +104,11 @@ def _morning_gap_blocked(state, market, direction, last, theory, opening):
     """Block morning entry when night had no open fill and open price gaps > 3% of open_offset."""
     if not market.get('opening_session') or state.get('night_had_open_fill'):
         return False
+    session_open = market.get('session_open')
+    if session_open is not None:
+        local_open = datetime.fromisoformat(session_open).astimezone(_BEIJING)
+        if not (3 <= local_open.hour < 12):
+            return False
     open_price = price_value(market.get('morning_open_price') or market['tick'].get('open'))
     if open_price is None:
         open_price = last
