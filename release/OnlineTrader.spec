@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
@@ -24,17 +25,23 @@ resources = [
     for path in sorted(resource_root.rglob('*'))
     if path.is_file() and path != resource_root / 'dsv-baseline-20261109.json'
 ]
+include_optional_algo = os.environ.get('ONLINE_TRADER_INCLUDE_ALGO_EXECUTION', '').strip().lower() in {
+    '1', 'true', 'yes', 'on',
+}
 optional_algo_src = root / 'optional/algo_execution/src'
-optional_pathex = [str(optional_algo_src)] if optional_algo_src.is_dir() else []
+bundle_optional_algo = include_optional_algo and optional_algo_src.is_dir()
+optional_pathex = [str(optional_algo_src)] if bundle_optional_algo else []
 optional_hiddenimports = (
     ['online_trader_algo_execution', 'online_trader_algo_execution.adaptive', 'online_trader_algo_execution.twap']
-    if optional_algo_src.is_dir() else []
+    if bundle_optional_algo else []
 )
+optional_excludes = [] if bundle_optional_algo else ['online_trader_algo_execution']
 
 analysis = Analysis(
     [str(release / 'entry.py')],
     pathex=[str(root / 'src')] + optional_pathex,
     hiddenimports=optional_hiddenimports,
+    excludes=optional_excludes,
     datas=resources
           + [(str(package / path), str(Path('online_trader', path).parent)) for path in fingerprinted_sources]
           + collect_data_files('tqsdk') + copy_metadata('tqsdk'),

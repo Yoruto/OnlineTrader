@@ -260,8 +260,21 @@ class AlgorithmExecutionMetricsTracker:
         stopped: bool,
         now_mono_ns: int,
     ) -> tuple[AlgoPlanMetricsRecord | None, bool]:
-        """Update confirmed fill/pending state and detect one-shot completion."""
-        rec = self.get(target_id, target_revision)
+        """Update confirmed fill/pending state and detect one-shot completion.
+
+        If ``target_revision`` has advanced (for example, a protective exit
+        incremented ``target_revision``), also finalize the latest earlier
+        ``ACTIVE`` revision for the same ``target_id`` so plans never remain
+        stuck in ``ACTIVE``.
+        """
+        rev = int(target_revision)
+        rec = self.get(target_id, rev)
+        if rec is None:
+            for (tid, prior_rev), candidate in reversed(self._plans.items()):
+                if tid == target_id and prior_rev < rev and candidate.status == 'ACTIVE':
+                    rec = candidate
+                    stopped = True
+                    break
         if rec is None:
             return None, False
         rec.filled_qty = max(0, int(filled_qty))

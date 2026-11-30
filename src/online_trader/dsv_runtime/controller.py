@@ -1183,6 +1183,7 @@ class ExplicitOrderController:
         if supervisor is None or not supervisor.active:
             return None, None, None
         if position.get('exit_target') is not None or position.get('entry_stopped'):
+            position['algo_execution_active'] = False
             return None, None, None
         contract_id = market['contract_id']
         resolved_cfg = supervisor.config.resolve_for_contract(contract_id)
@@ -1195,6 +1196,11 @@ class ExplicitOrderController:
         target_revision = int(position.get('target_revision', 1))
         if supervisor.is_plan_faulted(target_id, target_revision) is not None:
             position['algo_execution_active'] = False
+            return None, None, None
+        if accounting.uncertain_children or accounting.cancel_pending_children:
+            # Wait for authoritative broker reconciliation before requesting a new
+            # proposal; preserve algo_execution_active so native passive_wait does
+            # not fire prematurely while a reprice cancel is in flight.
             return None, None, None
 
         now_mono_ns = (
@@ -1244,6 +1250,12 @@ class ExplicitOrderController:
             )
             for order in outstanding
         )
+        uncertain_ids = set(accounting.uncertain_children)
+        uncertain_qty = sum(
+            max(0, int(order['original_qty']) - int(order['filled_qty']))
+            for order in outstanding
+            if order['child_order_id'] in uncertain_ids
+        )
         snapshot = ExecutionSnapshot(
             target_id=target_id,
             target_revision=target_revision,
@@ -1255,7 +1267,7 @@ class ExplicitOrderController:
             confirmed_qty=accounting.confirmed_qty,
             pending_qty=accounting.pending_qty,
             needed_qty=accounting.needed_qty,
-            uncertain_qty=len(accounting.uncertain_children),
+            uncertain_qty=uncertain_qty,
             has_cancel_pending=bool(accounting.cancel_pending_children),
             active_orders=active_summaries,
             tick_size=None if tick.get('tick_size') is None else str(tick.get('tick_size')),
@@ -1292,6 +1304,45 @@ class ExplicitOrderController:
         position['algo_execution_reason'] = validated.reason_code
         return None, None, None
 
+    def _sync_algo_open_progress(self, state, position, contract_id, accounting, diag):
+        supervisor = getattr(self, '_algo_supervisor', None)
+        if supervisor is None:
+            return
+        now_ns = (
+            int(state['monotonic_ms']) * 1_000_000
+            if state.get('monotonic_ms') is not None
+            else time.monotonic_ns()
+        )
+        rec, newly_completed = supervisor.sync_plan_progress(
+            position.get('target_id', position['id']),
+            int(position.get('target_revision', 1)),
+            filled_qty=int(position.get('entry_filled', 0)),
+            pending_qty=accounting.pending_qty,
+            entry_notional=position.get('entry_notional', '0'),
+            stopped=bool(position.get('entry_stopped') or position.get('exit_target') is not None),
+            now_mono_ns=now_ns,
+        )
+        if newly_completed and rec is not None:
+            summary = rec.to_summary_dict()
+            diag.emit(
+                'ALGO_PLAN_COMPLETED',
+                level=logging.INFO,
+                component='EXECUTION',
+                priority='NORMAL',
+                log_to_logger=False,
+                contract_id=contract_id,
+                position_id=position['id'],
+                algorithm=summary['algorithm'],
+                status=summary['status'],
+                target_qty=summary['target_qty'],
+                filled_qty=summary['filled_qty'],
+                unfilled_qty=summary['unfilled_qty'],
+                fill_rate=summary['fill_rate'],
+                slippage_ticks=summary['slippage_ticks'],
+                reprice_cancels=summary['reprice_cancel_count'],
+                duration_ms=summary['duration_ms'],
+            )
+
     def plan_priced_effects(self, state, row, market, wall_time):
         if row.get('detached_positions'):
             return self.plan_detached(state, row, market, wall_time)
@@ -1305,6 +1356,7 @@ class ExplicitOrderController:
             if opening and ((state.get('sync_pending_by_contract') or {}).get(contract_id)
                             or not market.get('allow_new_entry', market.get('allow_new_order', True))):
                 accounting = self.target_accounting(state, position, effect)
+                self._sync_algo_open_progress(state, position, contract_id, accounting, diag)
                 sync_blocked = bool((state.get('sync_pending_by_contract') or {}).get(contract_id))
                 diag.observe_block(
                     block_key, active=accounting.needed_qty > 0, contract_id=contract_id,
@@ -1329,42 +1381,8 @@ class ExplicitOrderController:
             outstanding = [order for order in previous if not terminal(order)]
             accounting = self.target_accounting(state, position, effect)
             needed = accounting.needed_qty
-            supervisor = getattr(self, '_algo_supervisor', None)
-            if opening and supervisor is not None:
-                now_ns = (
-                    int(state['monotonic_ms']) * 1_000_000
-                    if state.get('monotonic_ms') is not None
-                    else time.monotonic_ns()
-                )
-                rec, newly_completed = supervisor.sync_plan_progress(
-                    position.get('target_id', position['id']),
-                    int(position.get('target_revision', 1)),
-                    filled_qty=int(position.get('entry_filled', 0)),
-                    pending_qty=accounting.pending_qty,
-                    entry_notional=position.get('entry_notional', '0'),
-                    stopped=bool(position.get('entry_stopped') or position.get('exit_target') is not None),
-                    now_mono_ns=now_ns,
-                )
-                if newly_completed and rec is not None:
-                    summary = rec.to_summary_dict()
-                    diag.emit(
-                        'ALGO_PLAN_COMPLETED',
-                        level=logging.INFO,
-                        component='EXECUTION',
-                        priority='NORMAL',
-                        log_to_logger=False,
-                        contract_id=contract_id,
-                        position_id=position['id'],
-                        algorithm=summary['algorithm'],
-                        status=summary['status'],
-                        target_qty=summary['target_qty'],
-                        filled_qty=summary['filled_qty'],
-                        unfilled_qty=summary['unfilled_qty'],
-                        fill_rate=summary['fill_rate'],
-                        slippage_ticks=summary['slippage_ticks'],
-                        reprice_cancels=summary['reprice_cancel_count'],
-                        duration_ms=summary['duration_ms'],
-                    )
+            if opening:
+                self._sync_algo_open_progress(state, position, contract_id, accounting, diag)
             algo_proposal = None
             algo_cfg = None
             algo_now_mono_ns = None
@@ -1425,11 +1443,14 @@ class ExplicitOrderController:
                     dedupe_signature=('POSITION_CHANGED', (proof_reason or '').split('(', 1)[0]),
                     needed_qty=needed)
             elif desired is None:
-                position['execution_reason'] = 'NO_LEGAL_PRICE'
-                diag.observe_block(
-                    block_key, active=needed > 0, contract_id=contract_id,
-                    position_id=position['id'], effect=effect, reason='NO_LEGAL_PRICE',
-                    detail='TICK_OR_LIMIT_INVALID', needed_qty=needed)
+                if algo_proposal is not None and algo_proposal.release_qty <= 0:
+                    position['execution_reason'] = 'ALGO_SCHEDULE_WAIT'
+                else:
+                    position['execution_reason'] = 'NO_LEGAL_PRICE'
+                    diag.observe_block(
+                        block_key, active=needed > 0, contract_id=contract_id,
+                        position_id=position['id'], effect=effect, reason='NO_LEGAL_PRICE',
+                        detail='TICK_OR_LIMIT_INVALID', needed_qty=needed)
             if (not proven_position or desired is None or accounting.cancel_pending_children
                     or accounting.uncertain_children or repricing):
                 if proven_position and desired is not None and needed > 0:

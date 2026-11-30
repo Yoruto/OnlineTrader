@@ -32,8 +32,15 @@ EXECUTION_CATEGORIES = frozenset({
 })
 ALLOWED_ALGO_CATEGORIES = frozenset({'ORDINARY_OPEN'})
 QUANTITY_ALGORITHMS = frozenset({'DIRECT', 'TWAP', 'VWAP', 'POV'})
+IMPLEMENTED_QUANTITY_ALGORITHMS = frozenset({'DIRECT', 'TWAP'})
 URGENCY_LEVELS = frozenset({'PATIENT', 'NORMAL', 'AGGRESSIVE'})
 PRICE_INTENTS = frozenset({'PASSIVE', 'ACTIVE', 'AGGRESSIVE'})
+_REJECTION_REASON_PREFIXES = (
+    'ALGO_SCHEDULE_NOT_IMPLEMENTED',
+    'ADAPTIVE_TICK_OR_LIMIT_INVALID',
+    'ADAPTIVE_NO_QUOTE',
+    'ADAPTIVE_ALIGNED_',
+)
 
 _DEFAULT_AGGRESSIVE_OFFSET_TICKS = 3
 _MAX_AGGRESSIVE_OFFSET_TICKS = 50
@@ -219,6 +226,10 @@ class AlgorithmExecutionConfig:
 def _validate_algo_name(value: Any) -> str:
     if not isinstance(value, str) or value not in QUANTITY_ALGORITHMS:
         raise ValueError(f'Unsupported algorithm: {value!r}')
+    if value not in IMPLEMENTED_QUANTITY_ALGORITHMS:
+        raise ValueError(
+            f'Algorithm {value!r} is reserved for Phase 3/4 after market-data acceptance and is not enabled yet'
+        )
     return value
 
 
@@ -642,6 +653,12 @@ def validate_execution_proposal(
         return ValidatedProposal(False, 'INVALID_URGENCY', detail=str(proposal.urgency))
     if proposal.algorithm not in QUANTITY_ALGORITHMS:
         return ValidatedProposal(False, 'INVALID_ALGORITHM', detail=str(proposal.algorithm))
+    if proposal.algorithm not in IMPLEMENTED_QUANTITY_ALGORITHMS:
+        return ValidatedProposal(
+            False,
+            f'ALGO_SCHEDULE_NOT_IMPLEMENTED_{proposal.algorithm}',
+            detail=proposal.algorithm,
+        )
     if proposal.price_intent not in PRICE_INTENTS:
         return ValidatedProposal(False, 'INVALID_PRICE_INTENT', detail=str(proposal.price_intent))
     if isinstance(proposal.cumulative_release_qty, bool) or not isinstance(proposal.cumulative_release_qty, int):
@@ -656,9 +673,12 @@ def validate_execution_proposal(
         release_qty = min(release_qty, snapshot.config.max_child_qty)
 
     if proposal.candidate_limit_price is None:
+        reason = proposal.reason_code or 'ALGO_WAIT'
+        if delta_allowed > 0 or reason.startswith(_REJECTION_REASON_PREFIXES):
+            return ValidatedProposal(False, reason, detail='NO_VALID_CANDIDATE_PRICE')
         return ValidatedProposal(
             True,
-            proposal.reason_code or 'ALGO_WAIT',
+            reason,
             limit_price=None,
             release_qty=0,
             urgency=proposal.urgency,

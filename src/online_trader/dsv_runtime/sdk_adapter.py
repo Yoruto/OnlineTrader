@@ -2261,8 +2261,8 @@ class DsvSdkAdapter:
                     ref_price = opp if price_value(opp) is not None else (
                         None if live_tick is None else live_tick.get('last'))
                     if effect.get('price_intent') == 'PASSIVE':
-                        # Passive queue orders must remain legal and must not accidentally cross
-                        # the opposite side if the book moves favorably before submission.
+                        # Passive queue orders must remain legal and must not overpay
+                        # beyond the live opponent quote if the book moves favorably.
                         price_still_safe = (
                             live_tick is not None
                             and legal_price(live_tick, limit_dec) == effect['limit_price']

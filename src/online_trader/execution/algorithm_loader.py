@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import importlib
 import logging
+import os
 from pathlib import Path
 import sys
 import time
@@ -57,7 +58,7 @@ def _discover_dev_optional_src() -> Path | None:
     return None
 
 
-def load_optional_algorithm_engine(*, enabled: bool) -> AlgorithmLoadResult:
+def load_optional_algorithm_engine(*, enabled: bool, allow_dev_src: bool = True) -> AlgorithmLoadResult:
     """Lazily import and validate the fixed optional algorithm package."""
     if not enabled:
         return AlgorithmLoadResult(
@@ -66,7 +67,10 @@ def load_optional_algorithm_engine(*, enabled: bool) -> AlgorithmLoadResult:
             reason_code='ALGO_DISABLED',
         )
 
-    dev_src = _discover_dev_optional_src()
+    dev_discovery_disabled = os.environ.get('ONLINE_TRADER_DISABLE_DEV_ALGO_DISCOVERY', '').strip().lower() in {
+        '1', 'true', 'yes', 'on',
+    }
+    dev_src = _discover_dev_optional_src() if (allow_dev_src and not dev_discovery_disabled) else None
     added_path = False
     if dev_src is not None and str(dev_src) not in sys.path:
         sys.path.append(str(dev_src))

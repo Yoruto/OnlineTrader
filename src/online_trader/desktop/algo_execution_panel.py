@@ -46,8 +46,6 @@ from online_trader.execution.algorithm_port import (
 _ALGORITHM_ITEMS = (
     ('DIRECT', 'DIRECT · 立即释放全部目标'),
     ('TWAP', 'TWAP · 时间加权均匀拆单'),
-    ('VWAP', 'VWAP · 成交量分布拆单（阶段三预留）'),
-    ('POV', 'POV · 市场参与率拆单（阶段四预留）'),
 )
 
 _LOAD_STATUS_TEXT = {
@@ -80,6 +78,7 @@ class AlgoExecutionPanel(QWidget):
         self._contract_overrides: dict[str, AlgorithmContractOverride] = {}
         self._known_contracts: list[str] = []
         self._runtime_status: dict[str, Any] | None = None
+        self._offline_probe_result = None
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -311,17 +310,15 @@ class AlgoExecutionPanel(QWidget):
         self.twap_duration_spin.setEnabled(is_twap)
         self.twap_slices_spin.setEnabled(is_twap)
         self.twap_min_slice_spin.setEnabled(is_twap)
-        if algo in {'VWAP', 'POV'}:
-            self.algorithm_hint_label.setText(
-                f'提示：{algo} 属于后续数据验收阶段，当前版本启用时会拒绝释放并回退核心原生路径。'
-            )
-        elif is_twap:
+        if is_twap:
             self.algorithm_hint_label.setText(
                 'TWAP 仅在连续撮合、行情新鲜且允许开仓时推进时间片；休市/断流恢复后平滑续跑，不一次性补发。'
+                '（VWAP / POV 属于阶段三/四，待行情数据验收后再开放。）'
             )
         else:
             self.algorithm_hint_label.setText(
                 'DIRECT 立即释放全部目标缺口，可单独配合 Adaptive 三档定价（默认 3 Tick 激进偏移）。'
+                '（VWAP / POV 属于阶段三/四，待行情数据验收后再开放。）'
             )
         adaptive_on = self.adaptive_check.isChecked()
         for widget in (
@@ -434,6 +431,8 @@ class AlgoExecutionPanel(QWidget):
         self.feedback_label.setText('已恢复默认值（模块关闭、DIRECT、激进偏移 3 Tick），点击保存写入文件。')
 
     def reload_from_disk(self, *, force: bool = False) -> None:
+        if force:
+            self._offline_probe_result = None
         root = self._resolve_root()
         if not force and root is not None and root == self._loaded_from_root:
             return
@@ -493,7 +492,9 @@ class AlgoExecutionPanel(QWidget):
             # Offline preview before Runtime connects: only probe availability if
             # the user enabled the checkbox, never importing when disabled.
             if self.enabled_check.isChecked():
-                probe = load_optional_algorithm_engine(enabled=True)
+                if self._offline_probe_result is None:
+                    self._offline_probe_result = load_optional_algorithm_engine(enabled=True)
+                probe = self._offline_probe_result
                 status_text = _LOAD_STATUS_TEXT.get(probe.status, probe.status)
                 detail = (
                     f"本地探测：包版本={probe.package_version or '-'} · API={probe.api_version or '-'} · "

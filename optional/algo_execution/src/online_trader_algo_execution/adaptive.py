@@ -1,4 +1,4 @@
-"""Phase 1 Adaptive pricing engine (PATIENT / NORMAL / AGGRESSIVE + N-tick offset).
+"""Adaptive pricing engine (PATIENT / NORMAL / AGGRESSIVE + N-tick offset) with DIRECT/TWAP scheduling.
 
 Strict invariants:
 - Pure deterministic computation using runtime-injected monotonic timestamps.
@@ -6,8 +6,9 @@ Strict invariants:
   guesses ``Decimal(1)`` when ``tick_size`` is missing or non-positive.
 - Respects ``strategy_price_cap`` and exchange price limits; never widens the
   original strategy intent boundary.
-- Phase 1 supports DIRECT quantity release; TWAP/VWAP/POV explicitly return an
-  unimplemented rejection reason rather than silently faking execution.
+- Supports DIRECT and TWAP quantity release; reserved VWAP/POV schedules
+  explicitly return an unimplemented rejection reason rather than silently
+  faking execution.
 """
 
 from __future__ import annotations
@@ -85,9 +86,9 @@ def _adverse_move_ticks(
 
 
 class AdaptiveExecutionEngine:
-    """Phase 1 Adaptive pricing with DIRECT quantity release."""
+    """Adaptive pricing engine with DIRECT and TWAP quantity scheduling."""
 
-    def __init__(self, *, api_version: int = 1, package_version: str = '0.1.0') -> None:
+    def __init__(self, *, api_version: int = 1, package_version: str = '0.2.0') -> None:
         self.api_version = api_version
         self.package_version = package_version
 
