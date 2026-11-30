@@ -626,6 +626,9 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
         config['clock_health'] = copy.deepcopy(clock_health)
     if isinstance(market_health, dict):
         config['market_health'] = copy.deepcopy(market_health)
+        config['age_filter_enabled'] = bool(
+            market_health.get('age_filter_enabled', not market_health.get('age_filter_disabled', False))
+        )
         if market_health.get('age_filter_disabled'):
             config['age_filter_disabled'] = True
     if schedule_display is not None:

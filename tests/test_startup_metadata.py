@@ -130,7 +130,7 @@ class StartupMetadataTests(unittest.TestCase):
         api = Api()
         with patch.object(api,'query_quotes',create=True,return_value=['GFEX.ps2701', CODE, CODE, 'KQ.m@SHFE.ag']) as query:
             rows = read_contract_catalog(self.store,self.state['selected_id'],sdk_factory=lambda *a,**kw:api)
-        query.assert_called_once_with(ins_class='FUTURE')
+        query.assert_called_once_with(ins_class='FUTURE', expired=False)
         self.assertEqual(rows,['GFEX.ps2701',CODE])
         self.assertTrue(api.closed)
         api.closed = False

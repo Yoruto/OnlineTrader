@@ -14,7 +14,7 @@ import time
 
 from online_trader.domain.values import decimal_text, identifier
 from online_trader.errors import TraderError
-from online_trader.configuration.rollover import expiry_date, future_product
+from online_trader.configuration.rollover import expiry_date, filter_active_contracts, future_product
 from online_trader.gateway.tqkq import number
 from online_trader.scheduling.calendar import TradingCalendar
 from online_trader.scheduling.clock import NS_PER_SECOND, quote_age_quality, quote_timestamp, sdk_deadline, source_age_ns, utc_text
@@ -139,26 +139,33 @@ def build_metadata(calendar_dates, quote_records, contracts, *, now, provider):
     if now.tzinfo is None:
         _error('启动时间必须包含时区。')
     local = now.astimezone(BEIJING)
-    instruments, schedules = {}, {}
+    instruments, schedules, invalid = {}, {}, []
     for code in contracts:
         quote = quote_records[code]
         if _get(quote, 'expired') is not False:
-            _error('所选合约已到期或状态尚未确认。')
+            invalid.append(f'{code}（已到期或状态尚未确认）')
+            continue
         if _get(quote, 'ins_class') != 'FUTURE':
-            _error('所选代码不是已确认的期货合约。')
+            invalid.append(f'{code}（不是已确认的期货合约）')
+            continue
         if _get(quote, 'instrument_id') != code:
-            _error('行情服务返回的合约身份不符。')
+            invalid.append(f'{code}（行情返回的合约身份不符）')
+            continue
         try:
             multiplier = Decimal(str(_get(quote, 'volume_multiple')))
         except InvalidOperation:
             multiplier = Decimal('NaN')
         if not multiplier.is_finite() or not 0 < multiplier <= 1_000_000_000 or multiplier != multiplier.to_integral_value():
-            _error('所选合约的乘数尚未确认。')
+            invalid.append(f'{code}（合约乘数尚未确认）')
+            continue
         periods = _get(quote, 'trading_time')
         day = _periods(_get(periods, 'day'), night=False)
         night = _periods(_get(periods, 'night'), night=True)
         instruments[code] = {'multiplier': decimal_text(multiplier)}
         schedules[code] = {'day': day, 'night': night}
+    if invalid:
+        detail = '、'.join(invalid)
+        _error(f'以下合约校验未通过：{detail}。请在“策略参数”中修改或移除后再启动。')
     days = sorted(day for day, trading in calendar_dates.items() if trading)
     candidates = [day for day in days if any(
         datetime.combine(day, datetime.min.time(), BEIJING) + timedelta(seconds=periods['day'][-1][1]) > local
@@ -219,7 +226,14 @@ def read_metadata(credential_reference, contracts, *, now=None, timeout_seconds=
         _error('启动时间必须包含时区。')
 
     def read(api, deadline, provider):
-        quotes = {code: api.get_quote(code) for code in contracts}
+        quotes = {}
+        for code in contracts:
+            try:
+                quotes[code] = api.get_quote(code)
+            except TraderError:
+                raise
+            except Exception:
+                _error(f'合约 {code} 不存在或无法读取行情资料，请在“策略参数”中检查合约代码。')
         if quote_preview:
             return quote_reference(api, quotes, deadline)
         local_day = instant.astimezone(BEIJING).date()
@@ -276,10 +290,13 @@ def read_startup_metadata(store, account_id, contracts, **kwargs):
 
 
 def read_contract_catalog(store, account_id, *, timeout_seconds=30, sdk_factory=None):
-    """Query the original FUTURE category using the selected market identity."""
+    """Query active (non-expired) FUTURE contracts using the selected market identity."""
     def read(api, deadline, provider):
-        contracts = sorted({code for code in api.query_quotes(ins_class='FUTURE')
-                            if future_product(code) is not None})
+        try:
+            raw_quotes = api.query_quotes(ins_class='FUTURE', expired=False)
+        except TypeError:
+            raw_quotes = api.query_quotes(ins_class='FUTURE')
+        contracts = filter_active_contracts(raw_quotes)
         if len(contracts) > 20_000:
             _error('返回的期货合约目录超过可读取范围。', 'E_CONTRACT_CATALOG')
         return contracts

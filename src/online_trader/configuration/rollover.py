@@ -19,6 +19,54 @@ def future_product(code):
     return match.group(1, 2) if match else None
 
 
+def contract_delivery_ym(code, *, today=None):
+    """Return ``(year, month)`` for a dated futures contract, or ``None`` if invalid."""
+    product = future_product(code)
+    if product is None:
+        return None
+    exchange, symbol = product
+    digits = code[len(exchange) + 1 + len(symbol):]
+    if len(digits) not in (3, 4) or not digits.isdecimal():
+        return None
+    month = int(digits[-2:])
+    if not 1 <= month <= 12:
+        return None
+    reference = today or datetime.now(CHINA_TIME).date()
+    if len(digits) == 4:
+        year = 2000 + int(digits[:2])
+    else:
+        y_digit = int(digits[0])
+        base = (reference.year // 10) * 10 + y_digit
+        candidates = (base - 10, base, base + 10)
+        year = min(candidates, key=lambda candidate: (abs(candidate - reference.year), candidate < reference.year))
+    return year, month
+
+
+def is_contract_expired(code, *, today=None):
+    """Return ``True`` when ``code`` is an invalid or past-delivery futures contract."""
+    ym = contract_delivery_ym(code, today=today)
+    if ym is None:
+        return True
+    reference = today or datetime.now(CHINA_TIME).date()
+    year, month = ym
+    if (year, month) < (reference.year, reference.month):
+        return True
+    if year > reference.year + 5:
+        return True
+    return False
+
+
+def filter_active_contracts(contracts, *, today=None):
+    """Return deduplicated, syntactically valid, non-expired dated futures contracts."""
+    if not contracts:
+        return []
+    reference = today or datetime.now(CHINA_TIME).date()
+    return sorted({
+        code for code in contracts
+        if isinstance(code, str) and not is_contract_expired(code, today=reference)
+    })
+
+
 def expiry_date(raw):
     """Decode DSV expiry text and epoch seconds, ms, us or ns."""
     if isinstance(raw, datetime):

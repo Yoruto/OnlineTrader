@@ -322,9 +322,15 @@ class DsvSession:
             self._failed = True
             raise TraderError('E_DSV_STORE', 'Connection loss could not be recorded; owner requires restart') from error
         self._state = state
+        self._reset_algo_velocity_baselines()
         return {'synchronized': False, 'running': state['running'],
                 'owner_fault_code': state.get('owner_fault_code'),
                 'owner_fault_detail': state.get('owner_fault_detail')}
+
+    def _reset_algo_velocity_baselines(self, contract_id=None):
+        supervisor = getattr(self, '_algo_supervisor', None)
+        if supervisor is not None and hasattr(supervisor, 'reset_velocity_baselines'):
+            supervisor.reset_velocity_baselines(contract_id)
 
     def set_owner_fault_detail(self, fault_detail):
         """Record human-readable persistent fault detail without resetting sync barrier."""
@@ -808,8 +814,11 @@ class DsvSession:
                        day_stop=stops['day_stopped'], day_stop_reason=stops['day_stopped_reason'])
         if day != old_day:
             self._roll_day(state, day)
+            self._reset_algo_velocity_baselines()
             if self._sdk_port is not None:
                 state['running'] = False
+        if state['session_id'] is not None and frame['session_id'] != state['session_id']:
+            self._reset_algo_velocity_baselines()
         needs_sync = not state['synchronized']
         pending_map = state.get('sync_pending_by_contract') or {}
         has_sync_isolation = bool(pending_map)
@@ -831,8 +840,14 @@ class DsvSession:
                 self._controller.confirm_absent(state, child_id, frame=frame)
         if frame.get('synchronized') is False:
             self._mark_unsynchronized(state)
+            self._reset_algo_velocity_baselines()
         if (needs_sync or has_sync_isolation) and frame.get('synchronized') is True:
             self._synchronize(state, frame, pending)
+            if needs_sync:
+                self._reset_algo_velocity_baselines()
+            else:
+                for cid in pending_map:
+                    self._reset_algo_velocity_baselines(cid)
         if getattr(self, '_standalone_convergence', False) and state['synchronized']:
             if not state.get('startup_inferred'):
                 self._infer_startup_targets(state, frame, day)
@@ -926,12 +941,17 @@ class DsvSession:
                 observed, tick, timing=timing)
             observed['quote_fresh_for_open'] = quote_fresh_for_open
             observed['quote_fresh_reason'] = quote_fresh_reason
+            feed_entry_blocked = bool(frame.get('feed_entry_blocked', False))
+            if feed_entry_blocked:
+                observed['feed_entry_blocked'] = True
+                if frame.get('feed_health_status') is not None:
+                    observed['feed_health_status'] = frame['feed_health_status']
             if timing:
                 in_sess = self._in_session(frame, observed)
                 clock_fault = state.get('clock_recovery_required')
                 manual_exit = bool(position and position.get('manual_close_mode') is not None)
                 observed['allow_new_entry'] = (
-                    not clock_fault and in_sess and perm['can_open'] and quote_fresh_for_open
+                    not clock_fault and not feed_entry_blocked and in_sess and perm['can_open'] and quote_fresh_for_open
                 )
                 observed['allow_protective_exit'] = in_sess and perm['can_close'] and (
                     not clock_fault or clock_fault == 'OWNER_SCHEDULING_GAP' or manual_exit)
@@ -946,9 +966,11 @@ class DsvSession:
             else:
                 observed['allow_cancel'] = perm['can_cancel']
                 if 'allow_new_entry' not in observed:
-                    observed['allow_new_entry'] = perm['can_open'] and quote_fresh_for_open
+                    observed['allow_new_entry'] = perm['can_open'] and quote_fresh_for_open and not feed_entry_blocked
                 else:
-                    observed['allow_new_entry'] = bool(observed['allow_new_entry']) and quote_fresh_for_open
+                    observed['allow_new_entry'] = (
+                        bool(observed['allow_new_entry']) and quote_fresh_for_open and not feed_entry_blocked
+                    )
                 if 'allow_protective_exit' not in observed:
                     observed['allow_protective_exit'] = perm['can_close']
                 if 'allow_new_order' not in observed:
@@ -1367,6 +1389,7 @@ class DsvSession:
         if not state.get('clock_recovery_required') or state['clock_recovery_required'] == 'OWNER_SCHEDULING_GAP':
             state['clock_recovery_required'] = reason
             state['clock_recovery_id'] = frame['id']
+        self._reset_algo_velocity_baselines()
         state['running'] = False
         if reason == 'MONOTONIC_DISCONTINUITY':
             for row in state['symbols'].values():

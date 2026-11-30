@@ -63,11 +63,11 @@ class SymbolCsvError(TraderError):
         super().__init__("E_SYMBOL_CSV", f"CSV line {line}, field {field}: {reason}")
 
 
-def match_contract_catalog(value, contracts, *, limit=100):
+def match_contract_catalog(value, contracts, *, limit=100, today=None):
     """Filter an already-discovered futures catalog by code, product alias or Chinese name."""
     if type(value) is not str or not isinstance(contracts, (list, tuple)):
         return []
-    from online_trader.configuration.rollover import future_product
+    from online_trader.configuration.rollover import filter_active_contracts, future_product
 
     term = value.strip().casefold()
     if not term:
@@ -79,7 +79,7 @@ def match_contract_catalog(value, contracts, *, limit=100):
     if dot and alias is not None and exchange_part.upper() != alias[0]:
         alias = None
     matches = []
-    for code in dict.fromkeys(contracts):
+    for code in filter_active_contracts(contracts, today=today):
         product = future_product(code)
         if product is None:
             continue
@@ -99,7 +99,7 @@ def suggest_contracts(value, contracts=(), *, limit=6, today=None):
     if type(value) is not str or limit <= 0:
         return [], False
     if contracts:
-        matched = match_contract_catalog(value, sorted(dict.fromkeys(contracts)), limit=limit)
+        matched = match_contract_catalog(value, sorted(dict.fromkeys(contracts)), limit=limit, today=today)
         if matched:
             return matched, True
     term = value.strip().casefold()

@@ -2951,7 +2951,9 @@
         "MarketFreshnessAndRecoveryReplayTests.test_06_last_moment_quote_age_at_sdk_dispatch_is_definitely_not_sent_and_recovers",
         "MarketFreshnessAndRecoveryReplayTests.test_07_recovery_during_auction_does_not_restore_continuous_entry_permission",
         "MarketFreshnessAndRecoveryReplayTests.test_08_multi_contract_stall_and_recovery_are_isolated",
-        "MarketFreshnessAndRecoveryReplayTests.test_09_velocity_buffer_overflow_marks_incomplete_and_suppresses_aggressive"
+        "MarketFreshnessAndRecoveryReplayTests.test_09_velocity_buffer_overflow_marks_incomplete_and_suppresses_aggressive",
+        "MarketFreshnessAndRecoveryReplayTests.test_10_global_feed_health_block_prevents_existing_target_open_but_preserves_exit",
+        "MarketFreshnessAndRecoveryReplayTests.test_11_disconnect_reconnect_resets_adaptive_velocity_baseline"
       ],
       "case_overrides": {
         "MarketFreshnessAndRecoveryReplayTests.test_01_ordinary_open_stall_does_not_permanently_stop_target": {
@@ -2995,6 +2997,16 @@
           ]
         },
         "MarketFreshnessAndRecoveryReplayTests.test_09_velocity_buffer_overflow_marks_incomplete_and_suppresses_aggressive": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_10_global_feed_health_block_prevents_existing_target_open_but_preserves_exit": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_11_disconnect_reconnect_resets_adaptive_velocity_baseline": {
           "platform": [
             "Windows"
           ]

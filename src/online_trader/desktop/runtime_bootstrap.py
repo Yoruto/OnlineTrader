@@ -184,7 +184,9 @@ def _launch_owner(runtime_root, mode, account=None):
 
 def _failure_error(record, diagnostic, stderr_path):
     code = record.get('error_code', 'E_RUNTIME_START_EXITED') if record else 'E_RUNTIME_START_EXITED'
-    message = _FAILURE_HINTS.get(code) or (record.get('message') if record else None)
+    detail = (record.get('detail') or '').strip() if record else ''
+    recorded = (record.get('message') or '').strip() if record else ''
+    message = detail or recorded or _FAILURE_HINTS.get(code)
     if not message:
         message = 'Trading Runtime 启动进程已退出，但没有建立可用的工作台接口。'
     evidence = diagnostic or stderr_path

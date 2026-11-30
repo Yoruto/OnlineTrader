@@ -12,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from uuid import uuid4
@@ -395,24 +396,33 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
                     order_volume=5,
                     algo_config=algo_cfg,
                 )
-                # Initial fresh open
+                # Initial fresh open: partially fill 1 lot and finish any remaining working qty
+                # so ALL modes (NATIVE, ADAPTIVE, TWAP) retain remaining open target (4 lots)
+                # with no working OPEN child when the quote goes stale.
                 r0 = adapter.step(session, trading_day=DAY, complete=True)
                 self.assertEqual([e['kind'] for e in r0['effects']], ['SEND'])
                 first_oid = api.calls[-1][5]
                 first_qty = api.calls[-1][3]
-                self._fill_order(api, clock, first_oid, qty=first_qty)
+                self._fill_order(api, clock, first_oid, qty=1)
+                if first_qty > 1:
+                    api.orders[first_oid].status = 'FINISHED'
 
                 # Stall quote for 4 seconds (> max_quote_age_seconds=2)
                 clock.advance(4000)
                 calls_before = len(api.calls)
                 r_stale = adapter.step(session, trading_day=DAY, complete=True)
-                # No new OPEN order may be dispatched while stale
+                row_a = session.snapshot()['symbols'][CONTRACT_A]
+                pos = row_a['position']
+                self.assertEqual(pos['owned'], 1)
+                self.assertEqual(pos['quantity'], 5)
+                self.assertEqual(row_a['target_execution']['open_needed_qty'], 4)
+                # No new OPEN order may be dispatched while stale even though 4 lots remain needed
                 open_sends = [e for e in r_stale['effects'] if e['kind'] == 'SEND' and e.get('native_offset') == 'OPEN']
                 self.assertEqual(open_sends, [])
                 self.assertEqual(len(api.calls), calls_before)
 
                 # Now trigger manual protective close while quote is STILL stale: REDUCE must still work!
-                pos_id = session.snapshot()['symbols'][CONTRACT_A]['position']['id']
+                pos_id = pos['id']
                 session.command({
                     'id': f'close-{label}',
                     'action': 'REDUCE_ALL',
@@ -422,7 +432,7 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
                 r_exit = adapter.step(session, trading_day=DAY, complete=True)
                 reduce_sends = [e for e in r_exit['effects'] if e['kind'] == 'SEND' and e.get('native_offset') != 'OPEN']
                 self.assertEqual(len(reduce_sends), 1)
-                self.assertEqual(reduce_sends[0]['quantity'], first_qty)
+                self.assertEqual(reduce_sends[0]['quantity'], 1)
 
     # 3. 断流期间价格发生大幅变化：不能将断流期间的变化误判为短窗口速度
     def test_03_price_jump_during_stall_not_misclassified_as_short_window_velocity(self):
@@ -533,7 +543,7 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
             patience_timeout_ms=10_000,
             min_reprice_interval_ms=0,
         )
-        clock, api, adapter, session, _ = self._start_session(
+        clock, api, adapter, session, supervisor = self._start_session(
             trade_overrides={'max_quote_age_seconds': 2},
             order_volume=6,
             algo_config=algo_cfg,
@@ -543,6 +553,9 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
         self.assertEqual(len(r0['effects']), 1)
         self.assertEqual(r0['effects'][0]['quantity'], 1)
         self._fill_order(api, clock, api.calls[-1][5], qty=1)
+        pos0 = session.snapshot()['symbols'][CONTRACT_A]['position']
+        plan_key = (pos0.get('target_id', pos0['id']), int(pos0.get('target_revision', 1)))
+        elapsed_before_stall = supervisor._plan_active_elapsed_ms.get(plan_key, 0)
 
         # Feed stalls for 90 seconds (> full 60s TWAP duration!)
         for _ in range(18):
@@ -550,13 +563,45 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
             r_stall = adapter.step(session, trading_day=DAY, complete=True)
             self.assertEqual(r_stall['effects'], [])
 
-        # Feed recovers at t=90s: TWAP clock was paused during the stall, so it must NOT burst remaining 5 lots
+        # Cumulative active TWAP elapsed time must NOT have advanced during the 90s stall
+        self.assertEqual(supervisor._plan_active_elapsed_ms.get(plan_key, 0), elapsed_before_stall)
+
+        # Feed recovers at t=90s: TWAP clock resumes from pre-stall progress without bursting
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
         r_rec = adapter.step(session, trading_day=DAY, complete=True)
         open_sends = [e for e in r_rec['effects'] if e['kind'] == 'SEND']
         total_burst = sum(e['quantity'] for e in open_sends)
         self.assertLessEqual(total_burst, 1)
+        self.assertLess(supervisor._plan_active_elapsed_ms.get(plan_key, 0), 5_000)
+        for _ in open_sends:
+            self._fill_order(api, clock, api.calls[-1][5], qty=api.calls[-1][3])
+
+        # Observe continuous post-recovery pacing over the next 60s (12 x 5s fresh steps)
+        release_steps = []
+        filled_at_20s = None
+        for step_idx in range(1, 13):
+            clock.advance(5_000)
+            api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
+            r_next = adapter.step(session, trading_day=DAY, complete=True)
+            step_sends = [e for e in r_next['effects'] if e['kind'] == 'SEND' and e.get('native_offset') == 'OPEN']
+            step_qty = sum(e['quantity'] for e in step_sends)
+            self.assertLessEqual(step_qty, 1)
+            if step_qty:
+                release_steps.append(step_idx)
+                self._fill_order(api, clock, api.calls[-1][5], qty=api.calls[-1][3])
+            if step_idx == 4:
+                filled_at_20s = session.snapshot()['symbols'][CONTRACT_A]['position']['owned']
+
+        # At +20s post-recovery, TWAP must still be pacing gradually (not already completed all 6 lots)
+        self.assertLess(filled_at_20s, 6)
+        # Remaining slices release steadily across multiple steps rather than bursting
+        self.assertGreaterEqual(len(release_steps), 4)
+        # Sync final fill into session state
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
+        adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual(session.snapshot()['symbols'][CONTRACT_A]['position']['owned'], 6)
 
     # 6. 报单前最后一刻行情过期：确定未发送，并能在新报价到来后恢复
     def test_06_last_moment_quote_age_at_sdk_dispatch_is_definitely_not_sent_and_recovers(self):
@@ -610,12 +655,31 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
 
     # 7. 行情恢复时正好进入集合竞价：不能错误恢复连续竞价权限
     def test_07_recovery_during_auction_does_not_restore_continuous_entry_permission(self):
-        # Morning continuous session ends at 02:15:00Z; afternoon session opens at 05:30:00Z
-        # so 05:26:00Z is in the pre-open auction window (13:26 Beijing, 4 min before 13:30).
+        # Use a short inter-session break so the transition stays well within the 15s
+        # clock-continuity threshold and exercises real AUCTION_ORDERING (not a clock fault).
+        auction_sessions = [
+            {
+                'session_id': 'morning',
+                'trading_day': DAY,
+                'open_utc': DAY + 'T01:00:00Z',
+                'close_utc': DAY + 'T01:40:05Z',
+                'is_opening_session': False,
+                'force_close_at_end': False,
+            },
+            {
+                'session_id': 'afternoon',
+                'trading_day': DAY,
+                'open_utc': DAY + 'T01:43:00Z',
+                'close_utc': DAY + 'T02:15:00Z',
+                'is_opening_session': True,
+                'force_close_at_end': True,
+            },
+        ]
         clock, api, adapter, session, _ = self._start_session(
-            time='02:14:55',
+            time='01:40:00',
             trade_overrides={'max_quote_age_seconds': 2, 'participate_auction': False, 'close_before_seconds': 0},
             order_volume=5,
+            sessions_override=auction_sessions,
         )
         # Establish open target right before break, simulate last-moment QUOTE_AGE so target remains pending
         orig_send = adapter.send
@@ -632,16 +696,19 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
         self.assertEqual(api.calls, [])
         self.assertIsNotNone(session.snapshot()['symbols'][CONTRACT_A]['position'])
 
-        # Advance into afternoon auction window (05:26:00Z) with a fresh quote
-        jump_ms = int((datetime.fromisoformat(DAY + 'T05:26:00Z') - clock.utc).total_seconds() * 1000)
-        clock.advance(jump_ms)
+        # Advance 5s into the pre-open auction window (01:40:08Z, 172s before 01:43:00Z) with a fresh quote
+        clock.advance(5_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
         r_auc = adapter.step(session, trading_day=DAY, complete=True)
         self.assertEqual(r_auc['effects'], [])
         self.assertEqual(api.calls, [])
-        perm = session.snapshot()['symbols'][CONTRACT_A]['market_permission']
-        self.assertFalse(perm['can_open'])
+        snap = session.snapshot()
+        self.assertIsNone(snap.get('clock_recovery_required'))
+        perm = snap['symbols'][CONTRACT_A]['market_permission']
+        self.assertEqual(perm['market_phase'], 'AUCTION_ORDERING')
+        self.assertNotEqual(perm['status_source'], 'CLOCK_UNVERIFIED')
         self.assertFalse(perm['continuous_matching'])
+        self.assertFalse(perm['can_open'])
 
     # 8. 多个合约同时断流和恢复：各合约的采样与执行进度互不影响
     def test_08_multi_contract_stall_and_recovery_are_isolated(self):
@@ -779,6 +846,142 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
         # Once the 60s window advances past the overflow timestamp, incomplete flag clears automatically
         after_ns = last_ns + 61_000 * 1_000_000
         self.assertFalse(sup.is_velocity_window_incomplete(cid, now_mono_ns=after_ns, window_ms=60_000))
+
+    # 10. 全局行情健康门禁（feed_entry_blocked）必须阻止已有开仓目标释放后续 OPEN 子单，同时保留 REDUCE 权限
+    def test_10_global_feed_health_block_prevents_existing_target_open_but_preserves_exit(self):
+        # Subcase A: Two active contracts go silent with max_quote_age_seconds=0 -> FEED_SUSPECTED_STALLED
+        with self.subTest(case='FEED_SUSPECTED_STALLED_with_age_limit_zero'):
+            clock, api, adapter, session, _ = self._start_session(
+                contracts=(CONTRACT_A, CONTRACT_B),
+                trade_overrides={'max_quote_age_seconds': 0},
+                order_volume=5,
+            )
+            r0 = adapter.step(session, trading_day=DAY, complete=True)
+            a_sends = [e for e in r0['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A]
+            self.assertEqual(len(a_sends), 1)
+            first_oid_a = next(c[5] for c in api.calls if c[0] == 'SEND' and c[1] == CONTRACT_A)
+            self._fill_order(api, clock, first_oid_a, qty=1)
+            api.orders[first_oid_a].status = 'FINISHED'
+
+            # Both contracts go silent for 6s (> 5s default stall threshold); max_quote_age_seconds=0
+            clock.advance(6_000)
+            calls_before = len(api.calls)
+            r_blocked = adapter.step(session, trading_day=DAY, complete=True)
+            self.assertEqual(adapter.market_health['status'], 'FEED_SUSPECTED_STALLED')
+            self.assertTrue(adapter.market_health['feed_entry_blocked'])
+            self.assertTrue(adapter.market_health['age_filter_disabled'])
+            self.assertFalse(adapter.market_health['age_filter_enabled'])
+            open_sends = [
+                e for e in r_blocked['effects']
+                if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A and e.get('native_offset') == 'OPEN'
+            ]
+            self.assertEqual(open_sends, [])
+            self.assertEqual(len(api.calls), calls_before)
+
+            # Protective exit (REDUCE) must still be permitted during FEED_SUSPECTED_STALLED
+            pos_a = session.snapshot()['symbols'][CONTRACT_A]['position']
+            self.assertEqual(pos_a['owned'], 1)
+            session.command({
+                'id': 'close-feed-stalled',
+                'action': 'REDUCE_ALL',
+                'mode': 'ACTIVE',
+                'position_ids': [pos_a['id']],
+            })
+            r_exit = adapter.step(session, trading_day=DAY, complete=True)
+            reduce_sends = [
+                e for e in r_exit['effects']
+                if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A and e.get('native_offset') != 'OPEN'
+            ]
+            self.assertEqual(len(reduce_sends), 1)
+            self.assertEqual(reduce_sends[0]['quantity'], 1)
+
+        # Subcase B: OWNER_STALLED (SDK pump gap 2s < 15s OWNER_SCHEDULING_GAP) with fresh quote
+        with self.subTest(case='OWNER_STALLED_pump_gap_blocks_existing_target_open'):
+            clock, api, adapter, session, _ = self._start_session(
+                trade_overrides={'max_quote_age_seconds': 5},
+                order_volume=5,
+            )
+            r0 = adapter.step(session, trading_day=DAY, complete=True)
+            self.assertEqual([e['kind'] for e in r0['effects']], ['SEND'])
+            first_oid = api.calls[-1][5]
+            self._fill_order(api, clock, first_oid, qty=1)
+            api.orders[first_oid].status = 'FINISHED'
+
+            # Advance 2s with a fresh quote, and inject a 2s SDK pump gap (> 1.5s OWNER_STALLED threshold)
+            clock.advance(2_000)
+            api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
+            adapter._last_pump_ns = time.monotonic_ns() - 2_000_000_000
+            calls_before = len(api.calls)
+            r_stalled = adapter.step(session, trading_day=DAY, complete=True)
+            self.assertEqual(adapter.market_health['status'], 'OWNER_STALLED')
+            self.assertTrue(adapter.market_health['feed_entry_blocked'])
+            self.assertIsNone(session.snapshot().get('clock_recovery_required'))
+            open_sends = [e for e in r_stalled['effects'] if e['kind'] == 'SEND' and e.get('native_offset') == 'OPEN']
+            self.assertEqual(open_sends, [])
+            self.assertEqual(len(api.calls), calls_before)
+
+    # 11. 断线重连（20秒断开、60秒速度窗口、恢复后价格跳跃）不触发虚假 Adaptive 速度激进信号
+    def test_11_disconnect_reconnect_resets_adaptive_velocity_baseline(self):
+        algo_cfg = AlgorithmExecutionConfig(
+            enabled=True,
+            algorithm='DIRECT',
+            adaptive_enabled=True,
+            price_velocity_window_ms=60_000,
+            velocity_aggressive_ticks=2,
+            patience_timeout_ms=60_000,
+            min_reprice_interval_ms=0,
+        )
+        clock, api, adapter, session, supervisor = self._start_session(
+            trade_overrides={'max_quote_age_seconds': 5},
+            order_volume=5,
+            algo_config=algo_cfg,
+        )
+        # Initial passive OPEN order establishes pre-disconnect velocity baseline at 1060
+        r0 = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual([e['kind'] for e in r0['effects']], ['SEND'])
+        first_oid = api.calls[-1][5]
+        api.orders[first_oid].insert_date_time = int(clock.utc.timestamp()) * 10**9
+        api.orders[first_oid].exchange_order_id = f'cab-{first_oid}'
+        self.assertEqual(len(supervisor.recent_ticks(CONTRACT_A)), 1)
+
+        # Disconnect for 20s (< 60s velocity window), stepping while disconnected so Owner clock stays continuous
+        adapter.disconnect(session)
+        self.assertEqual(supervisor.recent_ticks(CONTRACT_A), ())
+        for _ in range(4):
+            clock.advance(5_000)
+            res = adapter.step(session, trading_day=DAY, complete=False)
+            self.assertEqual(res['type'], 'DISCONNECTED')
+
+        # Reconnect and resync with a 5-tick price jump (1060 -> 1065) under the new source_epoch
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1065, bid1=1064, ask1=1065)
+        adapter.step(session, trading_day=DAY, complete=True)
+        snap_rec = session.snapshot()
+        self.assertIsNone(snap_rec.get('clock_recovery_required'))
+        # First fresh quote after reconnect must ONLY set the new 1-point baseline and NOT trigger VELOCITY_AGGRESSIVE
+        bucket1 = supervisor.recent_ticks(CONTRACT_A)
+        self.assertEqual(len(bucket1), 1)
+        self.assertEqual(Decimal(bucket1[0].ask1), Decimal('1065'))
+        pos1 = snap_rec['symbols'][CONTRACT_A]['position']
+        self.assertNotIn('VELOCITY_AGGRESSIVE', str(pos1.get('algo_execution_reason') or ''))
+
+        # Second fresh quote after reconnect jumps +3 ticks from the new 1065 baseline (1065 -> 1068)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1068, bid1=1067, ask1=1068)
+        adapter.step(session, trading_day=DAY, complete=True)
+        bucket2 = supervisor.recent_ticks(CONTRACT_A)
+        self.assertEqual(len(bucket2), 2)
+        pos2 = session.snapshot()['symbols'][CONTRACT_A]['position']
+        self.assertIn('VELOCITY_AGGRESSIVE', str(pos2.get('algo_execution_reason') or ''))
+
+        # Direct source_epoch change in record_tick also clears pre-epoch samples
+        t1 = TickObservation(mono_ns=1_000_000_000, last='100', bid1='99', ask1='100')
+        t2 = TickObservation(mono_ns=2_000_000_000, last='110', bid1='109', ask1='110')
+        supervisor.record_tick(CONTRACT_B, t1, window_ms=60_000, quote_version=('ep1', 'q1', 1), source_epoch='ep1')
+        after_epoch = supervisor.record_tick(
+            CONTRACT_B, t2, window_ms=60_000, quote_version=('ep2', 'q2', 2), source_epoch='ep2',
+        )
+        self.assertEqual(len(after_epoch), 1)
+        self.assertEqual(after_epoch[0].last, '110')
 
 
 if __name__ == '__main__':

@@ -1554,16 +1554,38 @@ class WorkbenchLayout:
         elif self._home_detail_target == 'parameters':
             self.tabs.setCurrentWidget(self.parameter_tab)
 
+    def _home_issue_banner(self):
+        issue = str(self.window.home_issue)
+        if any(code in issue for code in (
+            'E_STARTUP_METADATA', 'E_CALENDAR_INCOMPLETE', 'E_RUNTIME_CONFIG', 'E_DESKTOP_START_LIMITS',
+        )):
+            return {
+                'title': '后台服务启动失败',
+                'items': [self.window.home_issue],
+                'reconcile': False,
+                'detail_target': 'parameters',
+                'detail_text': '修改策略参数',
+            }
+        if '错误码：' in issue or '错误代码：' in issue:
+            return {
+                'title': '后台服务启动失败',
+                'items': [self.window.home_issue],
+                'reconcile': False,
+                'detail_target': 'logs',
+                'detail_text': '查看日志与诊断',
+            }
+        return {
+            'title': '命令结果待核对',
+            'items': [self.window.home_issue],
+            'reconcile': False,
+            'detail_target': 'receipts',
+            'detail_text': '查看命令回执',
+        }
+
     def home_attention_summary(self, view, pending, *, stale, truncated):
         if view is None:
             if self.window.home_issue:
-                return {
-                    'title': '命令结果待核对',
-                    'items': [self.window.home_issue],
-                    'reconcile': False,
-                    'detail_target': 'receipts',
-                    'detail_text': '查看命令回执',
-                }
+                return self._home_issue_banner()
             return None
         connection = view['connection']
         connected = connection.get('broker_connected', False)
@@ -1660,8 +1682,7 @@ class WorkbenchLayout:
                           items=[item])
         elif not connected:
             if self.window.home_issue:
-                result.update(title='命令结果待核对', detail_target='receipts', detail_text='查看命令回执',
-                              items=[self.window.home_issue])
+                result.update(self._home_issue_banner())
             else:
                 return None
         elif not synchronized:
@@ -4319,9 +4340,11 @@ class WorkbenchLayout:
         self.filter_manual_catalog(text)
 
     def filter_manual_catalog(self, text=None):
+        from online_trader.configuration.rollover import filter_active_contracts
         codes = (self.rendered_view or {}).get('configuration',{}).get('scoped_contracts') or list(self.names)
         selected = self.manual_code.currentText() if text is None else text
-        catalog = list(dict.fromkeys([*codes,*self.manual_catalog]))
+        active_catalog = filter_active_contracts(self.manual_catalog)
+        catalog = list(dict.fromkeys([*codes, *active_catalog]))
         matches = catalog[:100] if text is None or not selected.strip() else match_contract_catalog(selected, catalog, limit=100)
         self.manual_code.blockSignals(True)
         self.manual_code.clear()

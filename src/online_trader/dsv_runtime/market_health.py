@@ -175,6 +175,8 @@ def evaluate_market_health(
         'status': feed_status,
         'feed_entry_blocked': feed_status in FEED_ENTRY_BLOCKED_STATES,
         'age_filter_disabled': age_limit <= 0,
+        'age_filter_enabled': age_limit > 0,
+        'max_quote_age_seconds': str(age_limit),
         'symbols': symbol_states,
         'active_count': len(active_codes),
         'fresh_count': len(fresh_codes),

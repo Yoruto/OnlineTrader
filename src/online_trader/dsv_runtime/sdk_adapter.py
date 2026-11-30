@@ -289,7 +289,20 @@ class DsvSdkAdapter:
         return multiplier, schedule
 
     def _read_added_contract_quotes(self, added, *, require_schedule, timeout_seconds=5.0):
-        quotes = {code: (self.quotes[code] if code in self.quotes else self.api.get_quote(code)) for code in added}
+        quotes = {}
+        for code in added:
+            if code in self.quotes:
+                quotes[code] = self.quotes[code]
+                continue
+            try:
+                quotes[code] = self.api.get_quote(code)
+            except TraderError:
+                raise
+            except Exception:
+                raise TraderError(
+                    'E_STARTUP_METADATA',
+                    f'合约 {code} 不存在或无法读取行情资料，请检查合约代码是否有效。',
+                ) from None
         if not require_schedule and self.grant is None:
             return quotes, {}, {}
         deadline = time.monotonic() + timeout_seconds
@@ -303,6 +316,8 @@ class DsvSdkAdapter:
                         schedules[code] = sched
                 return quotes, multipliers, schedules
             except TraderError:
+                if any(_get(quotes[code], 'expired') is True for code in added):
+                    raise
                 if time.monotonic() >= deadline:
                     break
                 if self.connection is None:

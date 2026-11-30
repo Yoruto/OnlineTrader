@@ -467,10 +467,18 @@ def run_confirmed_start(request_path, output, *, now=None, configured_store=None
         code = error.code if isinstance(error, TraderError) else 'E_DESKTOP_START'
         runtime_failure = directory / 'runtime-failure.json'
         if not runtime_failure.is_file():
+            fallback_message = ERROR_MESSAGES.get(code, '启动未完成，请检查程序日志与运行状态后重试。')
+            detail = ''
+            if isinstance(error, TraderError):
+                raw_detail = str(error).strip()
+                if raw_detail and '\n' not in raw_detail and len(raw_detail) <= 400:
+                    detail = raw_detail
             failure = {'status': 'STARTUP_FAILED', 'error_code': code, 'entry_authority': 'DISARMED',
                 'observed_at_utc': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
                 'exception': exception_record(error),
-                'message': ERROR_MESSAGES.get(code, '启动未完成，请检查程序日志与运行状态后重试。')}
+                'message': detail or fallback_message}
+            if detail:
+                failure['detail'] = detail
             path = directory / 'startup-failure.json'
             if not path.exists():
                 try:

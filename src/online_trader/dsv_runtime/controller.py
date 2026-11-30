@@ -909,7 +909,8 @@ class ExplicitOrderController:
         perm = market.get('market_permission') or {}
         continuous_matching = bool(perm.get('continuous_matching', True))
         quote_fresh = market.get('tick') is not None and self._is_quote_fresh_for_open(market)
-        if not quote_fresh or not continuous_matching:
+        feed_blocked = bool(market.get('feed_entry_blocked', False))
+        if not quote_fresh or not continuous_matching or feed_blocked:
             supervisor.mark_quote_stale(contract_id)
         target_id = position.get('target_id', position['id'])
         target_revision = int(position.get('target_revision', 1))
@@ -921,6 +922,8 @@ class ExplicitOrderController:
             return False
         reason = order.get('local_send_rejection', {}).get('rejection_reason')
         if reason not in cls._RETRYABLE_UNSENT_OPEN_REASONS:
+            return False
+        if market.get('feed_entry_blocked'):
             return False
         if not cls._is_quote_fresh_for_open(market):
             return False
@@ -1292,11 +1295,13 @@ class ExplicitOrderController:
             bid1=None if tick.get('bid1') is None else str(tick.get('bid1')),
             ask1=None if tick.get('ask1') is None else str(tick.get('ask1')),
         )
-        if not quote_fresh or not continuous_matching:
+        feed_blocked = bool(market.get('feed_entry_blocked', False))
+        if not quote_fresh or not continuous_matching or feed_blocked:
             supervisor.mark_quote_stale(contract_id)
         if (
             quote_fresh
             and continuous_matching
+            and not feed_blocked
             and (obs.last is not None or obs.bid1 is not None or obs.ask1 is not None)
         ):
             recent = supervisor.record_tick(
@@ -1304,6 +1309,7 @@ class ExplicitOrderController:
                 obs,
                 window_ms=resolved_cfg.price_velocity_window_ms,
                 quote_version=self._quote_version_key(market, tick),
+                source_epoch=(market.get('quote_observation') or {}).get('source_epoch'),
             )
         else:
             recent = supervisor.recent_ticks(
@@ -1454,17 +1460,25 @@ class ExplicitOrderController:
             diag = self._diag()
             block_key = ('controller', contract_id, effect)
             if opening and ((state.get('sync_pending_by_contract') or {}).get(contract_id)
+                            or market.get('feed_entry_blocked')
                             or not market.get('allow_new_entry', market.get('allow_new_order', True))):
                 accounting = self.target_accounting(state, position, effect)
                 self._sync_algo_open_progress(state, position, contract_id, accounting, diag)
                 self._observe_algo_market_pause(state, position, market)
                 sync_blocked = bool((state.get('sync_pending_by_contract') or {}).get(contract_id))
+                feed_blocked = bool(market.get('feed_entry_blocked', False))
                 fresh_reason = market.get('quote_fresh_reason') if not self._is_quote_fresh_for_open(market) else None
+                if sync_blocked:
+                    block_detail = 'SYNCHRONIZE_PENDING_CHILDREN_MISSING'
+                elif feed_blocked:
+                    feed_status = market.get('feed_health_status')
+                    block_detail = f'FEED_HEALTH_BLOCK:{feed_status}' if feed_status else 'FEED_HEALTH_BLOCK'
+                else:
+                    block_detail = fresh_reason or 'ALLOW_NEW_ENTRY_FALSE'
                 diag.observe_block(
                     block_key, active=accounting.needed_qty > 0, contract_id=contract_id,
                     position_id=position['id'], effect=effect, reason='ENTRY_NOT_ALLOWED',
-                    detail=('SYNCHRONIZE_PENDING_CHILDREN_MISSING' if sync_blocked
-                            else fresh_reason or 'ALLOW_NEW_ENTRY_FALSE'),
+                    detail=block_detail,
                     needed_qty=accounting.needed_qty)
                 continue
             if not opening and ((state.get('sync_pending_by_contract') or {}).get(contract_id)

@@ -203,6 +203,7 @@ class AlgorithmExecutionSupervisor:
         self._plan_last_clock_mono_ns: dict[tuple[str, int], int] = {}
         self._recent_ticks: dict[str, list] = {}
         self._last_quote_version: dict[str, Any] = {}
+        self._last_source_epoch: dict[str, Any] = {}
         self._stale_reset_pending: dict[str, bool] = {}
         self._velocity_overflow_ns: dict[str, int] = {}
         self._last_eval_summary: dict[str, dict[str, Any]] = {}
@@ -267,6 +268,21 @@ class AlgorithmExecutionSupervisor:
         """Mark a contract's feed as stale/non-continuous so recovery resets baseline."""
         self._stale_reset_pending[contract_id] = True
 
+    def reset_velocity_baselines(self, contract_id: str | None = None) -> None:
+        """Clear retained velocity tick samples after disconnect, resync, or clock fault."""
+        if contract_id is None:
+            self._recent_ticks.clear()
+            self._last_quote_version.clear()
+            self._last_source_epoch.clear()
+            self._stale_reset_pending.clear()
+            self._velocity_overflow_ns.clear()
+            return
+        self._recent_ticks.pop(contract_id, None)
+        self._last_quote_version.pop(contract_id, None)
+        self._last_source_epoch.pop(contract_id, None)
+        self._stale_reset_pending.pop(contract_id, None)
+        self._velocity_overflow_ns.pop(contract_id, None)
+
     def is_velocity_window_incomplete(
         self,
         contract_id: str,
@@ -293,6 +309,7 @@ class AlgorithmExecutionSupervisor:
         window_ms: int | None = None,
         max_items: int = 1024,
         quote_version: Any = None,
+        source_epoch: Any = None,
     ) -> tuple:
         """Maintain a time-windowed tick sample buffer with flat-run compression.
 
@@ -305,12 +322,21 @@ class AlgorithmExecutionSupervisor:
         When ``quote_version`` is provided, repeated observations of the same
         underlying quote version with unchanged prices are ignored so stale or
         un-updated quotes never refresh sampling timestamps.  After a stale or
-        non-continuous period (``mark_quote_stale``), the first fresh new quote
-        clears pre-gap samples and establishes a clean 1-point baseline.
+        non-continuous period (``mark_quote_stale``) or a ``source_epoch``
+        change, the first fresh new quote clears pre-gap samples and
+        establishes a clean 1-point baseline.
         """
         bucket = self._recent_ticks.setdefault(contract_id, [])
         obs_ns = int(observation.mono_ns)
         sig = self._tick_price_key(observation)
+
+        if source_epoch is not None:
+            prev_epoch = self._last_source_epoch.get(contract_id)
+            if prev_epoch is not None and prev_epoch != source_epoch:
+                bucket.clear()
+                self._velocity_overflow_ns.pop(contract_id, None)
+                self._last_quote_version.pop(contract_id, None)
+                self._stale_reset_pending.pop(contract_id, None)
 
         if (
             quote_version is not None
@@ -353,6 +379,8 @@ class AlgorithmExecutionSupervisor:
 
         if quote_version is not None:
             self._last_quote_version[contract_id] = quote_version
+        if source_epoch is not None:
+            self._last_source_epoch[contract_id] = source_epoch
 
         limit = max(2, int(max_items))
         if len(bucket) > limit:

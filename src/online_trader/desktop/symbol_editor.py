@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QGroupBox, QHBox
     QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from online_trader.configuration.editor import EditError, form_values, integer_text, number_text, profile_from_form
+from online_trader.configuration.rollover import filter_active_contracts, is_contract_expired
 from online_trader.configuration.symbol_csv import PRODUCT_NAMES, match_contract_catalog, resolve_contract, suggest_contracts
 from online_trader.domain.values import decimal_text
 from online_trader.errors import TraderError
@@ -37,7 +38,7 @@ class SymbolEditorDialog(QDialog):
         self.result_profile = self.result_symbol = None
         self._catalog_loader = catalog_loader
         self._catalog_loading = False
-        self._contract_catalog = tuple(dict.fromkeys(contract_catalog or ()))
+        self._contract_catalog = tuple(filter_active_contracts(contract_catalog or ()))
         rows = form_values(profile)['symbols']
         if symbol_row is not None and not 0 <= symbol_row < len(rows):
             raise TraderError('E_CONFIG_EDIT', '请选择一个有效品种。')
@@ -137,7 +138,7 @@ class SymbolEditorDialog(QDialog):
         self.more_button.setText('更多设置 ▾' if checked else '更多设置 ▸')
 
     def start_catalog_load(self):
-        if not self.adding or self._contract_catalog or self._catalog_loader is None:
+        if self._contract_catalog or self._catalog_loader is None:
             return
         self._catalog_loading = True
         self.contract_hint.setText('正在加载可选期货合约；也可以直接输入完整合约代码。')
@@ -149,7 +150,7 @@ class SymbolEditorDialog(QDialog):
             self.set_contract_catalog_error('E_CONTRACT_CATALOG')
 
     def set_contract_catalog(self, contracts):
-        self._contract_catalog = tuple(dict.fromkeys(code for code in (contracts or ()) if isinstance(code, str)))
+        self._contract_catalog = tuple(filter_active_contracts(contracts or ()))
         self._catalog_loading = False
         self._refresh_contract_suggestions(self.fields['code'].text())
 
@@ -256,6 +257,13 @@ class SymbolEditorDialog(QDialog):
         row = {key: widget.text().strip() for key, widget in self.fields.items()}
         try: row['code'] = resolve_contract(row['code'])
         except TraderError: return self._failure('code', '请填写带月份的合约代码，例如 cu2701 或 SHFE.cu2701。')
+        if is_contract_expired(row['code']):
+            return self._failure('code', f'合约 {row["code"]} 已过期或到期月份不合法，请选择未到期的期货合约。')
+        if row.get('code_new'):
+            try: row['code_new'] = resolve_contract(row['code_new'])
+            except TraderError: return self._failure('code_new', '候选换月合约需要填写具体月份，或留空。')
+            if is_contract_expired(row['code_new']):
+                return self._failure('code_new', f'候选换月合约 {row["code_new"]} 已过期或到期月份不合法，请重新选择或留空。')
         if not row['name']: return self._failure('name', '请填写品种名称。')
         existing = self.base_profile.to_settings()['symbols']
         if any(item['code'] == row['code'] for index, item in enumerate(existing) if index != self.symbol_row):

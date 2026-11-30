@@ -149,7 +149,8 @@ def main(argv=None):
                 def runtime_failed(error):
                     window = _ensure_window(None)
                     code = getattr(error, 'code', 'E_RUNTIME_START')
-                    window.home_issue = f'{error}\n\n错误代码：{code}'
+                    text = str(error)
+                    window.home_issue = text if f'错误码：{code}' in text else f'{text}\n\n错误代码：{code}'
                     window.show_home_feedback(f'Runtime 未连接（{code}）；可切换账号、修改配置或查看诊断。')
                     window.dashboard.render_home()
                     window.dashboard.reload_accounts()

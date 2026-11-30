@@ -709,9 +709,15 @@ class WorkbenchWindow(StatusWindow):
                 if fallback is not None:
                     self._pending_focus_contracts = ()
                 reason = (pending.receipt or {}).get('reason') or pending.reason or '保存未通过校验'
+                receipt_code = (pending.receipt or {}).get('error_code') or ''
+                invalid_contract_rejection = (
+                    receipt_code == 'E_STARTUP_METADATA'
+                    or 'E_STARTUP_METADATA' in str(reason)
+                    or any(token in str(reason) for token in ('已到期', '不存在', '不是已确认的期货合约', '合约身份', '合约乘数'))
+                )
                 self.dashboard.set_parameter_feedback(f'参数保存未生效：{reason}', error=True)
                 store = None
-                if fallback is not None:
+                if fallback is not None and not invalid_contract_rejection:
                     try:
                         store, _ = self._portable_store_and_account()
                     except (TraderError, OSError) as error:
@@ -730,7 +736,7 @@ class WorkbenchWindow(StatusWindow):
                     box.exec()
                     if box.clickedButton() is save_btn:
                         self._persist_next_boot_profile(store, fallback)
-                elif self.dashboard.tabs.currentWidget() is self.dashboard.parameter_tab:
+                elif invalid_contract_rejection or self.dashboard.tabs.currentWidget() is self.dashboard.parameter_tab:
                     QMessageBox.warning(self, '保存参数未生效', f'后台拒绝了本次参数保存：\n{reason}')
         self._sync_runtime_pending()
         self._enable_commands(not self._closing and not self._stale and self.view is not None
@@ -1447,6 +1453,9 @@ class WorkbenchWindow(StatusWindow):
             diagnostic_notice += ' · 行情/柜台连接恢复中'
         if v['configuration'].get('age_filter_disabled'):
             diagnostic_notice += ' · 开仓报价年龄检查已关闭(0秒)'
+        elif v['configuration'].get('age_filter_enabled'):
+            age_sec = market_health.get('max_quote_age_seconds')
+            diagnostic_notice += f' · 开仓报价年龄限制({age_sec}秒)' if age_sec else ' · 开仓报价年龄检查已启用'
         self.connection_detail.setText(f"账户连接：{'已连接' if c['broker_connected'] else '未连接'} · 事实同步：{'完整' if c['synchronized'] else '不完整'} · 通道：{'故障' if c['fault'] else '无已知故障'} · 持仓核对：{'待处理' if c['recovery_required'] else '无未决屏障'} · 时钟：{'故障' if c['clock_fault'] else '无已知故障'} · {authority_label}：{v['entry_authority']}" + diagnostic_notice)
         for name,table in self.tables.items():
             if name in {'orders', 'trades'}:
@@ -2433,7 +2442,19 @@ class WorkbenchWindow(StatusWindow):
             self.dashboard.set_parameter_feedback(message, error=True)
             QMessageBox.warning(self, '保存策略参数', message)
             return False
+        from online_trader.configuration.rollover import is_contract_expired
+        expired_codes = [row['code'] for row in symbols if is_contract_expired(row['code'])]
+        if expired_codes:
+            message = f'以下合约已过期或到期月份不合法：{"、".join(expired_codes)}。请修改或移除后再保存。'
+            self.dashboard.set_parameter_feedback(message, error=True)
+            QMessageBox.warning(self, '保存策略参数', message)
+            return False
 
+        from online_trader.runtime.instance import runtime_owner_exists
+        runtime_not_running = (
+            self._runtime_mode and not self.pipe_name and self.view is None
+            and not runtime_owner_exists()
+        )
         current_profile = self.dashboard.profile
         current_settings = current_profile.to_record()['settings']
         new_codes = [row['code'] for row in symbols]
@@ -2446,7 +2467,7 @@ class WorkbenchWindow(StatusWindow):
                    for field in ('holidays', 'night_session_close'))
         )
 
-        if not added and not removed and not startup_only_changed:
+        if not added and not removed and not startup_only_changed and not runtime_not_running:
             if candidate_profile.content_hash == current_profile.content_hash:
                 if self.dashboard._saved_next_boot_hash is not None:
                     try:
@@ -2505,31 +2526,32 @@ class WorkbenchWindow(StatusWindow):
 
         resp = (view or {}).get('responsibility')
         busy_reasons = []
-        if not fresh_view:
-            busy_reasons.append('当前后台状态快照未就绪或已过期')
-        if isinstance(resp, Mapping):
-            if not resp.get('maintenance_allowed'):
-                blockers = [str(code) for code in (resp.get('blockers') or ())]
-                busy_reasons.append('存在未结交易责任或异常：' + '、'.join(blockers or ['NOT_READY']))
-        else:
-            open_cycles = [row for row in (view or {}).get('cycles', ()) if row.get('remaining_quantity', 0) > 0]
-            active_orders = [row for row in (view or {}).get('orders', ()) if row.get('potential_remaining', 0) > 0]
-            external_positions = (view or {}).get('external_positions') or []
-            conn = (view or {}).get('connection') or {}
-            unaligned_positions = [
-                row for row in (conn.get('account_positions') or ())
-                if (not row.get('configured') and (row.get('actual_long') or row.get('actual_short')))
-                or row.get('excess_long') or row.get('excess_short')
-            ]
-            armed = bool(view and view.get('entry_authority') == 'ARMED')
-            if armed:
-                busy_reasons.append('策略当前已启用开仓（请先按 F6 停止策略）')
-            if open_cycles:
-                busy_reasons.append(f'存在 {len(open_cycles)} 个未平仓持仓周期')
-            if active_orders:
-                busy_reasons.append(f'存在 {len(active_orders)} 笔未终结委托')
-            if external_positions or unaligned_positions or conn.get('recovery_required') or conn.get('clock_fault'):
-                busy_reasons.append('存在未收敛持仓或连接/时钟异常')
+        if not runtime_not_running:
+            if not fresh_view:
+                busy_reasons.append('当前后台状态快照未就绪或已过期')
+            if isinstance(resp, Mapping):
+                if not resp.get('maintenance_allowed'):
+                    blockers = [str(code) for code in (resp.get('blockers') or ())]
+                    busy_reasons.append('存在未结交易责任或异常：' + '、'.join(blockers or ['NOT_READY']))
+            else:
+                open_cycles = [row for row in (view or {}).get('cycles', ()) if row.get('remaining_quantity', 0) > 0]
+                active_orders = [row for row in (view or {}).get('orders', ()) if row.get('potential_remaining', 0) > 0]
+                external_positions = (view or {}).get('external_positions') or []
+                conn = (view or {}).get('connection') or {}
+                unaligned_positions = [
+                    row for row in (conn.get('account_positions') or ())
+                    if (not row.get('configured') and (row.get('actual_long') or row.get('actual_short')))
+                    or row.get('excess_long') or row.get('excess_short')
+                ]
+                armed = bool(view and view.get('entry_authority') == 'ARMED')
+                if armed:
+                    busy_reasons.append('策略当前已启用开仓（请先按 F6 停止策略）')
+                if open_cycles:
+                    busy_reasons.append(f'存在 {len(open_cycles)} 个未平仓持仓周期')
+                if active_orders:
+                    busy_reasons.append(f'存在 {len(active_orders)} 笔未终结委托')
+                if external_positions or unaligned_positions or conn.get('recovery_required') or conn.get('clock_fault'):
+                    busy_reasons.append('存在未收敛持仓或连接/时钟异常')
 
         if busy_reasons:
             box = QMessageBox(self)
@@ -2548,12 +2570,20 @@ class WorkbenchWindow(StatusWindow):
 
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle('保存并应用合约变更')
-        box.setText(
-            f'{summary}\n\n以上变更需要重启后台交易服务，以重新加载完整交易日历并订阅行情。\n'
-            '当前处于安全停开且空仓状态，建议立即重启使其在监控面板生效。'
-        )
-        restart_btn = box.addButton('保存并立即重启生效', QMessageBox.ButtonRole.AcceptRole)
+        if runtime_not_running:
+            box.setWindowTitle('保存并启动后台服务')
+            header = f'{summary}\n\n' if summary else ''
+            box.setText(
+                f'{header}当前后台交易服务尚未运行。是否保存最新参数配置并立即启动后台服务？'
+            )
+            restart_btn = box.addButton('保存并立即启动后台服务', QMessageBox.ButtonRole.AcceptRole)
+        else:
+            box.setWindowTitle('保存并应用合约变更')
+            box.setText(
+                f'{summary}\n\n以上变更需要重启后台交易服务，以重新加载完整交易日历并订阅行情。\n'
+                '当前处于安全停开且空仓状态，建议立即重启使其在监控面板生效。'
+            )
+            restart_btn = box.addButton('保存并立即重启生效', QMessageBox.ButtonRole.AcceptRole)
         later_btn = box.addButton('仅保存，下次启动生效', QMessageBox.ButtonRole.ActionRole)
         box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
         box.exec()
@@ -2645,14 +2675,19 @@ class WorkbenchWindow(StatusWindow):
             cleanup()
             if self._closing:
                 return
+            self.home_issue = ''
             self._attach_runtime_pipe(new_pipe)
             self.dashboard.set_parameter_feedback('后台服务已重启，新合约已同步到监控面板。')
             self.show_home_feedback('新合约配置已生效，正在获取最新行情。')
 
         def on_failed(error):
             cleanup()
-            message = f'{error}\n\n错误代码：{getattr(error, "code", "E_RUNTIME_START")}'
-            self.dashboard.set_parameter_feedback('后台重启失败，请核对新合约代码或网络后重试。', error=True)
+            code = getattr(error, 'code', 'E_RUNTIME_START')
+            text = str(error)
+            message = text if f'错误码：{code}' in text else f'{text}\n\n错误代码：{code}'
+            self.home_issue = message
+            self.dashboard.render_home()
+            self.dashboard.set_parameter_feedback('后台重启失败，请核对合约代码或网络后重试。', error=True)
             QMessageBox.critical(self, '重启交易服务失败', message)
 
         def on_cancelled():
