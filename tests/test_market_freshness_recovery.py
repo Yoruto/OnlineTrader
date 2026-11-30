@@ -100,6 +100,7 @@ class MultiContractRawSdk:
         self.orders: dict[str, SimpleNamespace] = {}
         self.trades: dict[str, SimpleNamespace] = {}
         self.calls: list[tuple] = []
+        self.cancel_exception: Exception | None = None
 
     def update_quote(
         self,
@@ -166,6 +167,10 @@ class MultiContractRawSdk:
 
     def cancel_order(self, order_id, *, account):
         self.calls.append(('CANCEL', order_id))
+        if self.cancel_exception is not None:
+            exc = self.cancel_exception
+            self.cancel_exception = None
+            raise exc
         if order_id in self.orders:
             order = self.orders[order_id]
             if not order.insert_date_time:
@@ -1092,6 +1097,178 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
         open_sends_2 = [e for e in r_slice2['effects'] if e['kind'] == 'SEND']
         self.assertEqual(len(open_sends_2), 1)
         self.assertEqual(open_sends_2[0]['quantity'], 2)
+
+    # 14. 断线期间发生部分成交且原 OPEN 委托仍 ALIVE：重连对账后严禁重复开仓
+    def test_14_disconnect_partial_fill_order_still_alive_no_duplicate_open(self):
+        clock, api, adapter, session, _ = self._start_session(
+            trade_overrides={'max_quote_age_seconds': 5, 'entry_confirm_timeout': 120},
+            order_volume=5,
+        )
+        r0 = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual([e['kind'] for e in r0['effects']], ['SEND'])
+        first_oid = api.calls[-1][5]
+        api.orders[first_oid].insert_date_time = int(clock.utc.timestamp()) * 10**9
+        api.orders[first_oid].exchange_order_id = f'cab-{first_oid}'
+
+        # Disconnect while 5-lot OPEN is resting at exchange
+        adapter.disconnect(session)
+        clock.advance(5_000)
+        res_disc = adapter.step(session, trading_day=DAY, complete=False)
+        self.assertEqual(res_disc['type'], 'DISCONNECTED')
+
+        # During disconnect: 2 lots fill, 3 lots remain ALIVE at exchange
+        self._fill_order(api, clock, first_oid, qty=2)
+        self.assertEqual(api.orders[first_oid].status, 'ALIVE')
+        self.assertEqual(api.orders[first_oid].volume_left, 3)
+
+        # Reconnect with fresh quote at same price: must reconcile owned=2, pending=3, needed=0, 0 new SENDs
+        clock.advance(5_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
+        send_count_before = sum(1 for c in api.calls if c[0] == 'SEND')
+        r_rec = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual([e for e in r_rec['effects'] if e['kind'] == 'SEND'], [])
+        self.assertEqual(sum(1 for c in api.calls if c[0] == 'SEND'), send_count_before)
+        snap = session.snapshot()
+        pos = snap['symbols'][CONTRACT_A]['position']
+        self.assertEqual(pos['owned'], 2)
+        self.assertEqual(pos['quantity'], 5)
+        self.assertEqual(pos['entry_filled'], 2)
+
+    # 15. 断线期间部分成交且余单被交易所外部撤单：子单快照未齐必须阻塞，同步后准确核算持仓且不盲目重开
+    def test_15_disconnect_partial_fill_cancelled_sync_barrier_and_exact_remainder(self):
+        clock, api, adapter, session, _ = self._start_session(
+            trade_overrides={'max_quote_age_seconds': 5, 'entry_confirm_timeout': 120},
+            order_volume=5,
+        )
+        r0 = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual([e['kind'] for e in r0['effects']], ['SEND'])
+        first_oid = api.calls[-1][5]
+        api.orders[first_oid].insert_date_time = int(clock.utc.timestamp()) * 10**9
+        api.orders[first_oid].exchange_order_id = f'cab-{first_oid}'
+
+        # Disconnect; during disconnect 2 lots fill and remaining 3 lots are externally cancelled by exchange
+        adapter.disconnect(session)
+        clock.advance(5_000)
+        adapter.step(session, trading_day=DAY, complete=False)
+        self._fill_order(api, clock, first_oid, qty=2)
+        api.orders[first_oid].status = 'FINISHED'
+        api.orders[first_oid].volume_left = 3
+
+        # Reconnect round 1: fault-inject missing child order in broker snapshot -> sync_pending_by_contract must block
+        saved_order = api.orders.pop(first_oid)
+        saved_trades = dict(api.trades)
+        api.trades.clear()
+        clock.advance(5_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
+        r_missing = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual([e for e in r_missing['effects'] if e['kind'] == 'SEND'], [])
+        self.assertTrue((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A))
+
+        # Reconnect round 2: broker snapshot delivers terminal order and 2-lot trade -> sync clears, owned=2,
+        # and unrequested external cancel (cancel_reason=None) stays OPEN_NOT_RETRYABLE without blind re-open
+        api.orders[first_oid] = saved_order
+        api.trades.update(saved_trades)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
+        r_synced = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual([e for e in r_synced['effects'] if e['kind'] == 'SEND'], [])
+        snap = session.snapshot()
+        self.assertFalse((snap.get('sync_pending_by_contract') or {}).get(CONTRACT_A))
+        pos = snap['symbols'][CONTRACT_A]['position']
+        self.assertEqual(pos['owned'], 2)
+        self.assertEqual(pos['entry_filled'], 2)
+
+    # 16. 本机撤单后断线且成交回报晚于订单终态到达：未收齐成交回报前持仓错配阻塞，收齐后仅补发精确剩余 3 手
+    def test_16_disconnect_trade_report_lags_order_terminal_no_over_open(self):
+        clock, api, adapter, session, _ = self._start_session(
+            trade_overrides={'max_quote_age_seconds': 5, 'entry_confirm_timeout': 120},
+            order_volume=5,
+        )
+        r0 = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual([e['kind'] for e in r0['effects']], ['SEND'])
+        first_oid = api.calls[-1][5]
+        api.orders[first_oid].insert_date_time = int(clock.utc.timestamp()) * 10**9
+        api.orders[first_oid].exchange_order_id = f'cab-{first_oid}'
+
+        # Trigger local REPRICE cancel before disconnect (simulate broker accepted cancel request, still ALIVE)
+        clock.advance(500)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061, bid1=1060, ask1=1061)
+        api.cancel_exception = RuntimeError('cancel response delayed before disconnect')
+        r_cancel = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertIn('CANCEL', [e['kind'] for e in r_cancel['effects']])
+
+        # Disconnect; during disconnect 2 lots fill and remaining 3 lots finish/cancel at exchange
+        adapter.disconnect(session)
+        clock.advance(5_000)
+        adapter.step(session, trading_day=DAY, complete=False)
+        self._fill_order(api, clock, first_oid, qty=2)
+        api.orders[first_oid].status = 'FINISHED'
+        api.orders[first_oid].volume_left = 3
+
+        # Reconnect round 1: order FINISHED (volume_left=3 -> reported 2 filled) arrives BEFORE trade report
+        lagged_trades = dict(api.trades)
+        api.trades.clear()
+        clock.advance(5_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061, bid1=1060, ask1=1061)
+        r_lag = adapter.step(session, trading_day=DAY, complete=True)
+        open_sends_lag = [e for e in r_lag['effects'] if e['kind'] == 'SEND' and e.get('native_offset') == 'OPEN']
+        # Must NEVER re-open 5 lots when 2 lots are already reported filled on the terminal order / position
+        self.assertEqual(open_sends_lag, [])
+
+        # Reconnect round 2: lagged 2-lot trade arrives -> converges and sends only exact 3-lot remainder
+        api.trades.update(lagged_trades)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061, bid1=1060, ask1=1061)
+        r_converged = adapter.step(session, trading_day=DAY, complete=True)
+        open_sends_ok = [e for e in r_converged['effects'] if e['kind'] == 'SEND' and e.get('native_offset') == 'OPEN']
+        self.assertEqual(len(open_sends_ok), 1)
+        self.assertEqual(open_sends_ok[0]['quantity'], 3)
+        self.assertEqual(session.snapshot()['symbols'][CONTRACT_A]['position']['owned'], 2)
+
+    # 17. 撤单在途/UNKNOWN 遇断线且断线期间发生部分成交：撤单终态与成交回报收敛前禁止释放占量或重发
+    def test_17_unknown_cancel_disconnect_with_partial_fill_waits_for_convergence(self):
+        clock, api, adapter, session, _ = self._start_session(
+            trade_overrides={'max_quote_age_seconds': 5, 'entry_confirm_timeout': 120},
+            order_volume=5,
+        )
+        r0 = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual([e['kind'] for e in r0['effects']], ['SEND'])
+        first_oid = api.calls[-1][5]
+        api.orders[first_oid].insert_date_time = int(clock.utc.timestamp()) * 10**9
+        api.orders[first_oid].exchange_order_id = f'cab-{first_oid}'
+
+        # Price moves +1 tick -> triggers REPRICE cancel, but cancel_order raises (UNKNOWN cancel outcome)
+        clock.advance(500)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061, bid1=1060, ask1=1061)
+        api.cancel_exception = RuntimeError('cancel rpc disconnected')
+        r_cancel = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertIn('CANCEL', [e['kind'] for e in r_cancel['effects']])
+        self.assertEqual([e for e in r_cancel['effects'] if e['kind'] == 'SEND'], [])
+
+        # Immediately disconnect; during disconnect 2 lots fill while order is still ALIVE (cancel not yet terminal)
+        adapter.disconnect(session)
+        clock.advance(5_000)
+        adapter.step(session, trading_day=DAY, complete=False)
+        self._fill_order(api, clock, first_oid, qty=2)
+        self.assertEqual(api.orders[first_oid].status, 'ALIVE')
+        self.assertEqual(api.orders[first_oid].volume_left, 3)
+
+        # Reconnect round 1: order still ALIVE -> cancel still pending, MUST NOT send replacement OPEN
+        clock.advance(5_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061, bid1=1060, ask1=1061)
+        r_alive = adapter.step(session, trading_day=DAY, complete=True)
+        self.assertEqual([e for e in r_alive['effects'] if e['kind'] == 'SEND'], [])
+        self.assertEqual(session.snapshot()['symbols'][CONTRACT_A]['position']['owned'], 2)
+
+        # Reconnect round 2: broker finally confirms cancel terminal (FINISHED, volume_left=3) -> send exact 3 lots
+        api.orders[first_oid].status = 'FINISHED'
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061, bid1=1060, ask1=1061)
+        r_done = adapter.step(session, trading_day=DAY, complete=True)
+        open_sends = [e for e in r_done['effects'] if e['kind'] == 'SEND' and e.get('native_offset') == 'OPEN']
+        self.assertEqual(len(open_sends), 1)
+        self.assertEqual(open_sends[0]['quantity'], 3)
+        self.assertEqual(session.snapshot()['symbols'][CONTRACT_A]['position']['owned'], 2)
 
 
 if __name__ == '__main__':
