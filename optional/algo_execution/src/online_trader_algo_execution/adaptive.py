@@ -120,13 +120,16 @@ class AdaptiveExecutionEngine:
             if elapsed_ms >= int(deadline_ms * 0.8):
                 return 'AGGRESSIVE', 'ADAPTIVE_DEADLINE_URGENT'
 
-        adverse_ticks = _adverse_move_ticks(
-            snapshot.recent_ticks,
-            side=snapshot.direction,
-            tick_size=tick_size,
-            now_mono_ns=snapshot.now_mono_ns,
-            window_ms=cfg.price_velocity_window_ms,
-        )
+        if snapshot.velocity_data_incomplete:
+            adverse_ticks = Decimal(0)
+        else:
+            adverse_ticks = _adverse_move_ticks(
+                snapshot.recent_ticks,
+                side=snapshot.direction,
+                tick_size=tick_size,
+                now_mono_ns=snapshot.now_mono_ns,
+                window_ms=cfg.price_velocity_window_ms,
+            )
         if adverse_ticks >= Decimal(cfg.velocity_aggressive_ticks):
             return 'AGGRESSIVE', 'ADAPTIVE_VELOCITY_AGGRESSIVE'
 

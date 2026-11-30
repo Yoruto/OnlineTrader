@@ -202,6 +202,9 @@ class AlgorithmExecutionSupervisor:
         self._plan_active_elapsed_ms: dict[tuple[str, int], int] = {}
         self._plan_last_clock_mono_ns: dict[tuple[str, int], int] = {}
         self._recent_ticks: dict[str, list] = {}
+        self._last_quote_version: dict[str, Any] = {}
+        self._stale_reset_pending: dict[str, bool] = {}
+        self._velocity_overflow_ns: dict[str, int] = {}
         self._last_eval_summary: dict[str, dict[str, Any]] = {}
         self.metrics = AlgorithmExecutionMetricsTracker()
 
@@ -260,6 +263,28 @@ class AlgorithmExecutionSupervisor:
             return max(1, int(window_ms))
         return max(1, int(self.config.resolve_for_contract(contract_id).price_velocity_window_ms))
 
+    def mark_quote_stale(self, contract_id: str) -> None:
+        """Mark a contract's feed as stale/non-continuous so recovery resets baseline."""
+        self._stale_reset_pending[contract_id] = True
+
+    def is_velocity_window_incomplete(
+        self,
+        contract_id: str,
+        *,
+        now_mono_ns: int,
+        window_ms: int | None = None,
+    ) -> bool:
+        """Return True while the active velocity window still overlaps a buffer overflow."""
+        ovf_ns = self._velocity_overflow_ns.get(contract_id)
+        if ovf_ns is None:
+            return False
+        effective_window_ms = self._velocity_window_ms(contract_id, window_ms)
+        cutoff_ns = int(now_mono_ns) - effective_window_ms * 1_000_000
+        if cutoff_ns > ovf_ns:
+            self._velocity_overflow_ns.pop(contract_id, None)
+            return False
+        return True
+
     def record_tick(
         self,
         contract_id: str,
@@ -267,6 +292,7 @@ class AlgorithmExecutionSupervisor:
         *,
         window_ms: int | None = None,
         max_items: int = 1024,
+        quote_version: Any = None,
     ) -> tuple:
         """Maintain a time-windowed tick sample buffer with flat-run compression.
 
@@ -275,9 +301,29 @@ class AlgorithmExecutionSupervisor:
         most two endpoints ``[first_seen, last_seen]`` so repeated multi-contract
         evaluations never evict earlier price changes within the velocity window,
         while preserving the pre-jump anchor across window boundaries.
+
+        When ``quote_version`` is provided, repeated observations of the same
+        underlying quote version with unchanged prices are ignored so stale or
+        un-updated quotes never refresh sampling timestamps.  After a stale or
+        non-continuous period (``mark_quote_stale``), the first fresh new quote
+        clears pre-gap samples and establishes a clean 1-point baseline.
         """
         bucket = self._recent_ticks.setdefault(contract_id, [])
         obs_ns = int(observation.mono_ns)
+        sig = self._tick_price_key(observation)
+
+        if (
+            quote_version is not None
+            and bucket
+            and self._last_quote_version.get(contract_id) == quote_version
+            and self._tick_price_key(bucket[-1]) == sig
+        ):
+            return self.recent_ticks(contract_id, now_mono_ns=obs_ns, window_ms=window_ms)
+
+        if self._stale_reset_pending.pop(contract_id, False):
+            bucket.clear()
+            self._velocity_overflow_ns.pop(contract_id, None)
+
         if bucket and obs_ns < int(bucket[-1].mono_ns):
             return tuple(bucket)
 
@@ -290,7 +336,10 @@ class AlgorithmExecutionSupervisor:
             if first_valid:
                 del bucket[:first_valid]
 
-        sig = self._tick_price_key(observation)
+        ovf_ns = self._velocity_overflow_ns.get(contract_id)
+        if ovf_ns is not None and cutoff_ns > ovf_ns:
+            self._velocity_overflow_ns.pop(contract_id, None)
+
         if not bucket:
             bucket.append(observation)
         elif self._tick_price_key(bucket[-1]) == sig:
@@ -302,9 +351,13 @@ class AlgorithmExecutionSupervisor:
         else:
             bucket.append(observation)
 
+        if quote_version is not None:
+            self._last_quote_version[contract_id] = quote_version
+
         limit = max(2, int(max_items))
         if len(bucket) > limit:
             del bucket[:-limit]
+            self._velocity_overflow_ns[contract_id] = obs_ns
         return tuple(bucket)
 
     def recent_ticks(
@@ -367,6 +420,18 @@ class AlgorithmExecutionSupervisor:
             elapsed += step
             self._plan_active_elapsed_ms[key] = elapsed
         return elapsed
+
+    def pause_plan_clock(
+        self,
+        target_id: str,
+        target_revision: int,
+        *,
+        now_mono_ns: int,
+    ) -> None:
+        """Keep the TWAP clock anchor current while paused so resume never bursts."""
+        key = (target_id, target_revision)
+        if key in self._plan_last_clock_mono_ns:
+            self._plan_last_clock_mono_ns[key] = now_mono_ns
 
     def can_reprice_now(self, target_id: str, target_revision: int, *, now_mono_ns: int, min_interval_ms: int) -> bool:
         if min_interval_ms <= 0:

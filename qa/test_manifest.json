@@ -2924,6 +2924,83 @@
       ],
       "case_overrides": {}
     },
+    "test_market_freshness_recovery": {
+      "tier": "T1",
+      "domains": [
+        "recovery"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline",
+        "Trading"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "MarketFreshnessAndRecoveryReplayTests.test_01_ordinary_open_stall_does_not_permanently_stop_target",
+        "MarketFreshnessAndRecoveryReplayTests.test_02_stale_quote_blocks_new_open_across_modes_but_preserves_protective_exit",
+        "MarketFreshnessAndRecoveryReplayTests.test_03_price_jump_during_stall_not_misclassified_as_short_window_velocity",
+        "MarketFreshnessAndRecoveryReplayTests.test_04_first_fresh_quote_after_recovery_sets_new_baseline_and_second_enables_velocity",
+        "MarketFreshnessAndRecoveryReplayTests.test_05_twap_long_stall_recovery_does_not_burst_remaining_slices",
+        "MarketFreshnessAndRecoveryReplayTests.test_06_last_moment_quote_age_at_sdk_dispatch_is_definitely_not_sent_and_recovers",
+        "MarketFreshnessAndRecoveryReplayTests.test_07_recovery_during_auction_does_not_restore_continuous_entry_permission",
+        "MarketFreshnessAndRecoveryReplayTests.test_08_multi_contract_stall_and_recovery_are_isolated",
+        "MarketFreshnessAndRecoveryReplayTests.test_09_velocity_buffer_overflow_marks_incomplete_and_suppresses_aggressive"
+      ],
+      "case_overrides": {
+        "MarketFreshnessAndRecoveryReplayTests.test_01_ordinary_open_stall_does_not_permanently_stop_target": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_02_stale_quote_blocks_new_open_across_modes_but_preserves_protective_exit": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_03_price_jump_during_stall_not_misclassified_as_short_window_velocity": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_04_first_fresh_quote_after_recovery_sets_new_baseline_and_second_enables_velocity": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_05_twap_long_stall_recovery_does_not_burst_remaining_slices": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_06_last_moment_quote_age_at_sdk_dispatch_is_definitely_not_sent_and_recovers": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_07_recovery_during_auction_does_not_restore_continuous_entry_permission": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_08_multi_contract_stall_and_recovery_are_isolated": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_09_velocity_buffer_overflow_marks_incomplete_and_suppresses_aggressive": {
+          "platform": [
+            "Windows"
+          ]
+        }
+      }
+    },
     "test_market_permissions_and_auction": {
       "tier": "T1",
       "domains": [

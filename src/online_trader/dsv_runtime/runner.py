@@ -917,11 +917,22 @@ class DsvSession:
             )
             observed['market_permission'] = perm
             row['market_permission'] = perm
+            if frame.get('market_clock') and tick is not None:
+                native_time = _utc(tick['native_time'])
+                silence_ms = int(frame['monotonic_ms']) - int(row['quote_clock']['anchor']['mono'])
+                quote_age = max(silence_ms / 1000, (_utc(frame['wall_time']) - native_time).total_seconds())
+                observed['quote_age_seconds'] = quote_age
+            quote_fresh_for_open, quote_fresh_reason = self._quote_fresh_for_open(
+                observed, tick, timing=timing)
+            observed['quote_fresh_for_open'] = quote_fresh_for_open
+            observed['quote_fresh_reason'] = quote_fresh_reason
             if timing:
                 in_sess = self._in_session(frame, observed)
                 clock_fault = state.get('clock_recovery_required')
                 manual_exit = bool(position and position.get('manual_close_mode') is not None)
-                observed['allow_new_entry'] = not clock_fault and in_sess and perm['can_open']
+                observed['allow_new_entry'] = (
+                    not clock_fault and in_sess and perm['can_open'] and quote_fresh_for_open
+                )
                 observed['allow_protective_exit'] = in_sess and perm['can_close'] and (
                     not clock_fault or clock_fault == 'OWNER_SCHEDULING_GAP' or manual_exit)
                 clock_only_unknown = (
@@ -935,16 +946,13 @@ class DsvSession:
             else:
                 observed['allow_cancel'] = perm['can_cancel']
                 if 'allow_new_entry' not in observed:
-                    observed['allow_new_entry'] = perm['can_open']
+                    observed['allow_new_entry'] = perm['can_open'] and quote_fresh_for_open
+                else:
+                    observed['allow_new_entry'] = bool(observed['allow_new_entry']) and quote_fresh_for_open
                 if 'allow_protective_exit' not in observed:
                     observed['allow_protective_exit'] = perm['can_close']
                 if 'allow_new_order' not in observed:
-                    observed['allow_new_order'] = perm['can_open'] or perm['can_close']
-            if frame.get('market_clock') and tick is not None:
-                native_time = _utc(tick['native_time'])
-                silence_ms = int(frame['monotonic_ms']) - int(row['quote_clock']['anchor']['mono'])
-                quote_age = max(silence_ms / 1000, (_utc(frame['wall_time']) - native_time).total_seconds())
-                observed['quote_age_seconds'] = quote_age
+                    observed['allow_new_order'] = observed['allow_new_entry'] or observed['allow_protective_exit']
             values = self._evaluate_symbol(state, row, observed, symbol_frame, spec, timing=timing)
             self._update_stops(row, contract, day, spec, frame.get('trading_days', []))
             self._record_evaluation_diagnostics(row, observed, values, timing=timing)
@@ -1716,6 +1724,45 @@ class DsvSession:
                                        contract_id=market['contract_id'])
         state['synchronized'] = True
 
+    def _quote_fresh_for_open(self, market, tick, *, timing=None):
+        """Evaluate whether a contract's quote is fresh enough to submit new OPEN orders.
+
+        Separates timestamp integrity (``age_quality``) from actual freshness
+        against ``max_quote_age_seconds`` (both source-time age and monotonic
+        feed silence), while leaving protective exit and cancel gates untouched.
+        """
+        if tick is None:
+            return False, 'QUOTE_UNAVAILABLE'
+        quote_obs = market.get('quote_observation') or {}
+        quality = quote_obs.get('age_quality')
+        obs_reason = quote_obs.get('reason')
+        if quality in {'SOURCE_ANOMALY', 'UNKNOWN'}:
+            return False, obs_reason or quality
+        if quality == 'CLOCK_UNVERIFIED' and obs_reason != 'QUOTE_LEADS_LOCAL_UTC':
+            return False, obs_reason or 'CLOCK_UNVERIFIED'
+
+        age_limit_sec = Decimal(str(self._trade.get('max_quote_age_seconds', 0)))
+        if age_limit_sec > 0:
+            age_limit_ns = age_limit_sec * NS_PER_SECOND
+            if timing is not None:
+                source = _utc(tick['native_time']).replace(microsecond=0)
+                elapsed_ns = delta_ns(timing.sample.utc, source)
+                if elapsed_ns > age_limit_ns:
+                    return False, 'QUOTE_AGE'
+                silence_raw = quote_obs.get('silence_ns')
+                if silence_raw is not None and int(silence_raw) > age_limit_ns:
+                    return False, 'QUOTE_AGE'
+            else:
+                if 'quote_age_seconds' in market and Decimal(str(market['quote_age_seconds'])) > age_limit_sec:
+                    return False, 'QUOTE_AGE'
+                source_age_raw = quote_obs.get('source_age_raw_ns')
+                if source_age_raw is not None and int(source_age_raw) > age_limit_ns:
+                    return False, 'QUOTE_AGE'
+                silence_raw = quote_obs.get('silence_ns')
+                if silence_raw is not None and int(silence_raw) > age_limit_ns:
+                    return False, 'QUOTE_AGE'
+        return True, None
+
     @staticmethod
     def _in_session(frame, market):
         if market.get('market_session_active') is False:
@@ -1784,7 +1831,8 @@ class DsvSession:
                 return [{'reason': 'OUTSIDE_SESSION', 'rule_ids': ['D06']}]
             age_limit = Decimal(self._trade['max_quote_age_seconds']) * NS_PER_SECOND
             source = _utc(tick['native_time']).replace(microsecond=0)
-            if age_limit > 0 and delta_ns(timing.sample.utc, source) > age_limit:
+            if (age_limit > 0 and delta_ns(timing.sample.utc, source) > age_limit) or (
+                    market.get('quote_fresh_for_open') is False and market.get('quote_fresh_reason') == 'QUOTE_AGE'):
                 return [{'reason': 'QUOTE_AGE', 'rule_ids': ['D01']}]
             throttle = timing.elapsed(row, 'entry_throttle')
             cooldown = timing.elapsed(row, 'stop_cooldown')

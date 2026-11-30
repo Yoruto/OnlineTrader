@@ -865,12 +865,64 @@ class ExplicitOrderController:
             return True
         return cls._has_fresh_quote_for_order(order, market)
 
+    _RETRYABLE_UNSENT_OPEN_REASONS = frozenset({
+        'QUOTE_REVISION_CHANGED',
+        'NATIVE_QUOTE_NOT_CURRENT',
+        'QUOTE_AGE',
+    })
+
+    @staticmethod
+    def _is_quote_fresh_for_open(market):
+        if 'quote_fresh_for_open' in market:
+            return bool(market['quote_fresh_for_open'])
+        quote_obs = market.get('quote_observation') or {}
+        quality = quote_obs.get('age_quality', 'VALID')
+        if quality == 'VALID':
+            return True
+        return quality == 'CLOCK_UNVERIFIED' and quote_obs.get('reason') == 'QUOTE_LEADS_LOCAL_UTC'
+
+    @staticmethod
+    def _quote_version_key(market, tick):
+        quote_obs = market.get('quote_observation') or {}
+        quote_identity = quote_obs.get('quote_identity')
+        last_distinct = quote_obs.get('last_distinct_quote_mono_ns')
+        if quote_identity is not None or last_distinct is not None:
+            return (quote_obs.get('source_epoch'), quote_identity, last_distinct)
+        if tick is not None:
+            stamp = tick.get('native_quote_stamp') or tick.get('native_time')
+            if stamp is not None:
+                return (stamp,)
+        return None
+
+    def _observe_algo_market_pause(self, state, position, market):
+        supervisor = getattr(self, '_algo_supervisor', None)
+        if supervisor is None or not supervisor.active or position is None:
+            return
+        if position.get('exit_target') is not None or position.get('entry_stopped'):
+            return
+        contract_id = market['contract_id']
+        now_mono_ns = (
+            int(state['monotonic_ms']) * 1_000_000
+            if state.get('monotonic_ms') is not None
+            else time.monotonic_ns()
+        )
+        perm = market.get('market_permission') or {}
+        continuous_matching = bool(perm.get('continuous_matching', True))
+        quote_fresh = market.get('tick') is not None and self._is_quote_fresh_for_open(market)
+        if not quote_fresh or not continuous_matching:
+            supervisor.mark_quote_stale(contract_id)
+        target_id = position.get('target_id', position['id'])
+        target_revision = int(position.get('target_revision', 1))
+        supervisor.pause_plan_clock(target_id, target_revision, now_mono_ns=now_mono_ns)
+
     @classmethod
     def _retry_unsent_open(cls, order, market):
         if order['effect'] != 'OPEN' or order['send_state'] != 'DEFINITELY_NOT_SENT' or not terminal(order):
             return False
         reason = order.get('local_send_rejection', {}).get('rejection_reason')
-        if reason not in {'QUOTE_REVISION_CHANGED', 'NATIVE_QUOTE_NOT_CURRENT'}:
+        if reason not in cls._RETRYABLE_UNSENT_OPEN_REASONS:
+            return False
+        if not cls._is_quote_fresh_for_open(market):
             return False
         return cls._has_fresh_quote_for_order(order, market)
 
@@ -1231,8 +1283,7 @@ class ExplicitOrderController:
             else time.monotonic_ns()
         )
         perm = market.get('market_permission') or {}
-        quote_obs = market.get('quote_observation') or {}
-        quote_fresh = quote_obs.get('age_quality', 'VALID') == 'VALID'
+        quote_fresh = self._is_quote_fresh_for_open(market)
         continuous_matching = bool(perm.get('continuous_matching', True))
         allow_new_order = bool(market.get('allow_new_entry', market.get('allow_new_order', True)))
         obs = TickObservation(
@@ -1241,6 +1292,8 @@ class ExplicitOrderController:
             bid1=None if tick.get('bid1') is None else str(tick.get('bid1')),
             ask1=None if tick.get('ask1') is None else str(tick.get('ask1')),
         )
+        if not quote_fresh or not continuous_matching:
+            supervisor.mark_quote_stale(contract_id)
         if (
             quote_fresh
             and continuous_matching
@@ -1250,6 +1303,7 @@ class ExplicitOrderController:
                 contract_id,
                 obs,
                 window_ms=resolved_cfg.price_velocity_window_ms,
+                quote_version=self._quote_version_key(market, tick),
             )
         else:
             recent = supervisor.recent_ticks(
@@ -1257,6 +1311,11 @@ class ExplicitOrderController:
                 now_mono_ns=now_mono_ns,
                 window_ms=resolved_cfg.price_velocity_window_ms,
             )
+        velocity_incomplete = supervisor.is_velocity_window_incomplete(
+            contract_id,
+            now_mono_ns=now_mono_ns,
+            window_ms=resolved_cfg.price_velocity_window_ms,
+        )
         started_mono_ns, initial_remaining = supervisor.ensure_plan_tracking(
             target_id,
             target_revision,
@@ -1330,6 +1389,7 @@ class ExplicitOrderController:
             plan_baseline_entry_notional=str(position.get('entry_notional', '0')),
             active_elapsed_ms=active_elapsed_ms,
             recent_ticks=recent,
+            velocity_data_incomplete=velocity_incomplete,
             trading_day=state.get('trading_day'),
             session_id=state.get('session_id'),
         )
@@ -1397,11 +1457,14 @@ class ExplicitOrderController:
                             or not market.get('allow_new_entry', market.get('allow_new_order', True))):
                 accounting = self.target_accounting(state, position, effect)
                 self._sync_algo_open_progress(state, position, contract_id, accounting, diag)
+                self._observe_algo_market_pause(state, position, market)
                 sync_blocked = bool((state.get('sync_pending_by_contract') or {}).get(contract_id))
+                fresh_reason = market.get('quote_fresh_reason') if not self._is_quote_fresh_for_open(market) else None
                 diag.observe_block(
                     block_key, active=accounting.needed_qty > 0, contract_id=contract_id,
                     position_id=position['id'], effect=effect, reason='ENTRY_NOT_ALLOWED',
-                    detail='SYNCHRONIZE_PENDING_CHILDREN_MISSING' if sync_blocked else 'ALLOW_NEW_ENTRY_FALSE',
+                    detail=('SYNCHRONIZE_PENDING_CHILDREN_MISSING' if sync_blocked
+                            else fresh_reason or 'ALLOW_NEW_ENTRY_FALSE'),
                     needed_qty=accounting.needed_qty)
                 continue
             if not opening and ((state.get('sync_pending_by_contract') or {}).get(contract_id)
@@ -1533,6 +1596,16 @@ class ExplicitOrderController:
                 rolled_exit = not opening and old['native_trading_day'] != state['trading_day']
                 newer_target = not opening and position.get('exit_revision', 0) > old.get('exit_revision', 0)
                 local_retry = self._retry_unsent_open(old, market) if opening else self._retry_unsent_exit(old, market, newer_target)
+                local_reason = (old.get('local_send_rejection') or {}).get('rejection_reason')
+                if (opening and not local_retry and old['send_state'] == 'DEFINITELY_NOT_SENT'
+                        and local_reason in self._RETRYABLE_UNSENT_OPEN_REASONS):
+                    position['execution_reason'] = local_reason or 'AWAITING_FRESH_QUOTE'
+                    diag.observe_block(
+                        block_key, active=True, contract_id=contract_id,
+                        position_id=position['id'], child_order_id=old['child_order_id'],
+                        effect=effect, reason=local_reason or 'AWAITING_FRESH_QUOTE',
+                        detail='WAITING_FOR_NEWER_QUOTE', needed_qty=needed)
+                    continue
                 rejected_retry = not opening and self._retry_broker_exit_failure(
                     position, old, market, newer_target, wall_time=wall_time)
                 if not rejected_retry and not local_retry and (old['broker_state'] != 'CANCELLED' or not (
@@ -1654,6 +1727,8 @@ class ExplicitOrderController:
                 diag.observe_block(('controller', contract_id, eff), active=False, contract_id=contract_id)
         if can_price and market.get('tick') is not None and allow_any:
             maintenance.extend(self.plan_priced_effects(state, row, market, wall_time))
+        elif pos is not None:
+            self._observe_algo_market_pause(state, pos, market)
         if can_price and not row.get('detached_positions'):
             self.settle(state, row)
         return maintenance
@@ -1671,8 +1746,7 @@ class ExplicitOrderController:
             retryable_open_unsent = (
                 opens and not position['entry_filled'] and not position['entry_stopped']
                 and opens[-1]['send_state'] == 'DEFINITELY_NOT_SENT'
-                and opens[-1].get('local_send_rejection', {}).get('rejection_reason') in {
-                    'QUOTE_REVISION_CHANGED', 'NATIVE_QUOTE_NOT_CURRENT'})
+                and opens[-1].get('local_send_rejection', {}).get('rejection_reason') in self._RETRYABLE_UNSENT_OPEN_REASONS)
             if not retryable_open_unsent and (
                     position['entry_filled'] or position['entry_stopped'] or
                     opens[-1]['cancel_reason'] != 'REPRICE' or opens[-1]['broker_state'] != 'CANCELLED'):
@@ -2371,7 +2445,7 @@ class ExplicitOrderController:
                     # Market phase pre-send guards and quote-race unsent proofs never count as failures.
                     if prev['send_state'] == 'DEFINITELY_NOT_SENT' and (
                         local_code == 'E_DSV_MARKET_PHASE'
-                        or local_reason in {'QUOTE_REVISION_CHANGED', 'NATIVE_QUOTE_NOT_CURRENT'}
+                        or local_reason in self._RETRYABLE_UNSENT_OPEN_REASONS
                     ):
                         continue
                     if prev.get('convergence_failure_at') is None:
@@ -2546,7 +2620,7 @@ class ExplicitOrderController:
                     position = None if sym_row is None else sym_row['position']
                     retryable_open_race = (
                         order['effect'] == 'OPEN'
-                        and details.get('rejection_reason') in {'QUOTE_REVISION_CHANGED', 'NATIVE_QUOTE_NOT_CURRENT'})
+                        and details.get('rejection_reason') in self._RETRYABLE_UNSENT_OPEN_REASONS)
                     stopped_open = False
                     if (position is not None and position['id'] == order['position_id']
                             and order['effect'] == 'OPEN' and not retryable_open_race):

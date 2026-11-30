@@ -575,6 +575,7 @@ class ExecutionSnapshot:
     plan_baseline_entry_notional: str = '0'
     active_elapsed_ms: int = 0
     recent_ticks: tuple[TickObservation, ...] = ()
+    velocity_data_incomplete: bool = False
     cumulative_market_volume: int | None = None
     volume_baseline: int | None = None
     trading_day: str | None = None
