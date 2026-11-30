@@ -8,6 +8,7 @@ directly into ``runtime.json`` without changing the section parser or schema.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
 import math
@@ -46,6 +47,22 @@ def clean_decimal_price(value: Any, *, allow_zero: bool = False) -> str | None:
         return None
     text = format(dec.normalize(), 'f')
     return '0' if text in {'-0', '-0.0'} else text
+
+
+def normalize_utc_z(value: Any) -> str | None:
+    """Normalize an ISO-8601 timestamp with offset to canonical UTC ending in 'Z'."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
 
 
 def clean_nonneg_int(value: Any) -> int | None:
@@ -403,7 +420,7 @@ def normalize_tq_tick(
         trading_day=trading_day,
         session_id=session_id or obs.get('quote_session'),
         source_time_raw=obs.get('source_time_raw') or tick.get('native_quote_stamp'),
-        source_time_utc=obs.get('source_time_utc') or tick.get('native_time'),
+        source_time_utc=normalize_utc_z(obs.get('source_time_utc') or tick.get('native_time')),
         source_precision_ns=1_000_000,
         received_mono_ns=int(received_mono_ns),
         received_utc_ns=received_utc_ns,
@@ -488,7 +505,7 @@ def normalize_ctp_depth(
         trading_day=trading_day or (raw_trading_day or None),
         session_id=session_id,
         source_time_raw=source_time_raw,
-        source_time_utc=source_time_utc,
+        source_time_utc=normalize_utc_z(source_time_utc),
         source_precision_ns=1_000_000 if update_ms is not None else 1_000_000_000,
         received_mono_ns=int(received_mono_ns),
         received_utc_ns=received_utc_ns,

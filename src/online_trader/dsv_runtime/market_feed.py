@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import math
 from pathlib import Path
 import time
@@ -52,19 +52,33 @@ def _parse_utc_ns(text: str | None) -> int | None:
     return int(dt.timestamp() * 1_000_000_000)
 
 
-def _percentile(samples: list[float], pct: float) -> float | None:
+def _fmt_dec(value: Decimal | None, *, places: int = 3) -> str | None:
+    if value is None:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 40
+        quant = Decimal(1).scaleb(-places)
+        rounded = value.quantize(quant)
+        text = format(rounded.normalize(), 'f')
+        return '0' if text in {'-0', '-0.0'} else text
+
+
+def _percentile(samples: list[Decimal], pct: float) -> str | None:
     if not samples:
         return None
     ordered = sorted(samples)
     if len(ordered) == 1:
-        return round(ordered[0], 3)
+        return _fmt_dec(ordered[0], places=3)
     rank = max(0.0, min(1.0, pct / 100.0)) * (len(ordered) - 1)
     lo = int(math.floor(rank))
     hi = int(math.ceil(rank))
     if lo == hi:
-        return round(ordered[lo], 3)
-    weight = rank - lo
-    return round(ordered[lo] + (ordered[hi] - ordered[lo]) * weight, 3)
+        return _fmt_dec(ordered[lo], places=3)
+    weight = Decimal(str(rank - lo))
+    with localcontext() as ctx:
+        ctx.prec = 40
+        interp = ordered[lo] + (ordered[hi] - ordered[lo]) * weight
+    return _fmt_dec(interp, places=3)
 
 
 @dataclass
@@ -80,16 +94,24 @@ class _ContractComparisonStats:
     price_divergence_alerts: int = 0
     max_abs_price_diff_ticks: Decimal | None = None
     last_price_diff_ticks: str | None = None
-    last_recv_delta_ms: float | None = None
+    last_recv_delta_ms: str | None = None
     last_match_status: str = 'UNOBSERVED'
-    recv_deltas_ms: deque[float] = field(default_factory=lambda: deque(maxlen=_LATENCY_SAMPLE_CAPACITY))
+    recv_deltas_ms: deque[Decimal] = field(default_factory=lambda: deque(maxlen=_LATENCY_SAMPLE_CAPACITY))
 
     def to_summary_dict(self) -> dict[str, Any]:
         total_attempts = (
             self.matched_count + self.unmatched_count + self.ambiguous_count + self.not_comparable_count
         )
-        match_rate = round(self.matched_count / total_attempts, 4) if total_attempts > 0 else None
-        lead_rate = round(self.ctp_lead_count / self.matched_count, 4) if self.matched_count > 0 else None
+        with localcontext() as ctx:
+            ctx.prec = 40
+            match_rate = (
+                _fmt_dec(Decimal(self.matched_count) / Decimal(total_attempts), places=4)
+                if total_attempts > 0 else None
+            )
+            lead_rate = (
+                _fmt_dec(Decimal(self.ctp_lead_count) / Decimal(self.matched_count), places=4)
+                if self.matched_count > 0 else None
+            )
         deltas = list(self.recv_deltas_ms)
         return {
             'matched_count': self.matched_count,
@@ -140,11 +162,13 @@ class DualMarketFeedManager:
         self._tq_window: dict[str, deque[MarketQuoteSnapshot]] = {}
         self._latest_aux: dict[str, MarketQuoteSnapshot] = {}
         self._aux_max_epoch: dict[str, int] = {}
+        self._aux_max_seq: dict[tuple[str, int], int] = {}
         self._compare: dict[str, _ContractComparisonStats] = {}
         self._last_drain_ns: int | None = None
         self._drain_count: int = 0
         self._last_summary_emit_mono_ns: int = 0
         self._last_aux_state: str | None = None
+        self._binding_probe = probe_ctp_md_binding() if self.effective_mode == 'DUAL_OBSERVE' else None
 
         if self._aux_client is None and self.effective_mode == 'DUAL_OBSERVE':
             self._aux_client = SubprocessCtpMarketClient(config.ctp, boot_id=self.boot_id)
@@ -291,7 +315,13 @@ class DualMarketFeedManager:
         if snap.source_epoch < prior_epoch:
             stats.stale_epoch_ignored += 1
             return
+        seq_key = (snap.contract_id, snap.source_epoch)
+        prior_seq = self._aux_max_seq.get(seq_key, 0)
+        if snap.source_epoch == prior_epoch and snap.recv_seq < prior_seq:
+            stats.stale_epoch_ignored += 1
+            return
         self._aux_max_epoch[snap.contract_id] = snap.source_epoch
+        self._aux_max_seq[seq_key] = max(prior_seq, snap.recv_seq)
         if snap.quality != 'VALID':
             stats.invalid_aux_count += 1
             stats.last_match_status = snap.reject_reason or 'AUX_INVALID'
@@ -358,10 +388,12 @@ class DualMarketFeedManager:
 
         stats.matched_count += 1
         stats.last_match_status = 'MATCHED'
-        recv_delta_ms = round((aux.received_mono_ns - matched_tq.received_mono_ns) / 1_000_000.0, 3)
-        stats.last_recv_delta_ms = recv_delta_ms
-        stats.recv_deltas_ms.append(recv_delta_ms)
-        if recv_delta_ms < 0:
+        with localcontext() as ctx:
+            ctx.prec = 40
+            recv_delta_dec = Decimal(aux.received_mono_ns - matched_tq.received_mono_ns) / Decimal(1_000_000)
+        stats.last_recv_delta_ms = _fmt_dec(recv_delta_dec, places=3)
+        stats.recv_deltas_ms.append(recv_delta_dec)
+        if recv_delta_dec < 0:
             stats.ctp_lead_count += 1
 
         if aux.last is not None and matched_tq.last is not None and matched_tq.tick_size is not None:
@@ -401,7 +433,7 @@ class DualMarketFeedManager:
                 'aux_quality': None if aux is None else aux.quality,
                 'comparison': None if comp is None else comp.to_summary_dict(),
             }
-        probe = probe_ctp_md_binding() if self.effective_mode == 'DUAL_OBSERVE' else None
+        probe = self._binding_probe
         recording_stats = (
             self._recorder.stats()
             if self._recorder is not None

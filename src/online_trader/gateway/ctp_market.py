@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import importlib.util
 import json
 import logging
+from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -234,6 +235,18 @@ class InMemoryAuxMarketFeedClient:
         self._reason = 'CLOSED'
 
 
+def resolve_ctp_worker_command(python_executable: str | None = None) -> list[str]:
+    """Build the read-only CTP worker launch command for source and frozen EXE builds."""
+    if python_executable is not None:
+        return [python_executable, '-m', 'online_trader.gateway.ctp_worker']
+    if getattr(sys, 'frozen', False):
+        exe = Path(sys.executable).resolve()
+        cli_candidate = exe.with_name('OnlineTraderCLI.exe')
+        launcher = cli_candidate if cli_candidate.is_file() else exe
+        return [str(launcher), '--ctp-md-worker']
+    return [sys.executable, '-m', 'online_trader.gateway.ctp_worker']
+
+
 class SubprocessCtpMarketClient:
     """Isolated read-only subprocess host for native CTP MdApi reception.
 
@@ -251,7 +264,7 @@ class SubprocessCtpMarketClient:
     ) -> None:
         self.config = config
         self.boot_id = str(boot_id)
-        self._python = python_executable or sys.executable
+        self._python_override = python_executable
         self._mailbox = LatestSlotMailbox(max_contracts=min(512, max(64, config.max_queue_size)))
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
@@ -280,7 +293,7 @@ class SubprocessCtpMarketClient:
             self._reason = None
             try:
                 self._proc = subprocess.Popen(
-                    [self._python, '-m', 'online_trader.gateway.ctp_worker'],
+                    resolve_ctp_worker_command(self._python_override),
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
@@ -400,6 +413,10 @@ class SubprocessCtpMarketClient:
                 recv_seq=seq,
                 received_mono_ns=int(msg.get('received_mono_ns') or time.monotonic_ns()),
                 received_utc_ns=msg.get('received_utc_ns'),
+                tick_size=msg.get('tick_size'),
+                trading_day=msg.get('trading_day'),
+                session_id=msg.get('session_id'),
+                source_time_utc=msg.get('source_time_utc'),
                 source_instance=str(msg.get('source_instance') or 'ctp-md-subprocess'),
             )
             if snap.quality == 'VALID':
