@@ -986,7 +986,7 @@ class DsvSdkAdapter:
             market = self._market(code, day, sample.utc, funds, state['symbols'][code],
                                   code in foreign_orders or code in foreign_trades, state['orders'],
                                   quote_time=quote_time, window=windows[code], observation=observation,
-                                  external_active=code in foreign_orders, sample=sample)
+                                  external_active=code in foreign_orders, sample=sample, trades=trades)
             if code in deferred:
                 market.update(ticks=[], native_coverage=False, calendar_reason='CABINET_DAY_UNPROVED')
             markets.append(market)
@@ -1896,7 +1896,7 @@ class DsvSdkAdapter:
         return (source if quality in {'VALID', 'CLOCK_UNVERIFIED'} else None), observation
 
     def _market(self, code, day, now, funds, previous, external, orders, *, quote_time=None, window=None,
-                observation=None, external_active=None, sample=None):
+                observation=None, external_active=None, sample=None, trades=None):
         if window is None:
             window = _phase_query(self.calendar, code, utc(now))
         active = bool(window['is_trading'] and window['trading_day'] == day)
@@ -1957,9 +1957,12 @@ class DsvSdkAdapter:
                 and not is_night_session(datetime.fromisoformat(session['open_utc']))
                 and self.calendar.query(code, night['native_time'])['trading_day'] == day):
             result['night_boundary'] = night['native_time']
+        raw_quote_margin = _amount(getattr(quote, 'margin', None), rounding=ROUND_CEILING)
+        quote_margin = raw_quote_margin if price_value(raw_quote_margin) is not None else None
         result.update(available=_amount(funds.available, rounding=ROUND_FLOOR), equity=_amount(funds.balance, rounding=ROUND_FLOOR),
                       margin=_amount(funds.margin, rounding=ROUND_CEILING), frozen_margin=_amount(funds.frozen_margin, rounding=ROUND_CEILING),
-                      margin_per_lot=_amount(getattr(quote, 'margin', None), rounding=ROUND_CEILING),
+                      margin_per_lot=quote_margin,
+                      margin_per_lot_source='QUOTE_INTERNAL' if quote_margin is not None else 'ESTIMATED_15PCT',
                       multiplier=_amount(getattr(quote, 'volume_multiple', None)),
                       symbol_margin=_amount(getattr(position, 'margin', None), rounding=ROUND_CEILING))
         if result['symbol_margin'] is None and not (result['long_qty'] or result['short_qty']):
@@ -1987,7 +1990,47 @@ class DsvSdkAdapter:
             if value is not None and active and not (type(value) is int and value == 0):
                 actual = native_integer(value, minimum=1)
                 result[field] = min(actual, result.get(field, actual))
+        if active:
+            open_min_raw = getattr(quote, 'open_min_limit_order_volume', None)
+            if open_min_raw is not None and not (type(open_min_raw) is int and open_min_raw == 0):
+                open_min = native_integer(open_min_raw, minimum=1)
+                result['open_min_order_qty'] = max(open_min, result.get('min_order_qty', open_min))
+            open_max_raw = getattr(quote, 'open_max_limit_order_volume', None)
+            if open_max_raw is not None and not (type(open_max_raw) is int and open_max_raw == 0):
+                open_max = native_integer(open_max_raw, minimum=1)
+                result['open_max_order_qty'] = min(open_max, result.get('max_order_qty', open_max))
+            open_limit_raw = getattr(quote, 'open_limit', None)
+            if open_limit_raw is not None and not (type(open_limit_raw) is int and open_limit_raw == 0):
+                open_limit_val = native_integer(open_limit_raw, minimum=0)
+                if open_limit_val > 0:
+                    result['open_limit'] = open_limit_val
+                    result['today_open_volume'] = self._today_open_volume(code, day, orders, trades)
         return result
+
+    def _today_open_volume(self, code, day, orders, trades):
+        """Count today's broker-confirmed open fills plus pending local open order remainder."""
+        opened = 0
+        for tr in (trades or {}).values():
+            if self._contract(tr) != code or getattr(tr, 'offset', '') != 'OPEN':
+                continue
+            stamp = getattr(tr, 'trade_date_time', None)
+            if type(stamp) is int and stamp > 0:
+                try:
+                    if native_day(self.calendar, code, str(stamp))['trading_day'] != day:
+                        continue
+                except TraderError:
+                    pass
+            try:
+                opened += native_integer(getattr(tr, 'volume', 0), minimum=1)
+            except TraderError:
+                continue
+        for order in (orders or {}).values():
+            if (order.get('contract_id') == code
+                    and order.get('effect') == 'OPEN'
+                    and not terminal(order)
+                    and order.get('native_trading_day', day) == day):
+                opened += max(0, int(order.get('original_qty', 0)) - int(order.get('filled_qty', 0)))
+        return opened
 
     @staticmethod
     def _quote_time(quote):
@@ -2275,7 +2318,11 @@ class DsvSdkAdapter:
         available = max(Decimal(0), Decimal(value['risk_budget']) - held_risk)
         limit = 0 if per_lot <= 0 else int(available / per_lot)
         market['max_order_qty'] = min(market.get('max_order_qty', 2_147_483_647), value['max_order_quantity'], limit)
-        return None if market['max_order_qty'] >= market.get('min_order_qty', 1) else 'SCOPE_QUANTITY_LIMIT'
+        if 'open_max_order_qty' in market:
+            market['open_max_order_qty'] = min(market['open_max_order_qty'], market['max_order_qty'])
+        effective_min = max(market.get('min_order_qty', 1), market.get('open_min_order_qty', 1))
+        effective_max = min(market['max_order_qty'], market.get('open_max_order_qty', market['max_order_qty']))
+        return None if effective_max >= effective_min else 'SCOPE_QUANTITY_LIMIT'
 
     def send(self, effect):
         native = self._authorized(effect, 'SEND')

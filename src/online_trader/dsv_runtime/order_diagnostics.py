@@ -23,12 +23,17 @@ _TRANSIENT_RULES = (
 _STRUCTURAL_RULES = (
     (('平仓量超过持仓', '平今仓位不足', '平昨仓位不足', '可平量不足', '可用持仓不足', '持仓不足', '仓位不足',
       'insufficient position', 'close volume'), 'INSUFFICIENT_CLOSE_POSITION'),
+    (('开仓限额', '日内开仓', '开仓超限', '开仓手数超过', '超过最大开仓', '持仓超限', '超出持仓限额',
+      'open limit', 'position limit'), 'EXCHANGE_OPEN_OR_POSITION_LIMIT'),
+    (('自成交', 'self trade', 'self-trade'), 'SELF_TRADE_PREVENTED'),
     (('无交易权限', '没有交易权限', '禁止交易', '禁止开仓', '禁止平仓', '未授权', 'permission',
       'not authorized', 'not permitted'), 'NO_TRADING_PERMISSION'),
     (('合约不存在', '代码不存在', 'unknown instrument', 'invalid symbol'), 'INVALID_INSTRUMENT'),
     (('涨跌停', '超出价格', '最小变动价位', 'price limit', 'price tick'), 'ILLEGAL_ORDER_PRICE'),
-    (('非法', '无效', '委托数量', '开平标志', '不合法', 'illegal', 'invalid', 'bad offset'), 'INVALID_ORDER_PARAMETERS'),
-    (('资金不足', '可用资金不足', 'insufficient fund'), 'INSUFFICIENT_FUNDS'),
+    (('非法', '无效', '委托数量', '报单手数', '下单手数', '最大下单', '最小下单', '最大报单', '最小报单',
+      '开平标志', '不合法', 'illegal', 'invalid', 'bad offset', 'order volume'), 'INVALID_ORDER_PARAMETERS'),
+    (('资金不足', '可用资金不足', '保证金不足', '可用保证金不足', 'insufficient fund', 'insufficient margin'),
+     'INSUFFICIENT_FUNDS'),
 )
 
 

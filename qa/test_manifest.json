@@ -185,6 +185,34 @@
       ],
       "case_overrides": {}
     },
+    "test_cffex_index_futures_entry": {
+      "tier": "T1",
+      "domains": [
+        "trading"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline",
+        "Trading"
+      ],
+      "platform": [
+        "Windows"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "CffexIndexFuturesEntryTests.test_cffex_broker_rejection_retires_unfilled_open_and_classifies_reason",
+        "CffexIndexFuturesEntryTests.test_cffex_intraday_open_limit_blocks_when_today_trades_plus_request_exceed",
+        "CffexIndexFuturesEntryTests.test_cffex_partial_fill_then_exchange_cancel_stops_entry_and_keeps_protection",
+        "CffexIndexFuturesEntryTests.test_cffex_unfilled_open_times_out_and_cancels_cleanly",
+        "CffexIndexFuturesEntryTests.test_if_ih_ic_im_02_tick_alignment_and_opening_entry",
+        "CffexIndexFuturesEntryTests.test_if_margin_source_distinguishes_quote_internal_vs_15pct_fallback",
+        "CffexIndexFuturesEntryTests.test_open_specific_volume_bounds_block_open_without_blocking_close"
+      ],
+      "case_overrides": {}
+    },
     "test_clock": {
       "tier": "T1",
       "domains": [

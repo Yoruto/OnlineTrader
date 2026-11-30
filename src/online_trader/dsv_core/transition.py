@@ -100,6 +100,20 @@ def _opening_observation(state, market, start, last, lines, stop, profit, spec, 
     return meta, None
 
 
+def _open_quantity_issue(market, lots):
+    open_min = max(market.get('min_order_qty', 1), market.get('open_min_order_qty', 1))
+    open_max = min(market.get('max_order_qty', 2_147_483_647),
+                   market.get('open_max_order_qty', 2_147_483_647))
+    if lots < open_min or lots > open_max:
+        return 'ORDER_QUANTITY_UNSUPPORTED'
+    open_limit = market.get('open_limit')
+    if open_limit is not None and open_limit > 0:
+        used_open = int(market.get('today_open_volume') or 0)
+        if used_open + lots > open_limit:
+            return 'OPEN_LIMIT_EXCEEDED'
+    return None
+
+
 def _morning_gap_check(state, frame, market, local_start, direction, theory, opening, settings):
     """Evaluate morning opening gap protection within the morning chase window.
 
@@ -161,7 +175,7 @@ def continuation_entry(state, frame, market, spec, settings, *, active_symbols, 
     if _morning_gap_check(state, frame, market, start, direction, cont_theory, opening, settings) is not None:
         return None
     lots = _lots(market, settings, spec, active_symbols)
-    if not lots or not market.get('min_order_qty', 1) <= lots <= market.get('max_order_qty', 2_147_483_647):
+    if not lots or _open_quantity_issue(market, lots) is not None:
         return None
     return {'reason': 'CONTINUATION_ENTRY', 'target': {
         'direction': direction, 'quantity': lots, 'theory': str(last), 'stop': str(stop), 'profit': str(profit),
@@ -313,8 +327,9 @@ def _ordinary_target(state, frame, market, spec, settings, active_symbols, open_
     lots = _lots(market, settings, spec, active_symbols)
     if not lots:
         return {'reason': 'FUNDS_UNAVAILABLE' if lots is None else 'INSUFFICIENT_MARGIN', 'consume': bar}
-    if lots > market.get('max_order_qty', 2_147_483_647) or lots < market.get('min_order_qty', 1):
-        return {'reason': 'ORDER_QUANTITY_UNSUPPORTED', 'consume': bar}
+    qty_issue = _open_quantity_issue(market, lots)
+    if qty_issue is not None:
+        return {'reason': qty_issue, 'consume': bar}
     submitted = _clock(frame, market, 'pending_start').timestamp()
     context_at = _clock(frame, market, 'price_context').timestamp()
     mode = 'ACTIVE' if near_open else 'PASSIVE' if settings['passive_entry_first'] else 'CAP'

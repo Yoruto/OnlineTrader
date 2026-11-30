@@ -56,6 +56,7 @@ _STRATEGY_REASONS = {
     'FUNDS_UNAVAILABLE': '资金或保证金字段不足，无法计算手数',
     'INSUFFICIENT_MARGIN': '可用保证金不足',
     'ORDER_QUANTITY_UNSUPPORTED': '手数不符合合约委托要求',
+    'OPEN_LIMIT_EXCEEDED': '超出交易所日内开仓限额',
     'SCOPE_OPENING_WINDOW_CLOSED': '超出账户开仓授权时段',
     'SCOPE_TARGET_LIMIT': '达到授权开仓目标次数上限',
     'SCOPE_RISK_UNPROVED': '缺少授权风控所需数据',

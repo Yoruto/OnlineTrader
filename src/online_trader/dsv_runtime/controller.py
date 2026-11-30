@@ -1285,8 +1285,9 @@ class ExplicitOrderController:
             plan_initial_remaining_qty=initial_remaining,
             plan_started_mono_ns=started_mono_ns,
             now_mono_ns=now_mono_ns,
-            min_order_qty=int(market.get('min_order_qty', 1)),
-            max_order_qty=int(market.get('max_order_qty', 2_147_483_647)),
+            min_order_qty=max(int(market.get('min_order_qty', 1)), int(market.get('open_min_order_qty', 1))),
+            max_order_qty=min(int(market.get('max_order_qty', 2_147_483_647)),
+                              int(market.get('open_max_order_qty', 2_147_483_647))),
             config=resolved_cfg,
             active_elapsed_ms=active_elapsed_ms,
             recent_ticks=recent,
@@ -1473,6 +1474,9 @@ class ExplicitOrderController:
                 continue
             maximum = market.get('max_order_qty', 2_147_483_647)
             minimum = market.get('min_order_qty', 1)
+            if opening:
+                minimum = max(minimum, market.get('open_min_order_qty', 1))
+                maximum = min(maximum, market.get('open_max_order_qty', 2_147_483_647))
             if opening and not minimum <= needed <= maximum:
                 position['entry_stopped'] = True
                 position['execution_reason'] = 'QUANTITY_OUT_OF_RANGE'
@@ -1494,6 +1498,12 @@ class ExplicitOrderController:
                     position, old, market, newer_target, wall_time=wall_time)
                 if not rejected_retry and not local_retry and (old['broker_state'] != 'CANCELLED' or not (
                         allowed_retry or newer_target or rolled_exit and old['cancel_reason'] != 'USER_CANCEL')):
+                    if opening:
+                        position.update(entry_stopped=True, preserve_open_on_stop=False)
+                        if old.get('broker_rejection_detail'):
+                            position['execution_reason'] = old['broker_rejection_detail']
+                        elif not position.get('execution_reason'):
+                            position['execution_reason'] = 'OPEN_NOT_RETRYABLE'
                     block_reason = position.get('execution_reason') or (
                         'OPEN_NOT_RETRYABLE' if opening else 'EXIT_RETRY_BLOCKED')
                     local_reason = (old.get('local_send_rejection') or {}).get('rejection_reason')

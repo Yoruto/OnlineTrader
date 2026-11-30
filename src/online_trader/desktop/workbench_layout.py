@@ -181,6 +181,7 @@ ENTRY_MESSAGES = {
     'PROTECT_EXIT': '启动前已触发保护退出',
     'FUNDS_UNAVAILABLE': '资金或保证金字段不足，无法计算手数',
     'ORDER_QUANTITY_UNSUPPORTED': '下单手数不符合合约委托要求',
+    'OPEN_LIMIT_EXCEEDED': '超出交易所日内开仓限额',
     'QUANTITY_OUT_OF_RANGE': '下单手数超出合约允许范围',
     'BELOW_MIN_ORDER_QTY': '委托数量低于合约最小下单手数',
     'AWAITING_NATIVE_SYNC': '等待柜台委托、成交及仓位核对',

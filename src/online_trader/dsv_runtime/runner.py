@@ -684,6 +684,14 @@ class DsvSession:
             if quantity(market.get('min_order_qty', 1), positive=True) > quantity(
                     market.get('max_order_qty', 2_147_483_647), positive=True):
                 raise TraderError('E_DSV_ROUND', 'Instrument order quantity bounds are inverted')
+            for key in ('open_min_order_qty', 'open_max_order_qty'):
+                if market.get(key) is not None:
+                    quantity(market[key], positive=True)
+            for key in ('open_limit', 'today_open_volume'):
+                if market.get(key) is not None:
+                    quantity(market[key])
+            if market.get('margin_per_lot_source') is not None and type(market['margin_per_lot_source']) is not str:
+                raise TraderError('E_DSV_ROUND', 'Margin source must be a string label')
             if _utc(market['session_open']) >= _utc(market['session_close']):
                 raise TraderError('E_DSV_ROUND', 'Invalid start and end of session')
             for key in ('entry_close', 'liquidation_at'):
@@ -1549,6 +1557,7 @@ class DsvSession:
             'CONVERGENCE_FLATTEN_PENDING', 'E_FOREIGN_ACTIVE_ORDER', 'EXTERNAL_POSITION_PRESENT',
             'UNOWNED_POSITION',
             'MINUTE_BAR_UNAVAILABLE', 'MORNING_OPEN_PRICE_UNAVAILABLE', 'MORNING_OPEN_GAP_BLOCK',
+            'INSUFFICIENT_MARGIN', 'FUNDS_UNAVAILABLE', 'ORDER_QUANTITY_UNSUPPORTED', 'OPEN_LIMIT_EXCEEDED',
             'POSITION_WAITING_FOR_MARKET', 'DATA_GAP_EXIT_PENDING',
             'DATA_GAP_EXIT', 'GEOMETRY_BLOCK',
         }
@@ -1568,6 +1577,21 @@ class DsvSession:
             elif chosen['reason'] == 'QUOTE_UNAVAILABLE':
                 obs = market.get('quote_observation') or {}
                 detail = market.get('calendar_reason') or obs.get('reason') or 'NO_TICK'
+            elif chosen['reason'] in {'INSUFFICIENT_MARGIN', 'FUNDS_UNAVAILABLE'}:
+                source = market.get('margin_per_lot_source') or (
+                    'QUOTE_INTERNAL' if price_value(market.get('margin_per_lot')) is not None else 'ESTIMATED_15PCT'
+                )
+                detail = (
+                    f"available={market.get('available')},margin_per_lot={market.get('margin_per_lot')},"
+                    f"margin_source={source},multiplier={market.get('multiplier')}"
+                )
+            elif chosen['reason'] == 'OPEN_LIMIT_EXCEEDED':
+                detail = f"today_open_volume={market.get('today_open_volume', 0)},open_limit={market.get('open_limit')}"
+            elif chosen['reason'] == 'ORDER_QUANTITY_UNSUPPORTED':
+                detail = (
+                    f"min={market.get('min_order_qty', 1)},max={market.get('max_order_qty')},"
+                    f"open_min={market.get('open_min_order_qty')},open_max={market.get('open_max_order_qty')}"
+                )
             self._diag().observe_block(
                 ('session_gate', contract), active=True, contract_id=contract,
                 position_id=position_id, reason=chosen['reason'], detail=detail)
