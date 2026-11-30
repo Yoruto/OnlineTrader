@@ -37,7 +37,7 @@ from online_trader.strategy.entry import is_night_session
 _CLOCK_READS = {'session', 'opening', 'entry_close', 'quote_age', 'cooldown', 'chase', 'submit',
                 'close', 'pending', 'protection', 'pending_start', 'price_context', 'stale', 'opening_observation',
                 'position_sync'}
-_PRICE_FIELDS = ('last', 'day_high', 'day_low', 'bid1', 'ask1', 'tick_size', 'lower_limit', 'upper_limit')
+_PRICE_FIELDS = ('last', 'open', 'day_high', 'day_low', 'bid1', 'ask1', 'tick_size', 'lower_limit', 'upper_limit')
 _FUNDS_FIELDS = ('available', 'margin_per_lot', 'multiplier', 'equity', 'risk_ratio', 'margin',
                  'frozen_margin', 'pending_margin', 'symbol_margin')
 _BUCKETS = ('long_today', 'long_historical', 'short_today', 'short_historical')
@@ -67,7 +67,8 @@ def _utc(value):
 def _initial_symbol():
     return {'position': None, 'last_signal_bar': None, 'last_order_ms': None, 'target_count': 0,
             'net_loss': '0', 'day_stop': False, 'last_stop': None, 'tick': None, 'tick_session': None,
-            'night_reference': None, 'continuation_attempted': False, 'continuation_stopped': False,
+            'night_reference': None, 'night_had_open_fill': False,
+            'continuation_attempted': False, 'continuation_stopped': False,
             'stop_streak': 0, 'month_stop': None, 'stop_days': []}
 
 
@@ -699,6 +700,8 @@ class DsvSession:
             for key in _FUNDS_FIELDS:
                 if market.get(key) is not None:
                     decimal_value(market[key])
+            if market.get('morning_open_price') not in (None, 'NaN'):
+                decimal_value(market['morning_open_price'])
             if market.get('days_to_expiry') is not None:
                 try:
                     expiry = int(market['days_to_expiry'])
@@ -1046,6 +1049,8 @@ class DsvSession:
                 row['day_stop_reason'] = res['day_stop_reason']
             if res['last_signal_bar'] is not None and row.get('last_signal_bar') is None:
                 row['last_signal_bar'] = res['last_signal_bar']
+            if res.get('night_had_open_fill'):
+                row['night_had_open_fill'] = True
             proved = res.get('proved_position')
             if proved is not None and row['position'] is None:
                 qty = int(proved['quantity'])
@@ -1543,7 +1548,8 @@ class DsvSession:
             'FEED_HEALTH_BLOCK', 'OUTSIDE_SESSION', 'MARKET_HALTED', 'QUOTE_UNAVAILABLE', 'QUOTE_AGE',
             'CONVERGENCE_FLATTEN_PENDING', 'E_FOREIGN_ACTIVE_ORDER', 'EXTERNAL_POSITION_PRESENT',
             'UNOWNED_POSITION',
-            'MINUTE_BAR_UNAVAILABLE', 'POSITION_WAITING_FOR_MARKET', 'DATA_GAP_EXIT_PENDING',
+            'MINUTE_BAR_UNAVAILABLE', 'MORNING_OPEN_PRICE_UNAVAILABLE', 'MORNING_OPEN_GAP_BLOCK',
+            'POSITION_WAITING_FOR_MARKET', 'DATA_GAP_EXIT_PENDING',
             'DATA_GAP_EXIT', 'GEOMETRY_BLOCK',
         }
         chosen = None
@@ -1888,6 +1894,8 @@ class DsvSession:
 
     def _maintain_position(self, row, position, market, frame, spec, *, timing=None, trade=None):
         trade = self._trade if trade is None else trade
+        if position['entry_filled'] and not row.get('night_had_open_fill') and is_night_session(_utc(market['session_open'])):
+            row['night_had_open_fill'] = True
         if timing and position['owned']:
             close = self._timed_close(row, position, market, frame, timing)
             if close is not None:
@@ -1896,8 +1904,6 @@ class DsvSession:
             close = self._scheduled_close(row, position, market, frame)
             if close is not None:
                 return [close]
-        if position['entry_filled'] and not row.get('night_had_open_fill') and is_night_session(_utc(market['session_open'])):
-            row['night_had_open_fill'] = True
         pre_exempt_slip = bool(position.get('entry_slip_checked') and 'entry_slip_checked_qty' not in position)
         if (position['entry_filled'] and not pre_exempt_slip and not position.get('entry_slip_aborted')
                 and position['entry_filled'] > int(position.get('entry_slip_checked_qty', 0))):

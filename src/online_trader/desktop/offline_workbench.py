@@ -28,6 +28,8 @@ _STRATEGY_REASONS = {
     'UNOWNED_POSITION': '存在外部持仓或委托',
     'QUOTE_UNAVAILABLE': '缺少有效行情',
     'MINUTE_BAR_UNAVAILABLE': '缺少分钟 K 线',
+    'MORNING_OPEN_PRICE_UNAVAILABLE': '缺少早盘开盘价，等待有效开盘行情',
+    'MORNING_OPEN_GAP_BLOCK': '早盘开盘跳空超过开仓偏移 3%，本次跳过开仓',
     'POSITION_OR_ENTRY_PENDING': '已有策略持仓或开仓委托待确认',
     'POSITION_WAITING_FOR_MARKET': '已有持仓等待有效行情或交易时段',
     'DAY_STOP': '当日停开',

@@ -37,7 +37,7 @@ from online_trader.strategy.entry import is_night_session
 
 
 _BEIJING = timezone(timedelta(hours=8))
-_PRICE_FIELDS = {'last': 'last_price', 'day_high': 'highest', 'day_low': 'lowest', 'bid1': 'bid_price1',
+_PRICE_FIELDS = {'last': 'last_price', 'open': 'open', 'day_high': 'highest', 'day_low': 'lowest', 'bid1': 'bid_price1',
                  'ask1': 'ask_price1', 'tick_size': 'price_tick', 'lower_limit': 'lower_limit', 'upper_limit': 'upper_limit'}
 _POSITION = {'long_qty': 'pos_long', 'short_qty': 'pos_short',
              'long_today': 'pos_long_today', 'long_historical': 'pos_long_his',
@@ -1951,6 +1951,8 @@ class DsvSdkAdapter:
                 result['entry_close'] = session['close_utc']
             if session['force_close_at_end']:
                 result['liquidation_at'] = session['close_utc']
+            if self._is_morning_opening_session(session):
+                result['morning_open_price'] = self._morning_open_price(code, quote, periods, session)
         if (tick and (night := previous.get('night_reference')) and not night['complete']
                 and not is_night_session(datetime.fromisoformat(session['open_utc']))
                 and self.calendar.query(code, night['native_time'])['trading_day'] == day):
@@ -2016,6 +2018,69 @@ class DsvSdkAdapter:
         return {'native_time': native_time, 'candle_id': candle,
                 'native_candle_ns': str(minute) if candle is not None else None, 'native_quote_stamp': stamp,
                 **{name: _amount(getattr(quote, field, None)) for name, field in _PRICE_FIELDS.items()}}
+
+    @staticmethod
+    def _is_morning_opening_session(session):
+        if not session or not session.get('is_opening_session'):
+            return False
+        local_open = datetime.fromisoformat(session['open_utc']).astimezone(_BEIJING)
+        return 3 <= local_open.hour < 12
+
+    @classmethod
+    def _first_session_bar_open(cls, serial, session_open_utc, session_close_utc):
+        if serial is None:
+            return None
+        start_ns = int(datetime.fromisoformat(session_open_utc).timestamp() * NS_PER_SECOND)
+        end_ns = int(datetime.fromisoformat(session_close_utc).timestamp() * NS_PER_SECOND)
+        rows = None
+        if hasattr(serial, 'columns'):
+            try:
+                rows = list(zip(serial['datetime'].tolist(), serial['open'].tolist()))
+            except (KeyError, AttributeError, TypeError):
+                rows = None
+        if rows is None and hasattr(serial, 'to_dict'):
+            try:
+                rows = [(row.get('datetime'), row.get('open')) for row in serial.to_dict('records')]
+            except (AttributeError, TypeError):
+                rows = None
+        if rows is None:
+            seq = getattr(serial, 'iloc', serial)
+            if isinstance(seq, (list, tuple)):
+                rows = [
+                    (row.get('datetime'), row.get('open'))
+                    for row in seq
+                    if isinstance(row, dict)
+                ]
+        if not rows:
+            return None
+        earliest_ns = None
+        earliest_open = None
+        for raw_dt, raw_open in rows:
+            try:
+                bar_ns = int(raw_dt)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if bar_ns <= 0 or bar_ns != raw_dt or not (start_ns <= bar_ns < end_ns):
+                continue
+            formatted = _amount(raw_open)
+            if price_value(formatted) is None:
+                continue
+            if earliest_ns is None or bar_ns < earliest_ns:
+                earliest_ns = bar_ns
+                earliest_open = formatted
+        return earliest_open
+
+    def _morning_open_price(self, code, quote, periods, session):
+        has_night_session = any(
+            is_night_session(datetime.fromisoformat(period['open_utc']))
+            for period in periods
+        )
+        if has_night_session:
+            return self._first_session_bar_open(
+                self.minutes.get(code), session['open_utc'], session['close_utc'],
+            )
+        raw_open = _amount(getattr(quote, 'open', None))
+        return raw_open if price_value(raw_open) is not None else None
 
     @staticmethod
     def _extract_raw_bar_rows(tail):

@@ -100,20 +100,32 @@ def _opening_observation(state, market, start, last, lines, stop, profit, spec, 
     return meta, None
 
 
-def _morning_gap_blocked(state, market, direction, last, theory, opening):
-    """Block morning entry when night had no open fill and open price gaps > 3% of open_offset."""
+def _morning_gap_check(state, frame, market, local_start, direction, theory, opening, settings):
+    """Evaluate morning opening gap protection within the morning chase window.
+
+    Returns ``'MORNING_OPEN_PRICE_UNAVAILABLE'`` when a real morning opening price
+    is missing (must not silently fall back to ``last`` or consume the minute bar),
+    ``'MORNING_OPEN_GAP_BLOCK'`` when the directional open gap exceeds 3% of
+    ``open_offset``, or ``None`` when entry is allowed.
+    """
     if not market.get('opening_session') or state.get('night_had_open_fill'):
-        return False
-    session_open = market.get('session_open')
-    if session_open is not None:
-        local_open = datetime.fromisoformat(session_open).astimezone(_BEIJING)
-        if not (3 <= local_open.hour < 12):
-            return False
-    open_price = price_value(market.get('morning_open_price') or market['tick'].get('open'))
+        return None
+    local_open = local_start.astimezone(_BEIJING)
+    if not (3 <= local_open.hour < 12):
+        return None
+    elapsed_chase = (_clock(frame, market, 'chase') - local_start).total_seconds()
+    if not (0 <= elapsed_chase <= float(settings['chase_window_minutes']) * 60):
+        return None
+    if 'morning_open_price' in market:
+        open_price = price_value(market['morning_open_price'])
+    else:
+        open_price = price_value(market['tick'].get('open'))
     if open_price is None:
-        open_price = last
+        return 'MORNING_OPEN_PRICE_UNAVAILABLE'
     gap = (open_price - theory) if direction == 'LONG' else (theory - open_price)
-    return gap > opening * 0.03
+    if gap > opening * 0.03:
+        return 'MORNING_OPEN_GAP_BLOCK'
+    return None
 
 
 def continuation_entry(state, frame, market, spec, settings, *, active_symbols, open_symbols):
@@ -146,7 +158,7 @@ def continuation_entry(state, frame, market, spec, settings, *, active_symbols, 
     if direction is None or settings['max_symbols_enabled'] and open_symbols >= settings['max_symbols_on']:
         return None
     cont_theory = float(night['low']) + opening if direction == 'LONG' else float(night['high']) - opening
-    if _morning_gap_blocked(state, market, direction, last, cont_theory, opening):
+    if _morning_gap_check(state, frame, market, start, direction, cont_theory, opening, settings) is not None:
         return None
     lots = _lots(market, settings, spec, active_symbols)
     if not lots or not market.get('min_order_qty', 1) <= lots <= market.get('max_order_qty', 2_147_483_647):
@@ -257,7 +269,10 @@ def _ordinary_target(state, frame, market, spec, settings, active_symbols, open_
     if settings['max_symbols_enabled'] and open_symbols >= settings['max_symbols_on']:
         return {'reason': 'ACTIVE_SYMBOL_LIMIT', 'consume': bar}
     theory = lines[direction]
-    if _morning_gap_blocked(state, market, direction, last, theory, opening):
+    gap_block = _morning_gap_check(state, frame, market, local_start, direction, theory, opening, settings)
+    if gap_block == 'MORNING_OPEN_PRICE_UNAVAILABLE':
+        return {'reason': 'MORNING_OPEN_PRICE_UNAVAILABLE'}
+    if gap_block == 'MORNING_OPEN_GAP_BLOCK':
         return {'reason': 'MORNING_OPEN_GAP_BLOCK', 'consume': bar}
     previous_stop = state.get('last_stop')
     if previous_stop and previous_stop['direction'] == direction:

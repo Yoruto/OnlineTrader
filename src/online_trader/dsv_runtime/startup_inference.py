@@ -371,11 +371,16 @@ def infer_startup_symbol_state(
     day_stop_reason = None
     profit_day_stop = False
     last_signal_bar = None
+    night_had_open_fill = False
     profit_offset = Decimal(str(spec.get('profit_offset') or 0))
     stop_offset = Decimal(str(spec.get('stop_offset') or 0))
 
     for tr in parsed_trades:
         if tr['offset'] == 'OPEN':
+            if tr['time'] is not None:
+                tr_hour = tr['time'].astimezone(_BEIJING).hour
+                if tr_hour >= 18 or tr_hour < 3:
+                    night_had_open_fill = True
             side = 'LONG' if tr['direction'] == 'BUY' else 'SHORT'
             # Group multiple repriced child order_ids filling into the same open target
             # instead of counting each native order_id as a separate strategy target.
@@ -453,6 +458,7 @@ def infer_startup_symbol_state(
         'day_stop': day_stop,
         'day_stop_reason': day_stop_reason,
         'last_signal_bar': last_signal_bar,
+        'night_had_open_fill': night_had_open_fill,
         'proved_position': None,
     }
 

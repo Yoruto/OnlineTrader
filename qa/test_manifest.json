@@ -1583,8 +1583,14 @@
         "DsvNewRequirementsTests.test_continuation_geometry_filter_blocks_on_exact_equality",
         "DsvNewRequirementsTests.test_empty_position_reaching_100pct_profit_is_blocked_by_geometry",
         "DsvNewRequirementsTests.test_geometry_filter_blocks_on_exact_equality",
+        "DsvNewRequirementsTests.test_missing_morning_open_price_waits_without_consuming_bar",
+        "DsvNewRequirementsTests.test_morning_open_gap_not_blocked_after_chase_window",
         "DsvNewRequirementsTests.test_morning_open_gap_over_3pct_without_night_fill_blocks_entry",
-        "DsvNewRequirementsTests.test_night_opening_session_is_not_blocked_by_morning_open_gap"
+        "DsvNewRequirementsTests.test_morning_open_gap_uses_real_open_price_not_last_price",
+        "DsvNewRequirementsTests.test_night_opening_session_is_not_blocked_by_morning_open_gap",
+        "DsvNewRequirementsTests.test_startup_inference_sets_night_had_open_fill",
+        "DsvSdkAdapterMorningOpenTests.test_day_only_contract_passes_quote_open_as_morning_open_price",
+        "DsvSdkAdapterMorningOpenTests.test_night_session_contract_uses_morning_first_bar_open_not_night_quote_open"
       ],
       "case_overrides": {}
     },
