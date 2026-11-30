@@ -247,13 +247,83 @@ class AlgorithmExecutionSupervisor:
     def invalidate_plan(self, target_id: str, target_revision: int, reason: str = 'PLAN_INVALIDATED') -> None:
         self._faulted_plans[(target_id, target_revision)] = reason
 
-    def record_tick(self, contract_id: str, observation: Any, *, max_items: int = 32) -> tuple:
+    @staticmethod
+    def _tick_price_key(observation: Any) -> tuple[Any, Any, Any]:
+        return (
+            getattr(observation, 'last', None),
+            getattr(observation, 'bid1', None),
+            getattr(observation, 'ask1', None),
+        )
+
+    def _velocity_window_ms(self, contract_id: str, window_ms: int | None) -> int:
+        if window_ms is not None:
+            return max(1, int(window_ms))
+        return max(1, int(self.config.resolve_for_contract(contract_id).price_velocity_window_ms))
+
+    def record_tick(
+        self,
+        contract_id: str,
+        observation: Any,
+        *,
+        window_ms: int | None = None,
+        max_items: int = 1024,
+    ) -> tuple:
+        """Maintain a time-windowed tick sample buffer with flat-run compression.
+
+        Prunes samples older than ``window_ms`` relative to ``observation.mono_ns``
+        and compresses consecutive identical ``(last, bid1, ask1)`` quotes into at
+        most two endpoints ``[first_seen, last_seen]`` so repeated multi-contract
+        evaluations never evict earlier price changes within the velocity window,
+        while preserving the pre-jump anchor across window boundaries.
+        """
         bucket = self._recent_ticks.setdefault(contract_id, [])
-        if not bucket or bucket[-1] != observation:
+        obs_ns = int(observation.mono_ns)
+        if bucket and obs_ns < int(bucket[-1].mono_ns):
+            return tuple(bucket)
+
+        effective_window_ms = self._velocity_window_ms(contract_id, window_ms)
+        cutoff_ns = obs_ns - effective_window_ms * 1_000_000
+        if bucket and int(bucket[0].mono_ns) < cutoff_ns:
+            first_valid = 0
+            while first_valid < len(bucket) and int(bucket[first_valid].mono_ns) < cutoff_ns:
+                first_valid += 1
+            if first_valid:
+                del bucket[:first_valid]
+
+        sig = self._tick_price_key(observation)
+        if not bucket:
             bucket.append(observation)
-            if len(bucket) > max_items:
-                del bucket[:-max_items]
+        elif self._tick_price_key(bucket[-1]) == sig:
+            if obs_ns > int(bucket[-1].mono_ns):
+                if len(bucket) >= 2 and self._tick_price_key(bucket[-2]) == sig:
+                    bucket[-1] = observation
+                else:
+                    bucket.append(observation)
+        else:
+            bucket.append(observation)
+
+        limit = max(2, int(max_items))
+        if len(bucket) > limit:
+            del bucket[:-limit]
         return tuple(bucket)
+
+    def recent_ticks(
+        self,
+        contract_id: str,
+        *,
+        now_mono_ns: int | None = None,
+        window_ms: int | None = None,
+    ) -> tuple:
+        """Return currently retained tick observations without recording stale data."""
+        bucket = self._recent_ticks.get(contract_id)
+        if not bucket:
+            return ()
+        if now_mono_ns is None:
+            return tuple(bucket)
+        now_ns = int(now_mono_ns)
+        effective_window_ms = self._velocity_window_ms(contract_id, window_ms)
+        cutoff_ns = now_ns - effective_window_ms * 1_000_000
+        return tuple(obs for obs in bucket if cutoff_ns <= int(obs.mono_ns) <= now_ns)
 
     def ensure_plan_tracking(
         self,

@@ -1230,24 +1230,39 @@ class ExplicitOrderController:
             if state.get('monotonic_ms') is not None
             else time.monotonic_ns()
         )
+        perm = market.get('market_permission') or {}
+        quote_obs = market.get('quote_observation') or {}
+        quote_fresh = quote_obs.get('age_quality', 'VALID') == 'VALID'
+        continuous_matching = bool(perm.get('continuous_matching', True))
+        allow_new_order = bool(market.get('allow_new_entry', market.get('allow_new_order', True)))
         obs = TickObservation(
             mono_ns=now_mono_ns,
             last=None if tick.get('last') is None else str(tick.get('last')),
             bid1=None if tick.get('bid1') is None else str(tick.get('bid1')),
             ask1=None if tick.get('ask1') is None else str(tick.get('ask1')),
         )
-        recent = supervisor.record_tick(contract_id, obs)
+        if (
+            quote_fresh
+            and continuous_matching
+            and (obs.last is not None or obs.bid1 is not None or obs.ask1 is not None)
+        ):
+            recent = supervisor.record_tick(
+                contract_id,
+                obs,
+                window_ms=resolved_cfg.price_velocity_window_ms,
+            )
+        else:
+            recent = supervisor.recent_ticks(
+                contract_id,
+                now_mono_ns=now_mono_ns,
+                window_ms=resolved_cfg.price_velocity_window_ms,
+            )
         started_mono_ns, initial_remaining = supervisor.ensure_plan_tracking(
             target_id,
             target_revision,
             now_mono_ns=now_mono_ns,
             initial_remaining_qty=accounting.needed_qty + accounting.pending_qty,
         )
-        perm = market.get('market_permission') or {}
-        quote_obs = market.get('quote_observation') or {}
-        quote_fresh = quote_obs.get('age_quality', 'VALID') == 'VALID'
-        continuous_matching = bool(perm.get('continuous_matching', True))
-        allow_new_order = bool(market.get('allow_new_entry', market.get('allow_new_order', True)))
         slice_ms = max(
             1_000,
             (resolved_cfg.twap_duration_seconds * 1_000) // max(1, resolved_cfg.twap_slices),

@@ -118,6 +118,58 @@
       ],
       "case_overrides": {}
     },
+    "test_algo_execution": {
+      "tier": "T2",
+      "domains": [
+        "trading",
+        "algo-execution"
+      ],
+      "risk": "P1",
+      "profiles": [
+        "FullOffline",
+        "Trading"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": false,
+      "requirements": [
+        "PySide6"
+      ],
+      "timeout_seconds": 120,
+      "cases": [
+        "AdaptivePricingAndValidationTests.test_adaptive_tiers_across_tick_sizes_and_directions",
+        "AdaptivePricingAndValidationTests.test_adaptive_velocity_does_not_use_stale_sample_after_feed_gap",
+        "AdaptivePricingAndValidationTests.test_aggressive_zero_offset_and_strategy_price_cap_clamp",
+        "AdaptivePricingAndValidationTests.test_core_validator_enforces_safety_invariants",
+        "AdaptivePricingAndValidationTests.test_invalid_tick_size_is_rejected_and_never_guesses_one",
+        "AdaptivePricingAndValidationTests.test_legacy_aggr1_close_rule_remains_1_tick",
+        "AlgoControllerAndRuntimeIntegrationTests.test_adaptive_sampling_flat_run_preserves_pre_jump_anchor_across_window_boundary",
+        "AlgoControllerAndRuntimeIntegrationTests.test_adaptive_sampling_ignores_stale_or_non_continuous_quotes",
+        "AlgoControllerAndRuntimeIntegrationTests.test_adaptive_sampling_multi_contract_repeated_quote_does_not_evict_velocity_anchor",
+        "AlgoControllerAndRuntimeIntegrationTests.test_adaptive_sampling_retains_more_than_32_price_changes_within_window",
+        "AlgoControllerAndRuntimeIntegrationTests.test_directional_slippage_metrics_handles_missing_inputs_as_none",
+        "AlgoControllerAndRuntimeIntegrationTests.test_engine_runtime_exception_isolates_plan_and_falls_back",
+        "AlgoControllerAndRuntimeIntegrationTests.test_malformed_proposal_and_metrics_error_are_fully_isolated",
+        "AlgoControllerAndRuntimeIntegrationTests.test_restart_partial_fill_uses_baseline_for_metrics_and_slippage",
+        "AlgoControllerAndRuntimeIntegrationTests.test_runner_multi_fill_cumulative_slippage_abort_is_idempotent",
+        "AlgoControllerAndRuntimeIntegrationTests.test_sdk_adapter_passive_price_intent_pre_send_revision_check",
+        "AlgoControllerAndRuntimeIntegrationTests.test_twap_controller_slices_wait_and_metrics_completion",
+        "AlgoControllerAndRuntimeIntegrationTests.test_unknown_and_cancel_pending_do_not_duplicate_or_clear_algo_active",
+        "AlgoExecutionPanelTests.test_panel_only_exposes_implemented_algorithms_and_persists_config",
+        "AlgoOptionalityAndConfigTests.test_config_roundtrip_and_contract_override_precedence",
+        "AlgoOptionalityAndConfigTests.test_disabled_loader_never_imports_optional_package",
+        "AlgoOptionalityAndConfigTests.test_incompatible_api_and_init_error_are_isolated",
+        "AlgoOptionalityAndConfigTests.test_missing_package_fails_closed_to_native_without_exception",
+        "AlgoOptionalityAndConfigTests.test_pyinstaller_spec_excludes_optional_algo_by_default",
+        "AlgoOptionalityAndConfigTests.test_reserved_unimplemented_vwap_pov_and_invalid_config_fail_closed",
+        "TwapScheduleTests.test_twap_release_progression_and_pause_resume",
+        "TwapScheduleTests.test_twap_respects_exchange_min_order_qty"
+      ],
+      "case_overrides": {}
+    },
     "test_auto_offsets_runtime": {
       "tier": "T2",
       "domains": [
@@ -211,7 +263,43 @@
         "CffexIndexFuturesEntryTests.test_if_margin_source_distinguishes_quote_internal_vs_15pct_fallback",
         "CffexIndexFuturesEntryTests.test_open_specific_volume_bounds_block_open_without_blocking_close"
       ],
-      "case_overrides": {}
+      "case_overrides": {
+        "CffexIndexFuturesEntryTests.test_cffex_broker_rejection_retires_unfilled_open_and_classifies_reason": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "CffexIndexFuturesEntryTests.test_cffex_intraday_open_limit_blocks_when_today_trades_plus_request_exceed": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "CffexIndexFuturesEntryTests.test_cffex_partial_fill_then_exchange_cancel_stops_entry_and_keeps_protection": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "CffexIndexFuturesEntryTests.test_cffex_unfilled_open_times_out_and_cancels_cleanly": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "CffexIndexFuturesEntryTests.test_if_ih_ic_im_02_tick_alignment_and_opening_entry": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "CffexIndexFuturesEntryTests.test_if_margin_source_distinguishes_quote_internal_vs_15pct_fallback": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "CffexIndexFuturesEntryTests.test_open_specific_volume_bounds_block_open_without_blocking_close": {
+          "platform": [
+            "Windows"
+          ]
+        }
+      }
     },
     "test_clock": {
       "tier": "T1",
@@ -1618,6 +1706,7 @@
         "DsvNewRequirementsTests.test_night_opening_session_is_not_blocked_by_morning_open_gap",
         "DsvNewRequirementsTests.test_startup_inference_sets_night_had_open_fill",
         "DsvSdkAdapterMorningOpenTests.test_day_only_contract_passes_quote_open_as_morning_open_price",
+        "DsvSdkAdapterMorningOpenTests.test_night_had_open_fill_ignores_prior_day_carryover_and_tracks_current_night_open_trade",
         "DsvSdkAdapterMorningOpenTests.test_night_session_contract_uses_morning_first_bar_open_not_night_quote_open"
       ],
       "case_overrides": {}
@@ -4787,6 +4876,34 @@
       "cases": [
         "HeldStatusProcessTests.test_held_snapshot_and_durable_pause_succeed_while_reference_is_slow",
         "HeldStatusProcessTests.test_negotiated_snapshot_finishes_during_bounded_owner_shutdown"
+      ],
+      "case_overrides": {}
+    },
+    "test_standalone_report": {
+      "tier": "T2",
+      "domains": [
+        "account",
+        "runtime"
+      ],
+      "risk": "P2",
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": false,
+      "requirements": [
+        "PySide6"
+      ],
+      "timeout_seconds": 120,
+      "cases": [
+        "StandaloneReportMathAndCoverageTests.test_load_standalone_report_from_cache_populates_missing_days",
+        "StandaloneReportMathAndCoverageTests.test_period_return_pct_uses_first_day_pre_balance_anchor",
+        "StandaloneReportsWindowCacheTests.test_window_caches_full_report_across_filter_changes"
       ],
       "case_overrides": {}
     },

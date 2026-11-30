@@ -968,6 +968,270 @@ class AlgoControllerAndRuntimeIntegrationTests(unittest.TestCase):
             self.assertEqual(res_drop.rejection_reason, 'QUOTE_REVISION_CHANGED')
             self.assertEqual(len(inserted), 1)
 
+    def test_adaptive_sampling_multi_contract_repeated_quote_does_not_evict_velocity_anchor(self):
+        contracts = ['CFFEX.IF2612', 'CFFEX.IH2612', 'CFFEX.IC2612', 'CFFEX.IM2612']
+        state = initial_state(DAY, contracts)
+        state['running'] = True
+        state['monotonic_ms'] = 1_000
+        journal = Journal(Path(self.tmp.name) / 'multi_journal.sqlite', self.scope, state)
+        self.addCleanup(journal.close)
+
+        if_code = contracts[0]
+        if_row = state['symbols'][if_code]
+        if_row['position'] = {
+            'id': 'pos-if', 'target_id': 'target-if', 'target_revision': 1,
+            'contract_id': if_code, 'direction': 'LONG',
+            'quantity': 2, 'owned': 0, 'entry_filled': 0, 'entry_notional': '0',
+            'entry_slip_checked': False, 'entry_stopped': False, 'children': [],
+            'exit_target': None, 'exit_revision': 0, 'mode': 'PASSIVE', 'cap': '4010.0',
+            'context_at': '0', 'theory': '4000.0', 'stop': '20', 'profit': '100',
+            'peak': '0', 'protected': False, 'half_stage': 0,
+            'submitted_at': str(WALL_TS), 'entry_kind': 'NORMAL_ENTRY', 'open_day': DAY, 'fills': [],
+        }
+        cfg = AlgorithmExecutionConfig(
+            enabled=True,
+            algorithm='DIRECT',
+            adaptive_enabled=True,
+            aggressive_offset_ticks=3,
+            price_velocity_window_ms=3_000,
+            velocity_aggressive_ticks=2,
+            patience_timeout_ms=10_000,
+            min_reprice_interval_ms=0,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl = ExplicitOrderController(self.scope, journal, _DummyPort(), algo_supervisor=sup)
+
+        def _make_if_market(price_str: str, bid_str: str) -> dict:
+            return {
+                'contract_id': if_code, 'long_qty': 0, 'short_qty': 0,
+                'long_today': 0, 'long_hist': 0, 'short_today': 0, 'short_hist': 0,
+                'allow_new_entry': True, 'allow_new_order': True, 'allow_cancel': True,
+                'min_order_qty': 1, 'max_order_qty': 20,
+                'market_permission': {'continuous_matching': True},
+                'quote_observation': {'age_quality': 'VALID'},
+                'tick': {
+                    'last': price_str, 'bid1': bid_str, 'ask1': price_str,
+                    'tick_size': '0.2', 'lower_limit': '3600.0', 'upper_limit': '4400.0',
+                    'native_time': WALL, 'native_quote_stamp': f'stamp-{state["monotonic_ms"]}',
+                },
+            }
+
+        # t=1000ms: IF starts at 4000.0 -> PATIENT
+        first_market = _make_if_market('4000.0', '3999.8')
+        accounting = ctrl.target_accounting(state, if_row['position'], 'OPEN')
+        prop0, _, _ = ctrl._evaluate_algo_open(state, if_row['position'], first_market, accounting, [], WALL_TS)
+        self.assertIsNotNone(prop0)
+        self.assertEqual(prop0.urgency, 'PATIENT')
+
+        # t=1500ms: IF moves +3 ticks to 4000.6, then IH/IC/IM drive 60 runtime loops
+        # over the next 1800ms while IF quote remains unchanged at 4000.6.
+        for step in range(60):
+            now_ms = 1_500 + step * 30
+            state['monotonic_ms'] = now_ms
+            for other_idx, other_code in enumerate(contracts[1:], start=1):
+                px = f'{5000 + other_idx * 100 + step * 0.2:.1f}'
+                sup.record_tick(
+                    other_code,
+                    TickObservation(mono_ns=now_ms * 1_000_000, last=px, bid1=px, ask1=px),
+                    window_ms=3_000,
+                )
+            if_market = _make_if_market('4000.6', '4000.4')
+            prop, _, _ = ctrl._evaluate_algo_open(state, if_row['position'], if_market, accounting, [], WALL_TS)
+            self.assertIsNotNone(prop)
+            self.assertEqual(prop.urgency, 'AGGRESSIVE')
+            self.assertIn('ADAPTIVE_VELOCITY_AGGRESSIVE', prop.reason_code)
+
+        # Flat-run compression keeps IF's buffer tiny while retaining the t=1000ms anchor.
+        if_bucket = sup.recent_ticks(if_code)
+        self.assertLessEqual(len(if_bucket), 3)
+        self.assertEqual(if_bucket[0].ask1, '4000.0')
+        self.assertEqual(if_bucket[-1].ask1, '4000.6')
+
+    def test_adaptive_sampling_retains_more_than_32_price_changes_within_window(self):
+        cfg = AlgorithmExecutionConfig(
+            enabled=True,
+            algorithm='DIRECT',
+            adaptive_enabled=True,
+            price_velocity_window_ms=3_000,
+            velocity_aggressive_ticks=2,
+            patience_timeout_ms=10_000,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        engine = _load_real_engine()
+        if_code = 'CFFEX.IF2612'
+
+        # 50 distinct price changes in 2000ms (> legacy 32-item limit):
+        # 4000.0 -> 4000.0..4000.2 oscillating, ending +3 ticks higher at 4000.6.
+        recent = ()
+        for i in range(50):
+            ts_ns = (1_000 + i * 40) * 1_000_000
+            if i == 0:
+                ask = Decimal('4000.0')
+            elif i == 49:
+                ask = Decimal('4000.6')
+            else:
+                # Oscillate by 0.2/0.4 every tick so every adjacent quote differs
+                ask = Decimal('4000.2') if (i % 2 == 1) else Decimal('4000.4')
+            bid = ask - Decimal('0.2')
+            recent = sup.record_tick(
+                if_code,
+                TickObservation(mono_ns=ts_ns, last=str(ask), bid1=str(bid), ask1=str(ask)),
+                window_ms=3_000,
+            )
+
+        self.assertEqual(len(recent), 50)
+        self.assertEqual(recent[0].ask1, '4000.0')
+        self.assertEqual(recent[-1].ask1, '4000.6')
+
+        last_ns = (1_000 + 49 * 40) * 1_000_000
+        snap = _make_snapshot(
+            contract_id=if_code,
+            direction='BUY',
+            tick_size='0.2',
+            bid1='4000.4',
+            ask1='4000.6',
+            last='4000.6',
+            lower_limit='3600.0',
+            upper_limit='4400.0',
+            strategy_price_cap='4010.0',
+            plan_started_mono_ns=1_000 * 1_000_000,
+            now_mono_ns=last_ns,
+            recent_ticks=recent,
+            config=cfg.resolve_for_contract(if_code),
+        )
+        prop = engine.propose(snap)
+        self.assertEqual(prop.urgency, 'AGGRESSIVE')
+        self.assertIn('ADAPTIVE_VELOCITY_AGGRESSIVE', prop.reason_code)
+
+        # Advancing beyond window_ms automatically prunes expired entries.
+        pruned = sup.record_tick(
+            if_code,
+            TickObservation(mono_ns=6_000 * 1_000_000, last='4000.6', bid1='4000.4', ask1='4000.6'),
+            window_ms=3_000,
+        )
+        self.assertEqual(len(pruned), 1)
+        self.assertEqual(pruned[0].mono_ns, 6_000 * 1_000_000)
+
+    def test_adaptive_sampling_flat_run_preserves_pre_jump_anchor_across_window_boundary(self):
+        cfg = AlgorithmExecutionConfig(
+            enabled=True,
+            algorithm='DIRECT',
+            adaptive_enabled=True,
+            price_velocity_window_ms=3_000,
+            velocity_aggressive_ticks=2,
+            patience_timeout_ms=10_000,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        engine = _load_real_engine()
+        if_code = 'CFFEX.IF2612'
+
+        # Flat at 4000.0 from t=0ms through t=2900ms, then jump +3 ticks at t=3100ms.
+        for ms in (0, 1_000, 2_000, 2_900):
+            sup.record_tick(
+                if_code,
+                TickObservation(mono_ns=ms * 1_000_000, last='4000.0', bid1='3999.8', ask1='4000.0'),
+                window_ms=3_000,
+            )
+        recent_jump = sup.record_tick(
+            if_code,
+            TickObservation(mono_ns=3_100 * 1_000_000, last='4000.6', bid1='4000.4', ask1='4000.6'),
+            window_ms=3_000,
+        )
+        # t=0ms aged out, but t=2900ms pre-jump anchor stayed inside [100ms, 3100ms].
+        self.assertEqual([obs.mono_ns for obs in recent_jump], [2_900 * 1_000_000, 3_100 * 1_000_000])
+        snap_jump = _make_snapshot(
+            contract_id=if_code,
+            direction='BUY',
+            tick_size='0.2',
+            bid1='4000.4',
+            ask1='4000.6',
+            last='4000.6',
+            lower_limit='3600.0',
+            upper_limit='4400.0',
+            strategy_price_cap='4010.0',
+            plan_started_mono_ns=2_900 * 1_000_000,
+            now_mono_ns=3_100 * 1_000_000,
+            recent_ticks=recent_jump,
+            config=cfg.resolve_for_contract(if_code),
+        )
+        prop_jump = engine.propose(snap_jump)
+        self.assertEqual(prop_jump.urgency, 'AGGRESSIVE')
+        self.assertIn('ADAPTIVE_VELOCITY_AGGRESSIVE', prop_jump.reason_code)
+
+        # Holding flat at 4000.6 past t=6200ms (>3000ms after jump) cools velocity back to 0.
+        recent_cool = sup.record_tick(
+            if_code,
+            TickObservation(mono_ns=6_200 * 1_000_000, last='4000.6', bid1='4000.4', ask1='4000.6'),
+            window_ms=3_000,
+        )
+        snap_cool = _make_snapshot(
+            contract_id=if_code,
+            direction='BUY',
+            tick_size='0.2',
+            bid1='4000.4',
+            ask1='4000.6',
+            last='4000.6',
+            lower_limit='3600.0',
+            upper_limit='4400.0',
+            strategy_price_cap='4010.0',
+            plan_started_mono_ns=6_000 * 1_000_000,
+            now_mono_ns=6_200 * 1_000_000,
+            recent_ticks=recent_cool,
+            config=cfg.resolve_for_contract(if_code),
+        )
+        prop_cool = engine.propose(snap_cool)
+        self.assertEqual(prop_cool.urgency, 'PATIENT')
+        self.assertNotIn('ADAPTIVE_VELOCITY_AGGRESSIVE', prop_cool.reason_code)
+
+    def test_adaptive_sampling_ignores_stale_or_non_continuous_quotes(self):
+        cfg = AlgorithmExecutionConfig(
+            enabled=True,
+            algorithm='DIRECT',
+            adaptive_enabled=True,
+            price_velocity_window_ms=3_000,
+            velocity_aggressive_ticks=2,
+            patience_timeout_ms=10_000,
+            min_reprice_interval_ms=0,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+        accounting = ctrl.target_accounting(self.state, self.row['position'], 'OPEN')
+
+        # t=1000ms: record initial fresh quote at ask1='5001'
+        self.state['monotonic_ms'] = 1_000
+        prop0, _, _ = ctrl._evaluate_algo_open(self.state, self.row['position'], self.market, accounting, [], WALL_TS)
+        self.assertIsNotNone(prop0)
+        self.assertEqual([obs.mono_ns for obs in sup.recent_ticks(CODE)], [1_000 * 1_000_000])
+
+        # t=3500ms (stale quote) & t=3800ms (auction / non-continuous): must NOT refresh old timestamp
+        self.state['monotonic_ms'] = 3_500
+        stale_market = dict(self.market, quote_observation={'age_quality': 'STALE'})
+        prop_stale, _, _ = ctrl._evaluate_algo_open(
+            self.state, self.row['position'], stale_market, accounting, [], WALL_TS,
+        )
+        self.assertIsNone(prop_stale)
+        self.assertEqual([obs.mono_ns for obs in sup.recent_ticks(CODE)], [1_000 * 1_000_000])
+
+        self.state['monotonic_ms'] = 3_800
+        paused_market = dict(self.market, market_permission={'continuous_matching': False})
+        prop_paused, _, _ = ctrl._evaluate_algo_open(
+            self.state, self.row['position'], paused_market, accounting, [], WALL_TS,
+        )
+        self.assertIsNone(prop_paused)
+        self.assertEqual([obs.mono_ns for obs in sup.recent_ticks(CODE)], [1_000 * 1_000_000])
+
+        # t=5000ms (4s after last fresh sample > 3s window): feed resumes at +4 ticks (5005).
+        # Must NOT misclassify the cross-gap jump as short-window velocity.
+        self.state['monotonic_ms'] = 5_000
+        resumed_tick = dict(self.market['tick'], last='5005', bid1='5004', ask1='5005')
+        resumed_market = dict(self.market, tick=resumed_tick)
+        prop_resumed, _, _ = ctrl._evaluate_algo_open(
+            self.state, self.row['position'], resumed_market, accounting, [], WALL_TS,
+        )
+        self.assertIsNotNone(prop_resumed)
+        self.assertEqual(prop_resumed.urgency, 'PATIENT')
+        self.assertNotIn('ADAPTIVE_VELOCITY_AGGRESSIVE', prop_resumed.reason_code)
+
 
 class AlgoExecutionPanelTests(unittest.TestCase):
     @classmethod
