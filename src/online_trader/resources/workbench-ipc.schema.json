@@ -537,6 +537,87 @@
                         "message": {"type": "string", "maxLength": 512},
                         "apply_id": {"type": ["string", "null"], "maxLength": 128}
                       }
+                    },
+                    "algorithm_execution": {
+                      "type": ["object", "null"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled_in_config": {"type": "boolean"},
+                        "active": {"type": "boolean"},
+                        "load_status": {"enum": ["DISABLED", "READY", "MISSING", "INCOMPATIBLE", "LOAD_ERROR"]},
+                        "reason_code": {"type": "string", "maxLength": 128},
+                        "api_version": {"type": ["integer", "null"]},
+                        "package_version": {"type": ["string", "null"], "maxLength": 64},
+                        "algorithm": {"enum": ["DIRECT", "TWAP", "VWAP", "POV"]},
+                        "adaptive_enabled": {"type": "boolean"},
+                        "aggressive_offset_ticks": {"type": "integer", "minimum": 0},
+                        "twap_duration_seconds": {"type": "integer", "minimum": 1},
+                        "twap_slices": {"type": "integer", "minimum": 1},
+                        "twap_min_slice_qty": {"type": "integer", "minimum": 1},
+                        "contract_override_count": {"type": "integer", "minimum": 0},
+                        "config_source": {"type": "string", "maxLength": 64},
+                        "config_status": {"type": "string", "maxLength": 64},
+                        "config_detail": {"type": ["string", "null"], "maxLength": 512},
+                        "faulted_plan_count": {"type": "integer", "minimum": 0},
+                        "metrics": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "total_plans": {"type": "integer", "minimum": 0},
+                            "active_plans": {"type": "integer", "minimum": 0},
+                            "completed_plans": {"type": "integer", "minimum": 0},
+                            "total_target_qty": {"type": "integer", "minimum": 0},
+                            "total_filled_qty": {"type": "integer", "minimum": 0},
+                            "total_unfilled_qty": {"type": "integer", "minimum": 0},
+                            "overall_fill_rate": {"type": ["string", "null"], "maxLength": 32},
+                            "avg_slippage_ticks": {"type": ["string", "null"], "maxLength": 32},
+                            "slippage_sample_count": {"type": "integer", "minimum": 0},
+                            "total_child_orders": {"type": "integer", "minimum": 0},
+                            "total_reprice_cancels": {"type": "integer", "minimum": 0},
+                            "recent_plans": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "target_id": {"type": "string", "maxLength": 128},
+                                  "target_revision": {"type": "integer", "minimum": 0},
+                                  "contract_id": {"type": "string", "maxLength": 128},
+                                  "direction": {"enum": ["BUY", "SELL"]},
+                                  "execution_category": {"type": "string", "maxLength": 64},
+                                  "algorithm": {"type": "string", "maxLength": 32},
+                                  "adaptive_enabled": {"type": "boolean"},
+                                  "aggressive_offset_ticks": {"type": "integer", "minimum": 0},
+                                  "package_version": {"type": ["string", "null"], "maxLength": 64},
+                                  "api_version": {"type": ["integer", "null"]},
+                                  "theory_reference_price": {"type": ["string", "null"], "maxLength": 64},
+                                  "initial_opponent_price": {"type": ["string", "null"], "maxLength": 64},
+                                  "tick_size": {"type": ["string", "null"], "maxLength": 64},
+                                  "avg_fill_price": {"type": ["string", "null"], "maxLength": 64},
+                                  "slippage_price": {"type": ["string", "null"], "maxLength": 64},
+                                  "slippage_ticks": {"type": ["string", "null"], "maxLength": 64},
+                                  "target_qty": {"type": "integer", "minimum": 0},
+                                  "max_released_qty": {"type": "integer", "minimum": 0},
+                                  "filled_qty": {"type": "integer", "minimum": 0},
+                                  "pending_qty": {"type": "integer", "minimum": 0},
+                                  "unfilled_qty": {"type": "integer", "minimum": 0},
+                                  "fill_rate": {"type": ["string", "null"], "maxLength": 32},
+                                  "child_order_count": {"type": "integer", "minimum": 0},
+                                  "reprice_cancel_count": {"type": "integer", "minimum": 0},
+                                  "rejected_proposal_count": {"type": "integer", "minimum": 0},
+                                  "last_candidate_price": {"type": ["string", "null"], "maxLength": 64},
+                                  "last_accepted_price": {"type": ["string", "null"], "maxLength": 64},
+                                  "last_urgency": {"type": ["string", "null"], "maxLength": 32},
+                                  "last_reason_code": {"type": ["string", "null"], "maxLength": 128},
+                                  "status": {"type": "string", "maxLength": 32},
+                                  "duration_ms": {"type": ["integer", "null"]}
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
                     }
                   },
                   "required": [

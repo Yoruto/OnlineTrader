@@ -12,6 +12,7 @@ from online_trader.configuration.dsv import DsvProfile
 from online_trader.configuration.rollover import expiry_date
 from online_trader.contracts.codec import canonical_bytes
 from online_trader.domain.values import decimal_text, decimal_value, identifier, quantity
+from online_trader.dsv_core.transition import price_value
 from online_trader.dsv_runtime.controller import CancelNotAttempted, SendNotAttempted, legal_price, terminal
 from online_trader.dsv_runtime.market_health import evaluate_market_health
 from online_trader.dsv_runtime.market_permissions import (

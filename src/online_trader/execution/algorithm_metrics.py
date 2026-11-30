@@ -110,7 +110,12 @@ class AlgoPlanMetricsRecord:
         avg_fill = self.avg_fill_price()
         slip_price, slip_ticks = self.directional_slippage()
         unfilled = max(0, self.target_qty - self.filled_qty)
-        fill_rate = round(self.filled_qty / self.target_qty, 4) if self.target_qty > 0 else 0.0
+        if self.target_qty > 0:
+            with localcontext() as ctx:
+                ctx.prec = 40
+                fill_rate = _fmt(Decimal(self.filled_qty) / Decimal(self.target_qty), places=4)
+        else:
+            fill_rate = '0'
         duration_ms = (
             max(0, (self.completed_mono_ns - self.started_mono_ns) // 1_000_000)
             if self.completed_mono_ns is not None
@@ -315,7 +320,12 @@ class AlgorithmExecutionMetricsTracker:
                 ctx.prec = 40
                 avg_slip_ticks = sum(slip_ticks_values, Decimal(0)) / Decimal(len(slip_ticks_values))
 
-        overall_fill_rate = round(total_filled_qty / total_target_qty, 4) if total_target_qty > 0 else None
+        if total_target_qty > 0:
+            with localcontext() as ctx:
+                ctx.prec = 40
+                overall_fill_rate = _fmt(Decimal(total_filled_qty) / Decimal(total_target_qty), places=4)
+        else:
+            overall_fill_rate = None
         recent = [r.to_summary_dict() for r in reversed(records[-max(1, int(recent_limit)):])]
         return {
             'total_plans': total,

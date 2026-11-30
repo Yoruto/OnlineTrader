@@ -1,0 +1,823 @@
+"""Unit and runtime integration tests for optional algorithmic execution (Phase 0-2)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from online_trader.configuration.dsv import DsvProfile
+from online_trader.dsv_core.price_rules import strategy_price
+from online_trader.dsv_runtime.controller import ExplicitOrderController
+from online_trader.dsv_runtime.runner import DsvSession, initial_state
+from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
+from online_trader.dsv_storage.journal import Journal
+from online_trader.errors import TraderError
+from online_trader.execution.algorithm_loader import (
+    AlgorithmExecutionSupervisor,
+    load_optional_algorithm_engine,
+)
+from online_trader.execution.algorithm_metrics import AlgorithmExecutionMetricsTracker
+from online_trader.execution.algorithm_port import (
+    ALGORITHM_API_VERSION,
+    ALGO_EXECUTION_CONFIG_FILENAME,
+    AlgorithmContractOverride,
+    AlgorithmExecutionConfig,
+    ExecutionProposal,
+    ExecutionSnapshot,
+    ResolvedContractAlgorithmConfig,
+    TickObservation,
+    load_algo_execution_config,
+    parse_algo_execution_section,
+    save_algo_execution_config,
+    validate_execution_proposal,
+)
+
+
+CODE = 'SHFE.ag2701'
+DAY = '2026-11-30'
+WALL = DAY + 'T01:05:00Z'
+WALL_TS = datetime.fromisoformat(WALL).timestamp()
+
+
+def _load_real_engine():
+    result = load_optional_algorithm_engine(enabled=True)
+    assert result.status == 'READY' and result.engine is not None, result
+    return result.engine
+
+
+def _make_snapshot(**overrides) -> ExecutionSnapshot:
+    cfg = overrides.pop(
+        'config',
+        ResolvedContractAlgorithmConfig(
+            enabled=True,
+            algorithm='DIRECT',
+            adaptive_enabled=True,
+            aggressive_offset_ticks=3,
+            max_child_qty=None,
+            deadline_seconds=None,
+            min_reprice_interval_ms=1_000,
+            price_velocity_window_ms=3_000,
+            velocity_aggressive_ticks=2,
+            patience_timeout_ms=3_000,
+            twap_duration_seconds=120,
+            twap_slices=4,
+            twap_min_slice_qty=1,
+            source='GLOBAL',
+        ),
+    )
+    base = dict(
+        target_id='target-1',
+        target_revision=1,
+        contract_id=CODE,
+        direction='BUY',
+        effect='OPEN',
+        execution_category='ORDINARY_OPEN',
+        target_qty=10,
+        confirmed_qty=0,
+        pending_qty=0,
+        needed_qty=10,
+        uncertain_qty=0,
+        has_cancel_pending=False,
+        active_orders=(),
+        tick_size='1',
+        bid1='5000',
+        ask1='5001',
+        last='5001',
+        lower_limit='4500',
+        upper_limit='5500',
+        quote_fresh=True,
+        quote_revision='rev-1',
+        continuous_matching=True,
+        allow_new_order=True,
+        theory_price='5000',
+        strategy_price_cap='5010',
+        plan_initial_remaining_qty=10,
+        plan_started_mono_ns=1_000_000_000,
+        now_mono_ns=1_000_000_000,
+        min_order_qty=1,
+        max_order_qty=100,
+        config=cfg,
+        active_elapsed_ms=0,
+        recent_ticks=(),
+        trading_day=DAY,
+        session_id='DAY',
+    )
+    base.update(overrides)
+    return ExecutionSnapshot(**base)
+
+
+class _DummyPort:
+    def send(self, effect):
+        return {'send_state': 'SENT'}
+
+    def cancel(self, effect):
+        return {'cancel_status': 'CALL_RETURNED'}
+
+
+class AlgoOptionalityAndConfigTests(unittest.TestCase):
+    def test_disabled_loader_never_imports_optional_package(self):
+        saved = {
+            name: sys.modules.pop(name)
+            for name in list(sys.modules)
+            if name == 'online_trader_algo_execution' or name.startswith('online_trader_algo_execution.')
+        }
+        try:
+            res = load_optional_algorithm_engine(enabled=False)
+            self.assertEqual(res.status, 'DISABLED')
+            self.assertEqual(res.reason_code, 'ALGO_DISABLED')
+            self.assertIsNone(res.engine)
+            self.assertNotIn('online_trader_algo_execution', sys.modules)
+        finally:
+            sys.modules.update(saved)
+
+    def test_missing_package_fails_closed_to_native_without_exception(self):
+        saved = {
+            name: sys.modules.pop(name)
+            for name in list(sys.modules)
+            if name == 'online_trader_algo_execution' or name.startswith('online_trader_algo_execution.')
+        }
+        saved_path = list(sys.path)
+        sys.path[:] = [p for p in sys.path if 'algo_execution' not in p]
+        try:
+            with patch.dict(os.environ, {'ONLINE_TRADER_DISABLE_DEV_ALGO_DISCOVERY': '1'}):
+                res = load_optional_algorithm_engine(enabled=True)
+            self.assertEqual(res.status, 'MISSING')
+            self.assertEqual(res.reason_code, 'ALGO_PACKAGE_NOT_INSTALLED')
+            self.assertIsNone(res.engine)
+
+            sup = AlgorithmExecutionSupervisor(AlgorithmExecutionConfig(enabled=True), load_result=res)
+            self.assertFalse(sup.active)
+            summary = sup.status_summary()
+            self.assertEqual(summary['load_status'], 'MISSING')
+            self.assertEqual(summary['reason_code'], 'ALGO_PACKAGE_NOT_INSTALLED')
+        finally:
+            sys.path[:] = saved_path
+            sys.modules.update(saved)
+
+    def test_incompatible_api_and_init_error_are_isolated(self):
+        bad_api_mod = SimpleNamespace(API_VERSION=999, PACKAGE_VERSION='9.0.0', create_engine=lambda: None)
+        with patch('importlib.import_module', return_value=bad_api_mod):
+            res = load_optional_algorithm_engine(enabled=True, allow_dev_src=False)
+        self.assertEqual(res.status, 'INCOMPATIBLE')
+        self.assertEqual(res.reason_code, 'ALGO_API_VERSION_MISMATCH')
+
+        def _boom():
+            raise RuntimeError('init exploded')
+
+        bad_init_mod = SimpleNamespace(
+            API_VERSION=ALGORITHM_API_VERSION,
+            PACKAGE_VERSION='0.2.0',
+            create_engine=_boom,
+        )
+        with patch('importlib.import_module', return_value=bad_init_mod):
+            res2 = load_optional_algorithm_engine(enabled=True, allow_dev_src=False)
+        self.assertEqual(res2.status, 'LOAD_ERROR')
+        self.assertEqual(res2.reason_code, 'ALGO_INIT_FAILED')
+
+    def test_config_roundtrip_and_contract_override_precedence(self):
+        cfg = AlgorithmExecutionConfig(
+            enabled=True,
+            algorithm='TWAP',
+            adaptive_enabled=True,
+            aggressive_offset_ticks=3,
+            max_child_qty=5,
+            twap_duration_seconds=180,
+            twap_slices=6,
+            contracts={
+                CODE: AlgorithmContractOverride(
+                    algorithm='DIRECT',
+                    aggressive_offset_ticks=2,
+                    adaptive_enabled=False,
+                ),
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = save_algo_execution_config(tmp, cfg)
+            self.assertEqual(path.name, ALGO_EXECUTION_CONFIG_FILENAME)
+            loaded, meta = load_algo_execution_config(tmp)
+        self.assertEqual(meta['status'], 'LOADED')
+        self.assertEqual(meta['source'], 'STANDALONE_FILE')
+
+        resolved_override = loaded.resolve_for_contract(CODE)
+        self.assertEqual(resolved_override.source, 'CONTRACT_OVERRIDE')
+        self.assertTrue(resolved_override.enabled)
+        self.assertEqual(resolved_override.algorithm, 'DIRECT')
+        self.assertFalse(resolved_override.adaptive_enabled)
+        self.assertEqual(resolved_override.aggressive_offset_ticks, 2)
+        self.assertEqual(resolved_override.max_child_qty, 5)
+
+        resolved_global = loaded.resolve_for_contract('DCE.p2701')
+        self.assertEqual(resolved_global.source, 'GLOBAL')
+        self.assertEqual(resolved_global.algorithm, 'TWAP')
+        self.assertTrue(resolved_global.adaptive_enabled)
+        self.assertEqual(resolved_global.aggressive_offset_ticks, 3)
+
+    def test_reserved_unimplemented_vwap_pov_and_invalid_config_fail_closed(self):
+        for reserved in ('VWAP', 'POV'):
+            with self.assertRaises(ValueError):
+                parse_algo_execution_section({'enabled': True, 'algorithm': reserved})
+            cfg, meta = load_algo_execution_config(embedded_section={'enabled': True, 'algorithm': reserved})
+            self.assertFalse(cfg.enabled)
+            self.assertEqual(meta['status'], 'INVALID_DISABLED')
+            self.assertEqual(meta['reason_code'], 'ALGO_CONFIG_INVALID')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ALGO_EXECUTION_CONFIG_FILENAME).write_text(
+                json.dumps({'schema_version': 'UNKNOWN/9', 'algo_execution': {'enabled': True}}),
+                encoding='utf-8',
+            )
+            cfg, meta = load_algo_execution_config(tmp)
+            self.assertFalse(cfg.enabled)
+            self.assertEqual(meta['status'], 'INVALID_DISABLED')
+
+    def test_pyinstaller_spec_excludes_optional_algo_by_default(self):
+        spec_text = (Path(__file__).resolve().parents[1] / 'release' / 'OnlineTrader.spec').read_text(encoding='utf-8')
+        self.assertIn('ONLINE_TRADER_INCLUDE_ALGO_EXECUTION', spec_text)
+        self.assertIn("excludes=optional_excludes", spec_text)
+        self.assertIn("'online_trader_algo_execution'", spec_text)
+
+
+class AdaptivePricingAndValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = _load_real_engine()
+
+    def test_adaptive_tiers_across_tick_sizes_and_directions(self):
+        # PATIENT on BUY with tick_size=0.2 -> bid1
+        snap_patient = _make_snapshot(
+            direction='BUY', tick_size='0.2', bid1='3000.2', ask1='3000.6', last='3000.4',
+            lower_limit='2800.0', upper_limit='3200.0', strategy_price_cap='3010.0',
+        )
+        prop = self.engine.propose(snap_patient)
+        val = validate_execution_proposal(snap_patient, prop)
+        self.assertTrue(val.accepted)
+        self.assertEqual(val.urgency, 'PATIENT')
+        self.assertEqual(val.price_intent, 'PASSIVE')
+        self.assertEqual(val.limit_price, '3000.2')
+
+        # NORMAL after patience timeout -> opponent ask1
+        snap_normal = _make_snapshot(
+            direction='BUY', tick_size='0.2', bid1='3000.2', ask1='3000.6', last='3000.4',
+            lower_limit='2800.0', upper_limit='3200.0', strategy_price_cap='3010.0',
+            now_mono_ns=5_000_000_000,
+        )
+        val_normal = validate_execution_proposal(snap_normal, self.engine.propose(snap_normal))
+        self.assertTrue(val_normal.accepted)
+        self.assertEqual(val_normal.urgency, 'NORMAL')
+        self.assertEqual(val_normal.price_intent, 'ACTIVE')
+        self.assertEqual(val_normal.limit_price, '3000.6')
+
+        # AGGRESSIVE on velocity escalation (default N=3 * tick 0.2 = +0.6 -> 3001.2)
+        recent = (
+            TickObservation(mono_ns=1_000_000_000, last='3000.0', bid1='2999.8', ask1='3000.0'),
+            TickObservation(mono_ns=2_000_000_000, last='3000.6', bid1='3000.4', ask1='3000.6'),
+        )
+        snap_aggr = _make_snapshot(
+            direction='BUY', tick_size='0.2', bid1='3000.4', ask1='3000.6', last='3000.6',
+            lower_limit='2800.0', upper_limit='3200.0', strategy_price_cap='3010.0',
+            now_mono_ns=2_000_000_000, recent_ticks=recent,
+        )
+        val_aggr = validate_execution_proposal(snap_aggr, self.engine.propose(snap_aggr))
+        self.assertTrue(val_aggr.accepted)
+        self.assertEqual(val_aggr.urgency, 'AGGRESSIVE')
+        self.assertEqual(val_aggr.price_intent, 'AGGRESSIVE')
+        self.assertEqual(val_aggr.limit_price, '3001.2')
+
+        # SELL AGGRESSIVE with tick_size=5 -> bid1 - 3*5 = 4985
+        recent_sell = (
+            TickObservation(mono_ns=1_000_000_000, last='5015', bid1='5015', ask1='5020'),
+            TickObservation(mono_ns=2_000_000_000, last='5000', bid1='5000', ask1='5005'),
+        )
+        snap_sell = _make_snapshot(
+            direction='SELL', tick_size='5', bid1='5000', ask1='5005', last='5000',
+            lower_limit='4500', upper_limit='5500', strategy_price_cap='4980',
+            now_mono_ns=2_000_000_000, recent_ticks=recent_sell,
+        )
+        val_sell = validate_execution_proposal(snap_sell, self.engine.propose(snap_sell))
+        self.assertTrue(val_sell.accepted)
+        self.assertEqual(val_sell.urgency, 'AGGRESSIVE')
+        self.assertEqual(val_sell.limit_price, '4985')
+
+    def test_aggressive_zero_offset_and_strategy_price_cap_clamp(self):
+        cfg_zero = ResolvedContractAlgorithmConfig(
+            enabled=True, algorithm='DIRECT', adaptive_enabled=True, aggressive_offset_ticks=0,
+            max_child_qty=None, deadline_seconds=10, min_reprice_interval_ms=0,
+            price_velocity_window_ms=3000, velocity_aggressive_ticks=2, patience_timeout_ms=3000,
+            twap_duration_seconds=120, twap_slices=4, twap_min_slice_qty=1, source='GLOBAL',
+        )
+        snap_zero = _make_snapshot(config=cfg_zero, now_mono_ns=10_000_000_000)
+        val_zero = validate_execution_proposal(snap_zero, self.engine.propose(snap_zero))
+        self.assertTrue(val_zero.accepted)
+        self.assertEqual(val_zero.urgency, 'AGGRESSIVE')
+        self.assertEqual(val_zero.price_intent, 'ACTIVE')
+        self.assertEqual(val_zero.limit_price, '5001')
+
+        # Strategy cap strictly blocks aggressive 3-tick chase from exceeding cap
+        cfg_3 = ResolvedContractAlgorithmConfig(
+            enabled=True, algorithm='DIRECT', adaptive_enabled=True, aggressive_offset_ticks=3,
+            max_child_qty=None, deadline_seconds=10, min_reprice_interval_ms=0,
+            price_velocity_window_ms=3000, velocity_aggressive_ticks=2, patience_timeout_ms=3000,
+            twap_duration_seconds=120, twap_slices=4, twap_min_slice_qty=1, source='GLOBAL',
+        )
+        snap_capped = _make_snapshot(
+            config=cfg_3, ask1='5005', bid1='5004', last='5005',
+            strategy_price_cap='5006', now_mono_ns=10_000_000_000,
+        )
+        val_capped = validate_execution_proposal(snap_capped, self.engine.propose(snap_capped))
+        self.assertTrue(val_capped.accepted)
+        self.assertEqual(val_capped.limit_price, '5006')
+
+    def test_invalid_tick_size_is_rejected_and_never_guesses_one(self):
+        for bad_tick in (None, '0', '-1', 'NaN', 'abc'):
+            snap = _make_snapshot(tick_size=bad_tick)
+            prop = self.engine.propose(snap)
+            val = validate_execution_proposal(snap, prop)
+            self.assertFalse(val.accepted, f'tick_size={bad_tick!r} must be rejected')
+            self.assertEqual(val.reason_code, 'ADAPTIVE_TICK_OR_LIMIT_INVALID')
+
+    def test_core_validator_enforces_safety_invariants(self):
+        good = ExecutionProposal(
+            cumulative_release_qty=10, candidate_limit_price='5001',
+            urgency='NORMAL', algorithm='DIRECT', reason_code='OK', plan_revision=1,
+        )
+        for cat in ('PROTECTIVE_EXIT', 'SCHEDULED_CLOSE', 'GAP_EXIT', 'MANUAL_CLOSE', 'CONVERGENCE'):
+            res = validate_execution_proposal(_make_snapshot(execution_category=cat), good)
+            self.assertFalse(res.accepted)
+            self.assertEqual(res.reason_code, 'EXECUTION_CATEGORY_DISALLOWED')
+
+        self.assertEqual(
+            validate_execution_proposal(_make_snapshot(target_revision=2), good).reason_code,
+            'PLAN_REVISION_MISMATCH',
+        )
+        self.assertEqual(
+            validate_execution_proposal(_make_snapshot(uncertain_qty=3), good).reason_code,
+            'PENDING_RECONCILIATION_ACTIVE',
+        )
+        self.assertEqual(
+            validate_execution_proposal(_make_snapshot(has_cancel_pending=True), good).reason_code,
+            'PENDING_RECONCILIATION_ACTIVE',
+        )
+        self.assertEqual(
+            validate_execution_proposal(_make_snapshot(quote_fresh=False), good).reason_code,
+            'MARKET_OR_PERMISSION_BLOCKED',
+        )
+        bad_vwap = ExecutionProposal(
+            cumulative_release_qty=0, candidate_limit_price=None,
+            urgency='NORMAL', algorithm='VWAP', reason_code='ALGO_SCHEDULE_NOT_IMPLEMENTED_VWAP',
+            plan_revision=1,
+        )
+        res_vwap = validate_execution_proposal(_make_snapshot(), bad_vwap)
+        self.assertFalse(res_vwap.accepted)
+        self.assertEqual(res_vwap.reason_code, 'ALGO_SCHEDULE_NOT_IMPLEMENTED_VWAP')
+
+        # Legitimate TWAP schedule wait (delta_allowed == 0 and candidate_limit_price is None) is accepted
+        wait_prop = ExecutionProposal(
+            cumulative_release_qty=2, candidate_limit_price=None,
+            urgency='NORMAL', algorithm='TWAP', reason_code='TWAP_WAIT', plan_revision=1,
+        )
+        snap_committed = _make_snapshot(plan_initial_remaining_qty=10, needed_qty=8)
+        res_wait = validate_execution_proposal(snap_committed, wait_prop)
+        self.assertTrue(res_wait.accepted)
+        self.assertIsNone(res_wait.limit_price)
+        self.assertEqual(res_wait.release_qty, 0)
+
+    def test_legacy_aggr1_close_rule_remains_1_tick(self):
+        self.assertEqual(
+            strategy_price(
+                'BUY', 'AGGR1',
+                opponent=Decimal('5002'), tick=Decimal('2'),
+                limit=Decimal('5500'), reference=Decimal('5000'),
+            ),
+            Decimal('5004'),
+        )
+        self.assertEqual(
+            strategy_price(
+                'SELL', 'AGGR1',
+                opponent=Decimal('5000'), tick=Decimal('2'),
+                limit=Decimal('4500'), reference=Decimal('5002'),
+            ),
+            Decimal('4998'),
+        )
+
+
+class TwapScheduleTests(unittest.TestCase):
+    def test_twap_release_progression_and_pause_resume(self):
+        engine = _load_real_engine()
+        cfg = ResolvedContractAlgorithmConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=False, aggressive_offset_ticks=3,
+            max_child_qty=None, deadline_seconds=None, min_reprice_interval_ms=0,
+            price_velocity_window_ms=3000, velocity_aggressive_ticks=2, patience_timeout_ms=3000,
+            twap_duration_seconds=120, twap_slices=4, twap_min_slice_qty=1, source='GLOBAL',
+        )
+        # 10 lots / 4 slices -> slice 1=2, slice 2=5, slice 3=7, slice 4/tail=10
+        expected = [(0, 2), (30_000, 5), (60_000, 7), (90_000, 10), (120_000, 10)]
+        for elapsed_ms, want in expected:
+            snap = _make_snapshot(config=cfg, plan_initial_remaining_qty=10, needed_qty=10, active_elapsed_ms=elapsed_ms)
+            prop = engine.propose(snap)
+            self.assertEqual(prop.cumulative_release_qty, want, f'elapsed_ms={elapsed_ms}')
+
+        # Supervisor active_elapsed_ms pauses when can_advance=False and caps jump on resume
+        sup = AlgorithmExecutionSupervisor(AlgorithmExecutionConfig(enabled=True, algorithm='TWAP'), engine=engine)
+        sup.ensure_plan_tracking('t-1', 1, now_mono_ns=0, initial_remaining_qty=10)
+        e1 = sup.advance_active_elapsed_ms('t-1', 1, now_mono_ns=1_000_000_000, can_advance=True, max_step_ms=5_000)
+        self.assertEqual(e1, 1_000)
+        # Market closed for 10 minutes
+        e2 = sup.advance_active_elapsed_ms('t-1', 1, now_mono_ns=601_000_000_000, can_advance=False, max_step_ms=5_000)
+        self.assertEqual(e2, 1_000)
+        # Resume 1 second later -> advances by 1_000ms only, not 600_000ms
+        e3 = sup.advance_active_elapsed_ms('t-1', 1, now_mono_ns=602_000_000_000, can_advance=True, max_step_ms=5_000)
+        self.assertEqual(e3, 2_000)
+
+
+class AlgoControllerAndRuntimeIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.scope = {'account_key': 'DEV:algo-test', 'provider': 'OFFLINE', 'trading_day': DAY}
+        self.state = initial_state(DAY, [CODE])
+        self.state['running'] = True
+        self.state['monotonic_ms'] = 1000
+        self.journal = Journal(Path(self.tmp.name) / 'journal.sqlite', self.scope, self.state)
+        self.addCleanup(self.journal.close)
+        self.row = self.state['symbols'][CODE]
+        self.row['position'] = {
+            'id': 'pos-1', 'target_id': 'target-pos-1', 'target_revision': 1,
+            'contract_id': CODE, 'direction': 'LONG',
+            'quantity': 4, 'owned': 0, 'entry_filled': 0, 'entry_notional': '0',
+            'entry_slip_checked': False, 'entry_stopped': False, 'children': [],
+            'exit_target': None, 'exit_revision': 0, 'mode': 'PASSIVE', 'cap': '5010',
+            'context_at': '0', 'theory': '5000', 'stop': '20', 'profit': '100',
+            'peak': '0', 'protected': False, 'half_stage': 0,
+            'submitted_at': str(datetime.fromisoformat(WALL).timestamp()),
+            'entry_kind': 'NORMAL_ENTRY', 'open_day': DAY, 'fills': [],
+        }
+        self.market = {
+            'contract_id': CODE, 'long_qty': 0, 'short_qty': 0,
+            'long_today': 0, 'long_hist': 0, 'short_today': 0, 'short_hist': 0,
+            'allow_new_entry': True, 'allow_new_order': True, 'allow_cancel': True,
+            'min_order_qty': 1, 'max_order_qty': 100,
+            'market_permission': {'continuous_matching': True},
+            'quote_observation': {'age_quality': 'VALID'},
+            'tick': {
+                'last': '5001', 'bid1': '5000', 'ask1': '5001',
+                'tick_size': '1', 'lower_limit': '4500', 'upper_limit': '5500',
+                'native_time': WALL, 'native_quote_stamp': '2026-11-30 09:05:00.000000',
+            },
+        }
+
+    def test_twap_controller_slices_wait_and_metrics_completion(self):
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=True,
+            aggressive_offset_ticks=3, twap_duration_seconds=120, twap_slices=4,
+            min_reprice_interval_ms=2_000,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+
+        # Slice 1 at t=1s: releases 1 lot at passive bid1='5000'
+        effects = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(effects), 1)
+        self.assertEqual(effects[0]['quantity'], 1)
+        self.assertEqual(effects[0]['limit_price'], '5000')
+        self.assertEqual(effects[0]['price_intent'], 'PASSIVE')
+        self.assertTrue(self.row['position']['algo_execution_active'])
+
+        # Simulate child 1 filled at 5000
+        cid1 = effects[0]['child_order_id']
+        order1 = self.state['orders'][cid1]
+        order1.update(send_state='SENT', broker_state='FILLED', filled_qty=1)
+        self.row['position'].update(
+            owned=1,
+            entry_filled=1,
+            entry_notional='5000',
+            fills=[{
+                'contract_id': CODE, 'direction': 'LONG', 'trade_key': ('trade', '1'),
+                'trading_day': DAY, 'effect': 'OPEN', 'quantity': 1, 'event_seq': 1,
+            }],
+        )
+        self.market['long_qty'] = 1
+        self.market['long_today'] = 1
+
+        # Still inside slice 1 at t=2s -> must wait (ALGO_SCHEDULE_WAIT)
+        self.state['monotonic_ms'] = 2_000
+        effects2 = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(effects2, [])
+        self.assertEqual(self.row['position']['execution_reason'], 'ALGO_SCHEDULE_WAIT')
+
+        # Protective exit triggers (target_revision bumps from 1 -> 2):
+        # algorithm is bypassed and prior ACTIVE plan is finalized cleanly in metrics
+        self.row['position']['exit_target'] = 0
+        self.row['position']['target_revision'] = 2
+        self.state['monotonic_ms'] = 3_000
+        ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertFalse(self.row['position']['algo_execution_active'])
+        plan_rec = sup.metrics.get('target-pos-1', 1)
+        self.assertIsNotNone(plan_rec)
+        self.assertEqual(plan_rec.status, 'STOPPED_PARTIAL')
+        self.assertEqual(plan_rec.filled_qty, 1)
+        self.assertEqual(plan_rec.to_summary_dict()['unfilled_qty'], 3)
+        self.assertEqual(plan_rec.to_summary_dict()['slippage_ticks'], '0')
+
+    def test_unknown_and_cancel_pending_do_not_duplicate_or_clear_algo_active(self):
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='DIRECT', adaptive_enabled=True, min_reprice_interval_ms=0,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+
+        eff = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(eff), 1)
+        cid = eff[0]['child_order_id']
+        self.state['orders'][cid]['send_state'] = 'UNKNOWN'
+
+        # While UNKNOWN, controller must not send another child, must not inflate
+        # rejected_proposal_count, and must keep algo_execution_active intact.
+        self.state['monotonic_ms'] = 2_000
+        eff2 = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(eff2, [])
+        self.assertTrue(self.row['position']['algo_execution_active'])
+        self.assertEqual(sup.metrics.get('target-pos-1', 1).rejected_proposal_count, 0)
+
+    def test_engine_runtime_exception_isolates_plan_and_falls_back(self):
+        class _ExplodingEngine:
+            api_version = ALGORITHM_API_VERSION
+            package_version = '0.2.0'
+
+            def propose(self, snapshot):
+                raise RuntimeError('algo crashed')
+
+        cfg = AlgorithmExecutionConfig(enabled=True, algorithm='DIRECT', adaptive_enabled=True)
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_ExplodingEngine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+
+        effects = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        # Fault is isolated and native controller still handles execution
+        self.assertEqual(len(effects), 1)
+        self.assertEqual(sup.is_plan_faulted('target-pos-1', 1), 'RuntimeError: algo crashed')
+        self.assertFalse(self.row['position']['algo_execution_active'])
+        self.assertEqual(sup.metrics.get('target-pos-1', 1).status, 'FAULTED')
+
+    def test_runner_multi_fill_cumulative_slippage_abort_is_idempotent(self):
+        runtime = DsvSession.__new__(DsvSession)
+        runtime._trade = DsvProfile.from_dsv_json('{"symbols":[]}').to_record()['settings']['trade']
+        runtime._trade.update(
+            entry_slip_abort=True, entry_slip_abort_ratio='0.5', entry_slip_abort_stop_day=True,
+            protect_80_enabled=False, half_close_enabled=False, stale_force_close_seconds='0',
+            stop_day_on_profit=False,
+        )
+        runtime._sdk_port = None
+        spec = {'open_offset': '60', 'stop_offset': '20', 'profit_offset': '100',
+                'half_close_ratio': '0.4', 'hysteresis_points': '0', 'order_volume': 4}
+        frame = {'wall_time': WALL, 'monotonic_ms': '1000'}
+        pos = self.row['position']
+        self.market['session_open'] = DAY + 'T01:00:00Z'
+        self.market['session_close'] = DAY + 'T07:00:00Z'
+
+        # Fill 1: 1 lot at 5005 -> avg slip = 5 <= cap 10 (no abort)
+        pos.update(owned=1, entry_filled=1, entry_notional='5005')
+        events1 = runtime._maintain_position(self.row, pos, self.market, frame, spec)
+        self.assertFalse(any(e.get('reason') == 'ADVERSE_SLIPPAGE' for e in events1))
+        self.assertEqual(pos['entry_slip_checked_qty'], 1)
+        self.assertFalse(pos.get('entry_slip_aborted'))
+
+        # Fill 2: +1 lot at 5025 -> cumulative avg = 5015, slip = 15 > cap 10 -> abort once!
+        pos.update(owned=2, entry_filled=2, entry_notional='10030')
+        events2 = runtime._maintain_position(self.row, pos, self.market, frame, spec)
+        self.assertEqual(events2[-1]['reason'], 'ADVERSE_SLIPPAGE')
+        self.assertTrue(pos['entry_slip_aborted'])
+        self.assertEqual(pos['exit_target'], 0)
+        net_loss_after = self.row['net_loss']
+
+        # Fill 3 late fill -> idempotent, must NOT re-trigger ADVERSE_SLIPPAGE or double-count net_loss
+        pos.update(owned=3, entry_filled=3, entry_notional='15060')
+        events3 = runtime._maintain_position(self.row, pos, self.market, frame, spec)
+        self.assertFalse(any(e.get('reason') == 'ADVERSE_SLIPPAGE' for e in events3))
+        self.assertEqual(self.row['net_loss'], net_loss_after)
+
+    def test_directional_slippage_metrics_handles_missing_inputs_as_none(self):
+        tracker = AlgorithmExecutionMetricsTracker()
+        tracker.ensure_plan(
+            target_id='t-sell', target_revision=1, contract_id=CODE, direction='SELL',
+            execution_category='ORDINARY_OPEN', algorithm='DIRECT', adaptive_enabled=True,
+            aggressive_offset_ticks=3, package_version='0.2.0', api_version=1,
+            theory_reference_price='5000', initial_opponent_price='4999', tick_size='2',
+            target_qty=2, started_mono_ns=1_000_000_000,
+        )
+        # Filled 2 lots at avg 4996 -> SELL adverse slippage = 5000 - 4996 = +4 (+2 ticks)
+        tracker.sync_progress(
+            't-sell', 1, filled_qty=2, pending_qty=0, entry_notional='9992',
+            stopped=False, now_mono_ns=2_000_000_000,
+        )
+        summary = tracker.get('t-sell', 1).to_summary_dict()
+        self.assertEqual(summary['status'], 'FILLED')
+        self.assertEqual(summary['slippage_price'], '4')
+        self.assertEqual(summary['slippage_ticks'], '2')
+        self.assertEqual(summary['fill_rate'], '1')
+
+        # Verify IPC canonical_bytes + WorkbenchSnapshot schema accepts algorithm_execution payload
+        from online_trader.contracts.codec import content_hash
+        from online_trader.contracts.validation import validate_message
+        from online_trader.transport.status_client import StatusClient
+
+        sup = AlgorithmExecutionSupervisor(AlgorithmExecutionConfig(enabled=True, algorithm='TWAP'), engine=_load_real_engine())
+        sup.metrics = tracker
+        payload = {
+            'view_schema': 'workbench/1',
+            'account_key': 'DEV:algo-ipc',
+            'kernel_boot_id': 'boot-algo-1',
+            'checkpoint_event_seq': '1',
+            'entry_authority': 'DISARMED',
+            'execution_scope': 'DISARMED',
+            'connection': {},
+            'configuration': {},
+            'markets': [],
+            'cycles': [],
+            'orders': [],
+            'trades': [],
+            'blocks': [],
+            'commands': [],
+            'policies': [],
+            'truncated': False,
+            'algorithm_execution': sup.status_summary(),
+        }
+        validate_message(StatusClient._message('WorkbenchSnapshot', {'payload': payload, 'content_hash': content_hash(payload)}))
+
+        # Missing tick_size must report slippage_ticks=None (never 0)
+        tracker.ensure_plan(
+            target_id='t-missing', target_revision=1, contract_id=CODE, direction='BUY',
+            execution_category='ORDINARY_OPEN', algorithm='DIRECT', adaptive_enabled=False,
+            aggressive_offset_ticks=3, package_version='0.2.0', api_version=1,
+            theory_reference_price='5000', initial_opponent_price='5001', tick_size=None,
+            target_qty=1, started_mono_ns=1_000_000_000,
+        )
+        tracker.sync_progress(
+            't-missing', 1, filled_qty=1, pending_qty=0, entry_notional='5002',
+            stopped=False, now_mono_ns=2_000_000_000,
+        )
+        self.assertIsNone(tracker.get('t-missing', 1).to_summary_dict()['slippage_ticks'])
+
+    def test_sdk_adapter_passive_price_intent_pre_send_revision_check(self):
+        from datetime import timezone
+        from online_trader.dsv_runtime.sdk_adapter import SendNotAttempted
+
+        inserted = []
+
+        class _FakeApi:
+            def insert_order(self, **kwargs):
+                inserted.append(kwargs)
+
+        class _FakeDiag:
+            def emit(self, *args, **kwargs):
+                pass
+
+        clock_utc = datetime(2026, 11, 30, 1, 5, 1, tzinfo=timezone.utc)
+        sample = SimpleNamespace(utc=clock_utc, now_utc=clock_utc, monotonic_ns=1_000_000_000)
+
+        def _make_adapter(live_tick):
+            adapter = DsvSdkAdapter.__new__(DsvSdkAdapter)
+            adapter.api = _FakeApi()
+            adapter.account = 'ACC'
+            adapter.grant = None
+            adapter.calendar = object()
+            adapter._health = {'reference_status': 'OK', 'trusted': True}
+            adapter.clock = SimpleNamespace(health=lambda _: adapter._health)
+            adapter.profile = DsvProfile.from_dsv_json('{"symbols":[]}')
+            adapter.metrics = {}
+            adapter._seen_effects = set()
+            adapter._local_returns = set()
+            adapter._continuity = SimpleNamespace(compare=lambda _: {'reason': None})
+            adapter._authorized = lambda effect, kind: 'native-ord-1'
+            adapter._protection_clock_ready = lambda: True
+            adapter._clock_sample = lambda: sample
+            adapter._calendar_for = lambda cid: adapter.calendar
+            adapter._current_permission = lambda cid, clk, has_valid_quote=True: {
+                'can_open': True, 'can_close': True, 'wait_reason': None,
+            }
+            adapter._quote_time = lambda q: clock_utc
+            adapter._tick = lambda cid, q, sess, src: live_tick
+            adapter._diag = lambda: _FakeDiag()
+            adapter.dispatch_market = {
+                CODE: {
+                    'ticks': [{
+                        'bid1': '5000', 'ask1': '5001', 'last': '5001', 'tick_size': '1',
+                        'lower_limit': '4500', 'upper_limit': '5500',
+                        'native_quote_stamp': '2026-11-30 09:05:00.000000',
+                    }],
+                    'external_orders': False,
+                    'calendar_session_id': 'S1',
+                },
+            }
+            adapter.quotes = {CODE: SimpleNamespace(datetime='2026-11-30 09:05:01.000000')}
+            return adapter
+
+        phase_win = {'is_trading': True, 'trading_day': DAY, 'session': {'session_id': 'S1'}}
+        live_tick_ok = {
+            'bid1': '5000', 'ask1': '5001', 'last': '5001', 'tick_size': '1',
+            'lower_limit': '4500', 'upper_limit': '5500',
+            'native_quote_stamp': '2026-11-30 09:05:01.000000',
+        }
+        live_tick_dropped = dict(live_tick_ok, bid1='4998', ask1='4999', last='4999')
+        base_effect = {
+            'id': 'eff-1', 'child_order_id': 'child-1', 'contract_id': CODE,
+            'direction': 'BUY', 'native_offset': 'OPEN', 'quantity': 1,
+            'limit_price': '5000', 'trading_day': DAY,
+        }
+
+        with patch('online_trader.dsv_runtime.sdk_adapter._phase_query', return_value=phase_win):
+            # 1. Native (non-PASSIVE) rejects passive bid1='5000' when live ask1='5001'
+            res_active = _make_adapter(live_tick_ok).send(dict(base_effect))
+            self.assertIsInstance(res_active, SendNotAttempted)
+            self.assertEqual(res_active.rejection_reason, 'QUOTE_REVISION_CHANGED', res_active)
+            self.assertEqual(len(inserted), 0)
+
+            # 2. PASSIVE intent allows submission when live ask1='5001' >= limit '5000'
+            _make_adapter(live_tick_ok).send(dict(base_effect, id='eff-2', price_intent='PASSIVE'))
+            self.assertEqual(len(inserted), 1)
+            self.assertEqual(inserted[0]['limit_price'], 5000.0)
+
+            # 3. PASSIVE intent rejects when live ask1 drops below limit ('4999' < '5000')
+            res_drop = _make_adapter(live_tick_dropped).send(dict(base_effect, id='eff-3', price_intent='PASSIVE'))
+            self.assertIsInstance(res_drop, SendNotAttempted)
+            self.assertEqual(res_drop.rejection_reason, 'QUOTE_REVISION_CHANGED')
+            self.assertEqual(len(inserted), 1)
+
+
+class AlgoExecutionPanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_panel_only_exposes_implemented_algorithms_and_persists_config(self):
+        from online_trader.desktop.algo_execution_panel import AlgoExecutionPanel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            panel = AlgoExecutionPanel(runtime_root_resolver=lambda: root)
+            self.addCleanup(panel.close)
+
+            items = [panel.algorithm_combo.itemData(i) for i in range(panel.algorithm_combo.count())]
+            self.assertEqual(items, ['DIRECT', 'TWAP'])
+
+            panel.enabled_check.setChecked(True)
+            panel.algorithm_combo.setCurrentIndex(1)  # TWAP
+            panel.adaptive_check.setChecked(True)
+            panel.aggressive_ticks_spin.setValue(4)
+            panel._save_to_disk()
+
+            loaded, meta = load_algo_execution_config(root)
+            self.assertEqual(meta['status'], 'LOADED')
+            self.assertTrue(loaded.enabled)
+            self.assertEqual(loaded.algorithm, 'TWAP')
+            self.assertTrue(loaded.adaptive_enabled)
+            self.assertEqual(loaded.aggressive_offset_ticks, 4)
+
+            panel.apply_runtime_status(
+                {
+                    'load_status': 'READY',
+                    'active': True,
+                    'algorithm': 'TWAP',
+                    'adaptive_enabled': True,
+                    'aggressive_offset_ticks': 4,
+                    'config_source': 'STANDALONE_FILE',
+                    'package_version': '0.2.0',
+                    'api_version': 1,
+                    'metrics': {
+                        'total_plans': 1,
+                        'active_plans': 0,
+                        'completed_plans': 1,
+                        'total_target_qty': 4,
+                        'total_filled_qty': 4,
+                        'total_unfilled_qty': 0,
+                        'overall_fill_rate': 1.0,
+                        'avg_slippage_ticks': '0.5',
+                        'slippage_sample_count': 1,
+                        'total_child_orders': 4,
+                        'total_reprice_cancels': 1,
+                        'recent_plans': [{
+                            'contract_id': CODE, 'direction': 'BUY', 'algorithm': 'TWAP',
+                            'adaptive_enabled': True, 'aggressive_offset_ticks': 4,
+                            'target_qty': 4, 'filled_qty': 4, 'unfilled_qty': 0,
+                            'fill_rate': 1.0, 'theory_reference_price': '5000',
+                            'avg_fill_price': '5000.5', 'slippage_ticks': '0.5',
+                            'reprice_cancel_count': 1, 'child_order_count': 4,
+                            'status': 'FILLED', 'duration_ms': 12000,
+                        }],
+                    },
+                },
+                contracts=[CODE],
+            )
+            self.assertEqual(panel.metrics_table.rowCount(), 1)
+            self.assertIn('0.5 Tick', panel.metrics_summary_label.text())
+
+
+if __name__ == '__main__':
+    unittest.main()
