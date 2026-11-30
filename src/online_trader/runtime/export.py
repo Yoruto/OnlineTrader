@@ -516,13 +516,11 @@ def build_standalone_report(
 
     sorted_days = sorted(funds_by_day)
     anchor: Decimal | None = None
-    selected_start: Decimal | None = None
     for day in sorted_days:
         bal = _safe_decimal(funds_by_day[day].get('balance'))
         if bal is not None and bal > 0:
             prev = _safe_decimal(funds_by_day[day].get('pre_balance'))
             anchor = prev if prev is not None and prev > 0 else bal
-            selected_start = bal
             break
 
     daily_rows: list[dict] = []
@@ -537,8 +535,8 @@ def build_standalone_report(
         )
         cumulative_pnl = balance - anchor if balance is not None and anchor is not None else None
         period_return_pct = (
-            f'{balance / selected_start - 1:.2%}'
-            if balance is not None and selected_start is not None and selected_start > 0
+            f'{balance / anchor - 1:.2%}'
+            if balance is not None and anchor is not None and anchor > 0
             else None
         )
         risk_ratio = _safe_decimal(raw.get('risk_ratio'))
@@ -692,12 +690,156 @@ def build_standalone_report(
         'from_day': overview['from_day'],
         'to_day': overview['to_day'],
         'days': all_days,
+        'coverage': filtered_coverage,
         'overview': overview,
         'daily': daily_rows,
         'by_contract': by_contract,
         'trades': normalized_trades,
         'orders': normalized_orders,
     }
+
+
+def slice_standalone_report(
+    report: Mapping,
+    *,
+    from_day: str | None = None,
+    to_day: str | None = None,
+) -> dict:
+    """Filter an already-built Standalone report in memory without re-reading raw records."""
+    if not isinstance(report, Mapping) or report.get('schema_version') != 'STANDALONE_ACCOUNT_REPORT/1':
+        raise TraderError('E_EXPORT_SCHEMA', '不支持的 Standalone 报表结构')
+    if from_day is not None:
+        from_day = _validate_day(from_day)
+    if to_day is not None:
+        to_day = _validate_day(to_day)
+    if from_day and to_day and from_day > to_day:
+        raise TraderError('E_EXPORT_RANGE', '起始交易日不能晚于结束交易日')
+    if from_day is None and to_day is None:
+        return dict(report)
+
+    raw_daily = [
+        dict(row) for row in (report.get('daily') or ())
+        if isinstance(row, Mapping) and _inside_range(row.get('trading_day'), from_day, to_day)
+    ]
+    anchor: Decimal | None = None
+    for row in raw_daily:
+        bal = _safe_decimal(row.get('balance'))
+        if bal is not None and bal > 0:
+            prev = _safe_decimal(row.get('pre_balance'))
+            anchor = prev if prev is not None and prev > 0 else bal
+            break
+    daily_rows: list[dict] = []
+    for row in raw_daily:
+        bal = _safe_decimal(row.get('balance'))
+        cumulative_pnl = bal - anchor if bal is not None and anchor is not None else None
+        period_return_pct = (
+            f'{bal / anchor - 1:.2%}'
+            if bal is not None and anchor is not None and anchor > 0
+            else None
+        )
+        row['cumulative_pnl'] = _decimal_str(cumulative_pnl)
+        row['period_return_pct'] = period_return_pct
+        daily_rows.append(row)
+
+    trades = [
+        row for row in (report.get('trades') or ())
+        if isinstance(row, Mapping) and _inside_range(row.get('trading_day'), from_day, to_day)
+    ]
+    orders = [
+        row for row in (report.get('orders') or ())
+        if isinstance(row, Mapping) and _inside_range(row.get('trading_day'), from_day, to_day)
+    ]
+    by_contract = _aggregate_by_contract(trades)
+    coverage = [
+        item for item in (report.get('coverage') or ())
+        if isinstance(item, Mapping) and _inside_range(item.get('trading_day'), from_day, to_day)
+    ]
+    observed_days = sum(
+        1 for item in coverage if item.get('status') in {'OBSERVED_PARTIAL', 'OBSERVED_INCOMPLETE'}
+    )
+    incomplete_days = sum(1 for item in coverage if item.get('status') == 'OBSERVED_INCOMPLETE')
+    missing_days = sum(1 for item in coverage if item.get('status') == 'NOT_OBSERVED')
+    all_days = sorted(
+        {row['trading_day'] for row in daily_rows if row.get('trading_day')}
+        | {row['trading_day'] for row in trades if row.get('trading_day')}
+        | {row['trading_day'] for row in orders if row.get('trading_day')}
+    )
+    latest_daily = daily_rows[-1] if daily_rows else {}
+    base_overview = report.get('overview') or {}
+    overview = {
+        'account_key': report.get('account_key'),
+        'from_day': from_day or (all_days[0] if all_days else None),
+        'to_day': to_day or (all_days[-1] if all_days else None),
+        'data_source': base_overview.get('data_source', 'Standalone 柜台历史缓存（account-history.db，可从柜台重建，非下单权威）'),
+        'observed_days': observed_days if coverage else len(daily_rows),
+        'incomplete_days': incomplete_days,
+        'missing_days': missing_days,
+        'trade_count': len(trades),
+        'order_count': len(orders),
+        'open_qty': sum(row['open_qty'] for row in by_contract),
+        'close_qty': sum(row['close_qty'] for row in by_contract),
+        'latest_trading_day': latest_daily.get('trading_day'),
+        'balance': latest_daily.get('balance'),
+        'pre_balance': latest_daily.get('pre_balance'),
+        'available': latest_daily.get('available'),
+        'margin': latest_daily.get('margin'),
+        'today_pnl': latest_daily.get('today_pnl'),
+        'close_profit': latest_daily.get('close_profit'),
+        'position_profit': latest_daily.get('position_profit'),
+        'float_profit': latest_daily.get('float_profit'),
+        'commission': latest_daily.get('commission'),
+        'risk_ratio_pct': latest_daily.get('risk_ratio_pct'),
+    }
+    return {
+        'schema_version': 'STANDALONE_ACCOUNT_REPORT/1',
+        'account_key': report.get('account_key'),
+        'generated_at_utc': report.get('generated_at_utc'),
+        'from_day': overview['from_day'],
+        'to_day': overview['to_day'],
+        'days': all_days,
+        'coverage': coverage,
+        'overview': overview,
+        'daily': daily_rows,
+        'by_contract': by_contract,
+        'trades': trades,
+        'orders': orders,
+    }
+
+
+def _build_cache_coverage(
+    day_stats: Mapping[str, Mapping[str, int]],
+    from_day: str | None,
+    to_day: str | None,
+) -> list[dict]:
+    """Generate day-by-day coverage including NOT_OBSERVED gaps within the active date span."""
+    sorted_seen = sorted(day_stats)
+    cov_start = from_day or (sorted_seen[0] if sorted_seen else to_day)
+    cov_end = to_day or (sorted_seen[-1] if sorted_seen else from_day)
+    if not cov_start or not cov_end:
+        return []
+    first = date.fromisoformat(cov_start)
+    last = date.fromisoformat(cov_end)
+    if last < first:
+        return []
+    coverage: list[dict] = []
+    for day_offset in range((last - first).days + 1):
+        day = (first + timedelta(days=day_offset)).isoformat()
+        stats = day_stats.get(day)
+        if stats is None:
+            coverage.append({
+                'trading_day': day,
+                'status': 'NOT_OBSERVED',
+                'observation_count': 0,
+                'complete_observation_count': 0,
+            })
+        else:
+            coverage.append({
+                'trading_day': day,
+                'status': 'OBSERVED_PARTIAL' if stats['complete'] else 'OBSERVED_INCOMPLETE',
+                'observation_count': stats['observations'],
+                'complete_observation_count': stats['complete'],
+            })
+    return coverage
 
 
 def load_standalone_report_from_cache(
@@ -718,7 +860,12 @@ def load_standalone_report_from_cache(
 
     target = Path(history_path).resolve()
     if not target.is_file():
-        return build_standalone_report(account_key, from_day=from_day, to_day=to_day)
+        return build_standalone_report(
+            account_key,
+            coverage=_build_cache_coverage({}, from_day, to_day),
+            from_day=from_day,
+            to_day=to_day,
+        )
 
     try:
         with closing(sqlite3.connect(target.as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
@@ -790,15 +937,7 @@ def load_standalone_report_from_cache(
                     'fact': trade,
                 }
 
-    coverage = [
-        {
-            'trading_day': day,
-            'status': 'OBSERVED_PARTIAL' if stats['complete'] else 'OBSERVED_INCOMPLETE',
-            'observation_count': stats['observations'],
-            'complete_observation_count': stats['complete'],
-        }
-        for day, stats in sorted(day_stats.items())
-    ]
+    coverage = _build_cache_coverage(day_stats, from_day, to_day)
     return build_standalone_report(
         account_key,
         funds_records=list(funds_map.values()),

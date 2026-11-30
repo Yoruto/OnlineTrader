@@ -63,6 +63,8 @@ class AlgoPlanMetricsRecord:
     tick_size: str | None
     target_qty: int
     started_mono_ns: int
+    baseline_filled_qty: int = 0
+    baseline_entry_notional: str = '0'
     max_released_qty: int = 0
     child_order_count: int = 0
     reprice_cancel_count: int = 0
@@ -181,11 +183,19 @@ class AlgorithmExecutionMetricsTracker:
         tick_size: str | None,
         target_qty: int,
         started_mono_ns: int,
+        baseline_filled_qty: int = 0,
+        baseline_entry_notional: Any = '0',
     ) -> tuple[AlgoPlanMetricsRecord, bool]:
         key = (target_id, int(target_revision))
         existing = self._plans.get(key)
         if existing is not None:
             return existing, False
+        base_notional = _dec(baseline_entry_notional)
+        if base_notional is None or base_notional < 0:
+            base_notional_str = '0'
+        else:
+            text = format(base_notional.normalize(), 'f')
+            base_notional_str = '0' if text in {'-0', '-0.0'} else text
         record = AlgoPlanMetricsRecord(
             target_id=target_id,
             target_revision=int(target_revision),
@@ -202,6 +212,8 @@ class AlgorithmExecutionMetricsTracker:
             tick_size=tick_size,
             target_qty=max(0, int(target_qty)),
             started_mono_ns=int(started_mono_ns),
+            baseline_filled_qty=max(0, int(baseline_filled_qty)),
+            baseline_entry_notional=base_notional_str,
         )
         self._plans[key] = record
         while len(self._plans) > self._max_plans:
@@ -217,21 +229,28 @@ class AlgorithmExecutionMetricsTracker:
         target_revision: int,
         *,
         accepted: bool,
-        candidate_price: str | None,
+        candidate_price: Any,
         accepted_price: str | None,
-        cumulative_release_qty: int,
-        urgency: str | None,
-        reason_code: str,
+        cumulative_release_qty: Any,
+        urgency: Any,
+        reason_code: Any,
     ) -> None:
         rec = self.get(target_id, target_revision)
         if rec is None:
             return
-        rec.last_candidate_price = candidate_price
-        rec.last_urgency = urgency
-        rec.last_reason_code = reason_code
+        rec.last_candidate_price = (
+            candidate_price if isinstance(candidate_price, str) else None
+        )
+        rec.last_urgency = urgency if isinstance(urgency, str) else None
+        rec.last_reason_code = reason_code if isinstance(reason_code, str) else str(reason_code)
         if accepted:
             rec.last_accepted_price = accepted_price
-            rec.max_released_qty = max(rec.max_released_qty, max(0, int(cumulative_release_qty)))
+            safe_qty = (
+                max(0, cumulative_release_qty)
+                if isinstance(cumulative_release_qty, int) and not isinstance(cumulative_release_qty, bool)
+                else 0
+            )
+            rec.max_released_qty = max(rec.max_released_qty, safe_qty)
         else:
             rec.rejected_proposal_count += 1
 
@@ -282,10 +301,17 @@ class AlgorithmExecutionMetricsTracker:
                     break
         if rec is None:
             return None, False
-        rec.filled_qty = max(0, int(filled_qty))
+        rec.filled_qty = max(0, int(filled_qty) - rec.baseline_filled_qty)
         rec.pending_qty = max(0, int(pending_qty))
         if entry_notional is not None:
-            rec.entry_notional = str(entry_notional)
+            cur_notional = _dec(entry_notional)
+            base_notional = _dec(rec.baseline_entry_notional) or Decimal(0)
+            if cur_notional is not None:
+                with localcontext() as ctx:
+                    ctx.prec = 40
+                    net_notional = max(Decimal(0), cur_notional - base_notional)
+                text = format(net_notional.normalize(), 'f')
+                rec.entry_notional = '0' if text in {'-0', '-0.0'} else text
 
         if rec.status == 'ACTIVE':
             if rec.target_qty > 0 and rec.filled_qty >= rec.target_qty and rec.pending_qty == 0:

@@ -1,6 +1,6 @@
 """Plan explicit child orders and reconcile only bound native facts."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 import logging
 import sqlite3
@@ -26,6 +26,20 @@ from online_trader.execution.algorithm_port import (
     TickObservation,
 )
 from online_trader.execution.close_routes import close_routes, replay_lots
+from online_trader.strategy.entry import is_night_session
+
+
+def _source_time_utc(source_time_ns):
+    if source_time_ns is None or isinstance(source_time_ns, bool):
+        return None
+    try:
+        ns = int(source_time_ns)
+    except (TypeError, ValueError):
+        return None
+    if ns <= 0:
+        return None
+    sec, rem = divmod(ns, 1_000_000_000)
+    return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=sec, microseconds=rem // 1000)
 
 
 class SendNotAttempted(NamedTuple):
@@ -431,6 +445,10 @@ class ExplicitOrderController:
             position['owned'] += qty
             position['entry_notional'] = decimal_text(Decimal(position['entry_notional']) + Decimal(fact['price']) * qty)
             self._position_fill(position, order, fact, fill_day, state_seq=state.get('sequence'))
+            if fill_day == state.get('trading_day'):
+                fill_utc = _source_time_utc(fact.get('source_time_ns'))
+                if fill_utc is not None and is_night_session(fill_utc):
+                    row['night_had_open_fill'] = True
             self.position_buckets(state, position, order['contract_id'])
             self._reconcile_pending_reduces(state, row, position)
         else:
@@ -529,6 +547,10 @@ class ExplicitOrderController:
         original['owned'] += qty
         original['entry_notional'] = decimal_text(Decimal(original['entry_notional']) + Decimal(fact['price']) * qty)
         self._position_fill(original, order, fact, fill_day, state_seq=state.get('sequence'))
+        if fill_day == state.get('trading_day'):
+            fill_utc = _source_time_utc(fact.get('source_time_ns'))
+            if fill_utc is not None and is_night_session(fill_utc):
+                row['night_had_open_fill'] = True
         # Keep detached cycles distinct; the current position may be another side.
         detached = row.setdefault('detached_positions', [])
         if original['id'] not in detached:
@@ -1289,6 +1311,8 @@ class ExplicitOrderController:
             max_order_qty=min(int(market.get('max_order_qty', 2_147_483_647)),
                               int(market.get('open_max_order_qty', 2_147_483_647))),
             config=resolved_cfg,
+            plan_baseline_filled_qty=max(0, int(position.get('entry_filled', 0))),
+            plan_baseline_entry_notional=str(position.get('entry_notional', '0')),
             active_elapsed_ms=active_elapsed_ms,
             recent_ticks=recent,
             trading_day=state.get('trading_day'),

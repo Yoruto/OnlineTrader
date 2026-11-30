@@ -549,6 +549,7 @@ class StandaloneReportsWindow(QMainWindow):
         self._table_specs = STANDALONE_REPORT_TABLES
         self._report_provider = report_provider
         self._refresh_history = refresh_history
+        self._full_report = None
         self._report = None
         self._worker = None
         self._closing = False
@@ -618,9 +619,9 @@ class StandaloneReportsWindow(QMainWindow):
         layout.addWidget(self.rows_label)
 
         self.sync_button.clicked.connect(self._request_history_sync)
-        self.refresh_button.clicked.connect(self.refresh)
-        self.from_day.currentIndexChanged.connect(self.refresh)
-        self.to_day.currentIndexChanged.connect(self.refresh)
+        self.refresh_button.clicked.connect(lambda: self.refresh(reload_full=True))
+        self.from_day.currentIndexChanged.connect(self._apply_filter)
+        self.to_day.currentIndexChanged.connect(self._apply_filter)
         self.tabs.currentChanged.connect(self._update_rows_label)
         self.csv_button.clicked.connect(lambda: self.export("csv"))
         self.xlsx_button.clicked.connect(lambda: self.export("xlsx"))
@@ -640,7 +641,10 @@ class StandaloneReportsWindow(QMainWindow):
             self._refresh_history()
             self.status_label.setText("已请求刷新账号历史缓存，完成后将自动更新…")
 
-    def refresh(self, *_args):
+    def _apply_filter(self, *_args):
+        self.refresh(reload_full=False)
+
+    def refresh(self, *_args, reload_full: bool = True):
         if self._closing:
             return
         start = self.from_day.currentData()
@@ -649,8 +653,14 @@ class StandaloneReportsWindow(QMainWindow):
             self.status_label.setText("起始交易日不能晚于结束交易日，请调整筛选区间。")
             return
         try:
-            full_report = self._report_provider(None, None)
-            report = self._report_provider(start, end) if (start or end) else full_report
+            if reload_full or self._full_report is None:
+                self._full_report = self._report_provider(None, None)
+            full_report = self._full_report
+            if start or end:
+                from online_trader.runtime.export import slice_standalone_report
+                report = slice_standalone_report(full_report, from_day=start, to_day=end)
+            else:
+                report = full_report
         except TraderError as error:
             self.status_label.setText(f"读取报表失败：{error}（{error.code}）")
             return
@@ -761,7 +771,7 @@ class StandaloneReportsWindow(QMainWindow):
     def export_daily(self):
         if self._report is None or self._worker is not None or self._closing:
             return
-        full_report = self._report_provider(None, None)
+        full_report = self._full_report if self._full_report is not None else self._report_provider(None, None)
         days = sorted(full_report.get("days", []), reverse=True)
         if days:
             day, ok = QInputDialog.getItem(self, "导出日报", "选择或输入柜台交易日（YYYY-MM-DD）", days, 0, True)

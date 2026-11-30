@@ -21,9 +21,12 @@ def compute_twap_cumulative_release(
 
     Properties:
     - Monotonic non-decreasing in ``active_elapsed_ms`` and bounded in ``[0, initial_qty]``.
-    - Releases slice 1 immediately at ``active_elapsed_ms == 0`` (no dead initial wait).
-    - Distributes integer remainders evenly across slices and releases the exact
-      final tail at ``active_elapsed_ms >= duration_seconds * 1000``.
+    - Releases slice 1 immediately at ``active_elapsed_ms == 0`` (no dead initial wait)
+      and spaces the remaining ``effective_slices - 1`` intervals evenly across
+      ``duration_seconds`` so the final slice is released at
+      ``active_elapsed_ms >= duration_seconds * 1000``.
+    - Guarantees each slice increment is at least ``min_slice_qty`` whenever
+      ``initial_qty >= min_slice_qty``.
     """
     total = max(0, int(initial_qty))
     if total <= 0:
@@ -44,9 +47,11 @@ def compute_twap_cumulative_release(
     if effective_slices <= 1:
         return total, 'TWAP_SINGLE_SLICE'
 
-    # Slice index is 1-based: at t=0 we enter slice 1; each slice boundary
-    # advances by 1 until effective_slices.
-    slice_index = min(effective_slices, (elapsed_ms * effective_slices) // duration_ms + 1)
+    # Release slice 1 at t=0 and advance across (effective_slices - 1) equal
+    # intervals so slices 1..(N-1) occur in [0, duration_ms) and slice N
+    # (TWAP_FINAL_TAIL) releases at elapsed_ms >= duration_ms.
+    intervals = effective_slices - 1
+    slice_index = min(effective_slices - 1, (elapsed_ms * intervals) // duration_ms + 1)
     cumulative = (total * slice_index) // effective_slices
     if slice_index >= 1:
         cumulative = max(cumulative, min(total, min_slice))

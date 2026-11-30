@@ -571,6 +571,8 @@ class ExecutionSnapshot:
     min_order_qty: int
     max_order_qty: int
     config: ResolvedContractAlgorithmConfig
+    plan_baseline_filled_qty: int = 0
+    plan_baseline_entry_notional: str = '0'
     active_elapsed_ms: int = 0
     recent_ticks: tuple[TickObservation, ...] = ()
     cumulative_market_volume: int | None = None
@@ -639,28 +641,30 @@ def validate_execution_proposal(
             'EXECUTION_CATEGORY_DISALLOWED',
             detail=snapshot.execution_category,
         )
-    if proposal.plan_revision != snapshot.target_revision:
+    if isinstance(proposal.plan_revision, bool) or not isinstance(proposal.plan_revision, int) or proposal.plan_revision != snapshot.target_revision:
         return ValidatedProposal(
             False,
             'PLAN_REVISION_MISMATCH',
-            detail=f'{proposal.plan_revision}!={snapshot.target_revision}',
+            detail=f'{proposal.plan_revision!r}!={snapshot.target_revision}',
         )
     if snapshot.uncertain_qty > 0 or snapshot.has_cancel_pending:
         return ValidatedProposal(False, 'PENDING_RECONCILIATION_ACTIVE')
     if not snapshot.allow_new_order or not snapshot.continuous_matching or not snapshot.quote_fresh:
         return ValidatedProposal(False, 'MARKET_OR_PERMISSION_BLOCKED')
-    if proposal.urgency not in URGENCY_LEVELS:
-        return ValidatedProposal(False, 'INVALID_URGENCY', detail=str(proposal.urgency))
-    if proposal.algorithm not in QUANTITY_ALGORITHMS:
-        return ValidatedProposal(False, 'INVALID_ALGORITHM', detail=str(proposal.algorithm))
+    if not isinstance(proposal.urgency, str) or proposal.urgency not in URGENCY_LEVELS:
+        return ValidatedProposal(False, 'INVALID_URGENCY', detail=repr(proposal.urgency))
+    if not isinstance(proposal.algorithm, str) or proposal.algorithm not in QUANTITY_ALGORITHMS:
+        return ValidatedProposal(False, 'INVALID_ALGORITHM', detail=repr(proposal.algorithm))
     if proposal.algorithm not in IMPLEMENTED_QUANTITY_ALGORITHMS:
         return ValidatedProposal(
             False,
             f'ALGO_SCHEDULE_NOT_IMPLEMENTED_{proposal.algorithm}',
             detail=proposal.algorithm,
         )
-    if proposal.price_intent not in PRICE_INTENTS:
-        return ValidatedProposal(False, 'INVALID_PRICE_INTENT', detail=str(proposal.price_intent))
+    if not isinstance(proposal.price_intent, str) or proposal.price_intent not in PRICE_INTENTS:
+        return ValidatedProposal(False, 'INVALID_PRICE_INTENT', detail=repr(proposal.price_intent))
+    if not isinstance(proposal.reason_code, str):
+        return ValidatedProposal(False, 'INVALID_REASON_CODE', detail=type(proposal.reason_code).__name__)
     if isinstance(proposal.cumulative_release_qty, bool) or not isinstance(proposal.cumulative_release_qty, int):
         return ValidatedProposal(False, 'INVALID_RELEASE_QTY')
     if proposal.cumulative_release_qty < 0:
@@ -683,6 +687,13 @@ def validate_execution_proposal(
             release_qty=0,
             urgency=proposal.urgency,
             price_intent=proposal.price_intent,
+        )
+
+    if not isinstance(proposal.candidate_limit_price, (str, Decimal)):
+        return ValidatedProposal(
+            False,
+            'CANDIDATE_PRICE_INVALID',
+            detail=type(proposal.candidate_limit_price).__name__,
         )
 
     tick_size = _parse_decimal(snapshot.tick_size, positive=True)

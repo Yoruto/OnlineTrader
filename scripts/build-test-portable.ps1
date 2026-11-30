@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Output,
     [Parameter(Mandatory=$true)][string]$DeliveryConfigDirectory,
     [string]$EvidenceDirectory,
-    [switch]$CleanCache
+    [switch]$CleanCache,
+    [switch]$IncludeAlgoExecution
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
@@ -20,7 +21,7 @@ New-Item -ItemType Directory -Force -Path $evidence | Out-Null
 $preflight = Join-Path $evidence 'release-preflight.json'
 & $interpreter -I (Join-Path $PSScriptRoot 'release_preflight.py') --candidate-source $project --delivery-mode RuntimeConfigured --config-directory $config --output $preflight
 if ($LASTEXITCODE -ne 0) { throw "Test artifact preflight failed. Inspect $evidence" }
-& (Join-Path $PSScriptRoot 'freeze-portable.ps1') -Python $interpreter -Output $destination -BuildMode CachedTest -PerformanceReport (Join-Path $evidence 'build-performance.json') -CleanCache:$CleanCache
+& (Join-Path $PSScriptRoot 'freeze-portable.ps1') -Python $interpreter -Output $destination -BuildMode CachedTest -PerformanceReport (Join-Path $evidence 'build-performance.json') -CleanCache:$CleanCache -IncludeAlgoExecution:$IncludeAlgoExecution
 $preflightDocument = Get-Content -Raw -LiteralPath $preflight | ConvertFrom-Json
 $baseManifestPath = Join-Path $destination 'base-build-manifest.json'
 $baseManifest = Get-Content -Raw -LiteralPath $baseManifestPath | ConvertFrom-Json

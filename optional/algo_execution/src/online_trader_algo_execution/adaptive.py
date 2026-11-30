@@ -64,21 +64,30 @@ def _adverse_move_ticks(
     now_mono_ns: int,
     window_ms: int,
 ) -> Decimal:
-    """Compute adverse price movement in ticks over the short injected window."""
+    """Compute adverse price movement in ticks strictly within the active window.
+
+    Never falls back to samples outside ``[now_mono_ns - window_ms, now_mono_ns]``,
+    so a price jump across a feed gap or market pause cannot be misclassified as
+    short-window adverse velocity.
+    """
     if len(recent_ticks) < 2:
         return Decimal(0)
     cutoff_ns = now_mono_ns - max(1, window_ms) * 1_000_000
-    window = [obs for obs in recent_ticks if obs.mono_ns >= cutoff_ns]
+    window = [
+        obs for obs in recent_ticks
+        if cutoff_ns <= obs.mono_ns <= now_mono_ns
+    ]
     if len(window) < 2:
-        window = list(recent_ticks[-2:])
+        return Decimal(0)
 
     def _ref(obs: TickObservation) -> Decimal | None:
         return _dec(obs.ask1 if side == 'BUY' else obs.bid1) or _dec(obs.last)
 
-    start_price = _ref(window[0])
-    end_price = _ref(window[-1])
-    if start_price is None or end_price is None:
+    prices = [p for obs in window if (p := _ref(obs)) is not None]
+    if len(prices) < 2:
         return Decimal(0)
+    start_price = prices[0]
+    end_price = prices[-1]
     with localcontext() as ctx:
         ctx.prec = 80
         delta = (end_price - start_price) if side == 'BUY' else (start_price - end_price)
@@ -210,12 +219,13 @@ class AdaptiveExecutionEngine:
         if cfg.algorithm == 'DIRECT':
             return snapshot.plan_initial_remaining_qty, 'DIRECT_ALL'
         if cfg.algorithm == 'TWAP':
+            effective_min_slice = max(cfg.twap_min_slice_qty, max(1, int(snapshot.min_order_qty)))
             return compute_twap_cumulative_release(
                 snapshot.plan_initial_remaining_qty,
                 active_elapsed_ms=snapshot.active_elapsed_ms,
                 duration_seconds=cfg.twap_duration_seconds,
                 slices=cfg.twap_slices,
-                min_slice_qty=cfg.twap_min_slice_qty,
+                min_slice_qty=effective_min_slice,
             )
         return None, f'ALGO_SCHEDULE_NOT_IMPLEMENTED_{cfg.algorithm}'
 

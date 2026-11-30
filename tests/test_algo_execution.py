@@ -388,6 +388,38 @@ class AdaptivePricingAndValidationTests(unittest.TestCase):
         self.assertIsNone(res_wait.limit_price)
         self.assertEqual(res_wait.release_qty, 0)
 
+    def test_adaptive_velocity_does_not_use_stale_sample_after_feed_gap(self):
+        # Feed gap of 10s (t=0s: 5000 -> t=10s: 5003) with 3s window must NOT trigger
+        # short-window velocity AGGRESSIVE, because only 1 sample falls inside [7s, 10s].
+        stale_ticks = (
+            TickObservation(mono_ns=0, last='5000', bid1='4999', ask1='5000'),
+            TickObservation(mono_ns=10_000_000_000, last='5003', bid1='5002', ask1='5003'),
+        )
+        snap_after_gap = _make_snapshot(
+            plan_started_mono_ns=10_000_000_000,
+            now_mono_ns=10_000_000_000,
+            bid1='5002', ask1='5003', last='5003',
+            recent_ticks=stale_ticks,
+        )
+        prop_after_gap = self.engine.propose(snap_after_gap)
+        self.assertEqual(prop_after_gap.urgency, 'PATIENT')
+        self.assertNotIn('ADAPTIVE_VELOCITY_AGGRESSIVE', prop_after_gap.reason_code)
+
+        # Once a second fresh sample arrives within the 3s window (t=10s -> t=11s, +3 ticks),
+        # true short-window adverse velocity triggers AGGRESSIVE.
+        fresh_ticks = stale_ticks + (
+            TickObservation(mono_ns=11_000_000_000, last='5006', bid1='5005', ask1='5006'),
+        )
+        snap_fresh = _make_snapshot(
+            plan_started_mono_ns=10_000_000_000,
+            now_mono_ns=11_000_000_000,
+            bid1='5005', ask1='5006', last='5006',
+            recent_ticks=fresh_ticks,
+        )
+        prop_fresh = self.engine.propose(snap_fresh)
+        self.assertEqual(prop_fresh.urgency, 'AGGRESSIVE')
+        self.assertIn('ADAPTIVE_VELOCITY_AGGRESSIVE', prop_fresh.reason_code)
+
     def test_legacy_aggr1_close_rule_remains_1_tick(self):
         self.assertEqual(
             strategy_price(
@@ -416,12 +448,23 @@ class TwapScheduleTests(unittest.TestCase):
             price_velocity_window_ms=3000, velocity_aggressive_ticks=2, patience_timeout_ms=3000,
             twap_duration_seconds=120, twap_slices=4, twap_min_slice_qty=1, source='GLOBAL',
         )
-        # 10 lots / 4 slices -> slice 1=2, slice 2=5, slice 3=7, slice 4/tail=10
-        expected = [(0, 2), (30_000, 5), (60_000, 7), (90_000, 10), (120_000, 10)]
+        # 10 lots / 4 slices across full 120s span -> t=0s:2, t=40s:5, t=80s:7, t=120s:10
+        expected = [
+            (0, 2),
+            (39_999, 2),
+            (40_000, 5),
+            (79_999, 5),
+            (80_000, 7),
+            (119_999, 7),
+            (120_000, 10),
+        ]
         for elapsed_ms, want in expected:
             snap = _make_snapshot(config=cfg, plan_initial_remaining_qty=10, needed_qty=10, active_elapsed_ms=elapsed_ms)
             prop = engine.propose(snap)
             self.assertEqual(prop.cumulative_release_qty, want, f'elapsed_ms={elapsed_ms}')
+        self.assertIn('TWAP_FINAL_TAIL', engine.propose(
+            _make_snapshot(config=cfg, plan_initial_remaining_qty=10, needed_qty=10, active_elapsed_ms=120_000)
+        ).reason_code)
 
         # Supervisor active_elapsed_ms pauses when can_advance=False and caps jump on resume
         sup = AlgorithmExecutionSupervisor(AlgorithmExecutionConfig(enabled=True, algorithm='TWAP'), engine=engine)
@@ -434,6 +477,35 @@ class TwapScheduleTests(unittest.TestCase):
         # Resume 1 second later -> advances by 1_000ms only, not 600_000ms
         e3 = sup.advance_active_elapsed_ms('t-1', 1, now_mono_ns=602_000_000_000, can_advance=True, max_step_ms=5_000)
         self.assertEqual(e3, 2_000)
+
+    def test_twap_respects_exchange_min_order_qty(self):
+        engine = _load_real_engine()
+        cfg = ResolvedContractAlgorithmConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=False, aggressive_offset_ticks=3,
+            max_child_qty=None, deadline_seconds=None, min_reprice_interval_ms=0,
+            price_velocity_window_ms=3000, velocity_aggressive_ticks=2, patience_timeout_ms=3000,
+            twap_duration_seconds=120, twap_slices=4, twap_min_slice_qty=1, source='GLOBAL',
+        )
+        # Exchange min_order_qty=5 with total=10 -> collapses 4 slices into 2 valid 5-lot slices
+        snap0 = _make_snapshot(
+            config=cfg, plan_initial_remaining_qty=10, needed_qty=10,
+            min_order_qty=5, active_elapsed_ms=0,
+        )
+        prop0 = engine.propose(snap0)
+        val0 = validate_execution_proposal(snap0, prop0)
+        self.assertTrue(val0.accepted)
+        self.assertEqual(prop0.cumulative_release_qty, 5)
+        self.assertEqual(val0.release_qty, 5)
+
+        snap_end = _make_snapshot(
+            config=cfg, plan_initial_remaining_qty=10, needed_qty=5,
+            min_order_qty=5, active_elapsed_ms=120_000,
+        )
+        prop_end = engine.propose(snap_end)
+        val_end = validate_execution_proposal(snap_end, prop_end)
+        self.assertTrue(val_end.accepted)
+        self.assertEqual(prop_end.cumulative_release_qty, 10)
+        self.assertEqual(val_end.release_qty, 5)
 
 
 class AlgoControllerAndRuntimeIntegrationTests(unittest.TestCase):
@@ -563,6 +635,154 @@ class AlgoControllerAndRuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(sup.is_plan_faulted('target-pos-1', 1), 'RuntimeError: algo crashed')
         self.assertFalse(self.row['position']['algo_execution_active'])
         self.assertEqual(sup.metrics.get('target-pos-1', 1).status, 'FAULTED')
+
+    def test_malformed_proposal_and_metrics_error_are_fully_isolated(self):
+        class _MalformedProposalEngine:
+            api_version = ALGORITHM_API_VERSION
+            package_version = '0.2.0'
+
+            def propose(self, snapshot):
+                if snapshot.contract_id == CODE:
+                    return ExecutionProposal(
+                        cumulative_release_qty=0,
+                        candidate_limit_price=None,
+                        urgency='NORMAL',
+                        algorithm='DIRECT',
+                        reason_code=123,  # non-str must not raise AttributeError in validator
+                        plan_revision=snapshot.target_revision,
+                    )
+                return ExecutionProposal(
+                    cumulative_release_qty=snapshot.plan_initial_remaining_qty,
+                    candidate_limit_price=snapshot.ask1,
+                    urgency='NORMAL',
+                    algorithm='DIRECT',
+                    reason_code='OK',
+                    plan_revision=snapshot.target_revision,
+                )
+
+        cfg = AlgorithmExecutionConfig(enabled=True, algorithm='DIRECT', adaptive_enabled=True)
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_MalformedProposalEngine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+
+        # Malformed proposal must not escape evaluate(), must mark this plan FAULTED,
+        # and native controller still places the order safely.
+        effects = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(effects), 1)
+        self.assertIsNotNone(sup.is_plan_faulted('target-pos-1', 1))
+        self.assertEqual(sup.metrics.get('target-pos-1', 1).status, 'FAULTED')
+        self.assertFalse(self.row['position']['algo_execution_active'])
+
+        # Other contracts/plans remain unaffected by the faulted plan.
+        other_snap = _make_snapshot(target_id='target-other', contract_id='SHFE.au2702', ask1='5001')
+        other_val = sup.evaluate(other_snap)
+        self.assertTrue(other_val.accepted)
+        self.assertIsNone(sup.is_plan_faulted('target-other', 1))
+
+        # Unhashable field values (e.g. list) also fail closed without raising TypeError.
+        bad_unhashable = ExecutionProposal(
+            cumulative_release_qty=1, candidate_limit_price='5001',
+            urgency=['NORMAL'], algorithm='DIRECT', reason_code='OK', plan_revision=1,
+        )
+        res_unhashable = validate_execution_proposal(_make_snapshot(), bad_unhashable)
+        self.assertFalse(res_unhashable.accepted)
+        self.assertEqual(res_unhashable.reason_code, 'INVALID_URGENCY')
+
+        # Even if metrics.record_proposal raises unexpectedly, evaluate() isolates it and marks FAULTED.
+        sup2 = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        sup2.metrics.record_proposal = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('metrics boom'))
+        res_metrics_err = sup2.evaluate(_make_snapshot(target_id='t-metrics-err'))
+        self.assertFalse(res_metrics_err.accepted)
+        self.assertEqual(res_metrics_err.reason_code, 'ALGO_RUNTIME_EXCEPTION')
+        self.assertIsNotNone(sup2.is_plan_faulted('t-metrics-err', 1))
+        self.assertEqual(sup2.metrics.get('t-metrics-err', 1).status, 'FAULTED')
+
+    def test_restart_partial_fill_uses_baseline_for_metrics_and_slippage(self):
+        # Simulate Runtime restart where 8 of 10 lots were already filled before this boot.
+        self.row['position'].update(
+            quantity=10,
+            owned=8,
+            entry_filled=8,
+            entry_notional='40000',  # 8 lots @ 5000 before restart
+            theory='5000',
+            cap='5030',
+            fills=[{
+                'event_seq': 1,
+                'contract_id': CODE,
+                'child_order_id': 'pre-restart-child',
+                'direction': 'LONG',
+                'trade_key': [DAY, 'pre-ord-1', 'pre-trd-1'],
+                'trading_day': DAY,
+                'quantity': 8,
+                'price': '5000',
+                'effect': 'OPEN',
+                'offset_kind': 'OPEN',
+            }],
+        )
+        self.market.update(long_qty=8, long_today=8, long_historical=0)
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='DIRECT', adaptive_enabled=False, min_reprice_interval_ms=0,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+
+        eff1 = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(eff1), 1)
+        self.assertEqual(eff1[0]['quantity'], 2)
+        cid = eff1[0]['child_order_id']
+        rec = sup.metrics.get('target-pos-1', 1)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec.target_qty, 2)
+        self.assertEqual(rec.baseline_filled_qty, 8)
+        self.assertEqual(rec.filled_qty, 0)
+        self.assertEqual(rec.status, 'ACTIVE')
+
+        # Before any new fill, sync must keep filled_qty=0 (never 8/2 = 400%!).
+        self.state['monotonic_ms'] = 2_000
+        ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        summary0 = rec.to_summary_dict()
+        self.assertEqual(summary0['filled_qty'], 0)
+        self.assertEqual(summary0['fill_rate'], '0')
+        self.assertEqual(summary0['status'], 'ACTIVE')
+        self.assertIsNone(summary0['avg_fill_price'])
+
+        # 1 of the 2 remaining lots fills at 5010 -> delta filled=1, avg=5010, fill_rate=0.5.
+        self.state['orders'][cid].update(send_state='NATIVE_SEEN', native_id='nat-1', filled_qty=1)
+        self.row['position'].update(owned=9, entry_filled=9, entry_notional='45010')
+        self.row['position']['fills'].append({
+            'event_seq': 2, 'contract_id': CODE, 'child_order_id': cid, 'direction': 'LONG',
+            'trade_key': [DAY, 'nat-1', 'trd-9'], 'trading_day': DAY, 'quantity': 1,
+            'price': '5010', 'effect': 'OPEN', 'offset_kind': 'OPEN',
+        })
+        self.market.update(long_qty=9, long_today=9)
+        self.state['monotonic_ms'] = 3_000
+        ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        summary1 = rec.to_summary_dict()
+        self.assertEqual(summary1['filled_qty'], 1)
+        self.assertEqual(summary1['fill_rate'], '0.5')
+        self.assertEqual(summary1['avg_fill_price'], '5010')
+        self.assertEqual(summary1['status'], 'ACTIVE')
+
+        # 2nd remaining lot fills at 5020 -> delta filled=2, avg=5015, slippage=+15 (+15 ticks), FILLED.
+        self.state['orders'][cid].update(
+            filled_qty=2, reported_fill_qty=2, broker_state='FILLED', terminal_confirmed=True,
+        )
+        self.row['position'].update(owned=10, entry_filled=10, entry_notional='50030')
+        self.row['position']['fills'].append({
+            'event_seq': 3, 'contract_id': CODE, 'child_order_id': cid, 'direction': 'LONG',
+            'trade_key': [DAY, 'nat-1', 'trd-10'], 'trading_day': DAY, 'quantity': 1,
+            'price': '5020', 'effect': 'OPEN', 'offset_kind': 'OPEN',
+        })
+        self.market.update(long_qty=10, long_today=10)
+        self.state['monotonic_ms'] = 4_000
+        ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        summary2 = rec.to_summary_dict()
+        self.assertEqual(summary2['filled_qty'], 2)
+        self.assertEqual(summary2['unfilled_qty'], 0)
+        self.assertEqual(summary2['fill_rate'], '1')
+        self.assertEqual(summary2['avg_fill_price'], '5015')
+        self.assertEqual(summary2['slippage_price'], '15')
+        self.assertEqual(summary2['slippage_ticks'], '15')
+        self.assertEqual(summary2['status'], 'FILLED')
 
     def test_runner_multi_fill_cumulative_slippage_abort_is_idempotent(self):
         runtime = DsvSession.__new__(DsvSession)

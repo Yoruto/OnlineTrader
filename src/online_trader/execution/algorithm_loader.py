@@ -34,6 +34,15 @@ from online_trader.execution.algorithm_port import (
 _OPTIONAL_MODULE_NAME = 'online_trader_algo_execution'
 _MAX_PROPOSE_BUDGET_MS = 20.0
 _LOGGER = logging.getLogger(__name__)
+_PROTOCOL_FAULT_REASONS = frozenset({
+    'PROPOSAL_TYPE_INVALID',
+    'INVALID_URGENCY',
+    'INVALID_ALGORITHM',
+    'INVALID_PRICE_INTENT',
+    'INVALID_REASON_CODE',
+    'INVALID_RELEASE_QTY',
+    'NEGATIVE_RELEASE_QTY',
+})
 
 
 @dataclass(frozen=True)
@@ -335,74 +344,91 @@ class AlgorithmExecutionSupervisor:
             return ValidatedProposal(False, 'ALGO_PLAN_FAULTED', detail=prior_fault)
 
         initial_opp = snapshot.ask1 if snapshot.direction == 'BUY' else snapshot.bid1
-        self.metrics.ensure_plan(
-            target_id=snapshot.target_id,
-            target_revision=snapshot.target_revision,
-            contract_id=snapshot.contract_id,
-            direction=snapshot.direction,
-            execution_category=snapshot.execution_category,
-            algorithm=snapshot.config.algorithm,
-            adaptive_enabled=snapshot.config.adaptive_enabled,
-            aggressive_offset_ticks=snapshot.config.aggressive_offset_ticks,
-            package_version=self.load_result.package_version,
-            api_version=self.load_result.api_version,
-            theory_reference_price=snapshot.theory_price,
-            initial_opponent_price=initial_opp or snapshot.last,
-            tick_size=snapshot.tick_size,
-            target_qty=snapshot.plan_initial_remaining_qty,
-            started_mono_ns=snapshot.plan_started_mono_ns,
-        )
-
         t0 = time.perf_counter()
         try:
+            self.metrics.ensure_plan(
+                target_id=snapshot.target_id,
+                target_revision=snapshot.target_revision,
+                contract_id=snapshot.contract_id,
+                direction=snapshot.direction,
+                execution_category=snapshot.execution_category,
+                algorithm=snapshot.config.algorithm,
+                adaptive_enabled=snapshot.config.adaptive_enabled,
+                aggressive_offset_ticks=snapshot.config.aggressive_offset_ticks,
+                package_version=self.load_result.package_version,
+                api_version=self.load_result.api_version,
+                theory_reference_price=snapshot.theory_price,
+                initial_opponent_price=initial_opp or snapshot.last,
+                tick_size=snapshot.tick_size,
+                target_qty=snapshot.plan_initial_remaining_qty,
+                started_mono_ns=snapshot.plan_started_mono_ns,
+                baseline_filled_qty=snapshot.plan_baseline_filled_qty,
+                baseline_entry_notional=snapshot.plan_baseline_entry_notional,
+            )
+
+            t0 = time.perf_counter()
             proposal = self.load_result.engine.propose(snapshot)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            if elapsed_ms > _MAX_PROPOSE_BUDGET_MS:
+                _LOGGER.warning(
+                    'Algorithm propose() took %.2fms for %s (budget %.1fms)',
+                    elapsed_ms, snapshot.contract_id, _MAX_PROPOSE_BUDGET_MS,
+                )
+
+            if not isinstance(proposal, ExecutionProposal):
+                self._faulted_plans[plan_key] = f'Unexpected return type {type(proposal).__name__}'
+                self.metrics.mark_faulted(
+                    snapshot.target_id, snapshot.target_revision,
+                    now_mono_ns=snapshot.now_mono_ns, reason_code='ALGO_INVALID_RETURN_TYPE',
+                )
+                return ValidatedProposal(False, 'ALGO_INVALID_RETURN_TYPE', detail=type(proposal).__name__)
+
+            validated = validate_execution_proposal(snapshot, proposal)
+            self.metrics.record_proposal(
+                snapshot.target_id,
+                snapshot.target_revision,
+                accepted=validated.accepted,
+                candidate_price=proposal.candidate_limit_price,
+                accepted_price=validated.limit_price,
+                cumulative_release_qty=proposal.cumulative_release_qty,
+                urgency=proposal.urgency,
+                reason_code=validated.reason_code,
+            )
+            if not validated.accepted and validated.reason_code in _PROTOCOL_FAULT_REASONS:
+                fault_detail = f'{validated.reason_code}: {validated.detail or ""}'.strip(': ')
+                self._faulted_plans[plan_key] = fault_detail
+                self.metrics.mark_faulted(
+                    snapshot.target_id, snapshot.target_revision,
+                    now_mono_ns=snapshot.now_mono_ns, reason_code=validated.reason_code,
+                )
+                _LOGGER.warning(
+                    'Algorithm execution engine returned malformed proposal for %s (%s rev %s): %s',
+                    snapshot.contract_id, snapshot.target_id, snapshot.target_revision, fault_detail,
+                )
+            self._last_eval_summary[snapshot.contract_id] = {
+                'target_id': snapshot.target_id,
+                'target_revision': snapshot.target_revision,
+                'accepted': validated.accepted,
+                'reason_code': validated.reason_code,
+                'urgency': validated.urgency,
+                'price_intent': validated.price_intent,
+                'limit_price': validated.limit_price,
+                'release_qty': validated.release_qty,
+                'elapsed_ms': round(elapsed_ms, 3),
+            }
+            return validated
         except Exception as exc:
             detail = f'{type(exc).__name__}: {exc}'
             self._faulted_plans[plan_key] = detail
-            self.metrics.mark_faulted(
-                snapshot.target_id, snapshot.target_revision,
-                now_mono_ns=snapshot.now_mono_ns, reason_code='ALGO_RUNTIME_EXCEPTION',
-            )
+            try:
+                self.metrics.mark_faulted(
+                    snapshot.target_id, snapshot.target_revision,
+                    now_mono_ns=snapshot.now_mono_ns, reason_code='ALGO_RUNTIME_EXCEPTION',
+                )
+            except Exception:
+                pass
             _LOGGER.warning(
                 'Algorithm execution engine raised an exception for %s (%s rev %s): %s',
                 snapshot.contract_id, snapshot.target_id, snapshot.target_revision, detail,
             )
             return ValidatedProposal(False, 'ALGO_RUNTIME_EXCEPTION', detail=detail)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        if elapsed_ms > _MAX_PROPOSE_BUDGET_MS:
-            _LOGGER.warning(
-                'Algorithm propose() took %.2fms for %s (budget %.1fms)',
-                elapsed_ms, snapshot.contract_id, _MAX_PROPOSE_BUDGET_MS,
-            )
-
-        if not isinstance(proposal, ExecutionProposal):
-            self._faulted_plans[plan_key] = f'Unexpected return type {type(proposal).__name__}'
-            self.metrics.mark_faulted(
-                snapshot.target_id, snapshot.target_revision,
-                now_mono_ns=snapshot.now_mono_ns, reason_code='ALGO_INVALID_RETURN_TYPE',
-            )
-            return ValidatedProposal(False, 'ALGO_INVALID_RETURN_TYPE', detail=type(proposal).__name__)
-
-        validated = validate_execution_proposal(snapshot, proposal)
-        self.metrics.record_proposal(
-            snapshot.target_id,
-            snapshot.target_revision,
-            accepted=validated.accepted,
-            candidate_price=proposal.candidate_limit_price,
-            accepted_price=validated.limit_price,
-            cumulative_release_qty=proposal.cumulative_release_qty,
-            urgency=proposal.urgency,
-            reason_code=validated.reason_code,
-        )
-        self._last_eval_summary[snapshot.contract_id] = {
-            'target_id': snapshot.target_id,
-            'target_revision': snapshot.target_revision,
-            'accepted': validated.accepted,
-            'reason_code': validated.reason_code,
-            'urgency': validated.urgency,
-            'price_intent': validated.price_intent,
-            'limit_price': validated.limit_price,
-            'release_qty': validated.release_qty,
-            'elapsed_ms': round(elapsed_ms, 3),
-        }
-        return validated

@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Output,
     [ValidateSet('CachedTest','ReleaseClean')][string]$BuildMode = 'CachedTest',
     [string]$PerformanceReport,
-    [switch]$CleanCache
+    [switch]$CleanCache,
+    [switch]$IncludeAlgoExecution
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
@@ -15,8 +16,14 @@ if (Test-Path -LiteralPath $destination) { throw 'Choose a new base-bundle outpu
 & $interpreter -I -c "import importlib.metadata as m,struct,sys; assert sys.platform=='win32' and sys.version_info[:2]==(3,13) and struct.calcsize('P')==8; assert all(m.version(name)==value for name,value in {'pyinstaller':'6.22.3','PySide6':'6.8.2.1','tqsdk':'3.10.5','jsonschema':'4.26.0','referencing':'0.37.0'}.items())"
 if ($LASTEXITCODE -ne 0) { throw 'The portable build needs the documented Windows x64 build environment.' }
 
+$includeAlgo = $IncludeAlgoExecution.IsPresent -or (@('1','true','yes','on') -contains ([string]$env:ONLINE_TRADER_INCLUDE_ALGO_EXECUTION).Trim().ToLowerInvariant())
+$algoFlag = if ($includeAlgo) { '1' } else { '0' }
+if ($includeAlgo -and -not (Test-Path -LiteralPath (Join-Path $project 'optional/algo_execution/src/online_trader_algo_execution/__init__.py') -PathType Leaf)) {
+    throw 'IncludeAlgoExecution was requested, but optional/algo_execution/src/online_trader_algo_execution is missing.'
+}
+
 $cacheRoot = Join-Path $project 'output/build-cache/pyinstaller'
-$fingerprintText = (& $interpreter -I -c "import hashlib,importlib.metadata as m,pathlib,platform,sys; p=pathlib.Path(sys.argv[1]); values=[platform.platform(),sys.executable,sys.version,m.version('pyinstaller'),m.version('PySide6'),m.version('tqsdk'),hashlib.sha256(p.read_bytes()).hexdigest(),'v1']; print(hashlib.sha256(chr(0).join(values).encode()).hexdigest()[:20])" (Join-Path $release 'OnlineTrader.spec'))
+$fingerprintText = (& $interpreter -I -c "import hashlib,importlib.metadata as m,pathlib,platform,sys; p=pathlib.Path(sys.argv[1]); values=[platform.platform(),sys.executable,sys.version,m.version('pyinstaller'),m.version('PySide6'),m.version('tqsdk'),hashlib.sha256(p.read_bytes()).hexdigest(),'algo=' + sys.argv[2],'v2']; print(hashlib.sha256(chr(0).join(values).encode()).hexdigest()[:20])" (Join-Path $release 'OnlineTrader.spec') $algoFlag)
 if ($LASTEXITCODE -ne 0) { throw 'Cannot calculate the PyInstaller environment fingerprint.' }
 $cache = Join-Path $cacheRoot ("win-x64-py313-" + $fingerprintText)
 if ($CleanCache -and (Test-Path -LiteralPath $cache)) {
@@ -44,13 +51,17 @@ try {
     $buildLog = if ($PerformanceReport) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PerformanceReport) + '.pyinstaller.log' } else { Join-Path $staging 'pyinstaller.log' }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $buildLog) | Out-Null
     $previousErrorAction = $ErrorActionPreference
+    $previousAlgoEnv = $env:ONLINE_TRADER_INCLUDE_ALGO_EXECUTION
     $ErrorActionPreference = 'Continue'
+    $env:ONLINE_TRADER_INCLUDE_ALGO_EXECUTION = $algoFlag
     try {
         & $interpreter -I -m PyInstaller --noconfirm --workpath $workPath --distpath (Join-Path $staging 'dist') (Join-Path $release 'OnlineTrader.spec') 2>&1 | Tee-Object -FilePath $buildLog
         $pyinstallerExit = $LASTEXITCODE
     }
     finally {
         $ErrorActionPreference = $previousErrorAction
+        if ($null -eq $previousAlgoEnv) { Remove-Item Env:ONLINE_TRADER_INCLUDE_ALGO_EXECUTION -ErrorAction SilentlyContinue }
+        else { $env:ONLINE_TRADER_INCLUDE_ALGO_EXECUTION = $previousAlgoEnv }
     }
     if ($pyinstallerExit -ne 0) { throw "Portable freeze failed. Inspect $buildLog" }
     $bundle = Join-Path $staging 'dist/OnlineTrader'
@@ -64,12 +75,12 @@ try {
     $logText = Get-Content -Raw -LiteralPath $buildLog
     $analysisRebuilt = $logText -match '(?im)Building Analysis|Building because .*changed|Analysis-00\.toc is non existent'
     $cacheStatus = if ($BuildMode -eq 'ReleaseClean') { 'FORCED_CLEAN' } elseif (-not $analysisBefore) { 'COLD' } elseif ($analysisRebuilt) { 'SOURCE_INVALIDATED' } else { 'WARM_HIT' }
-    @{schema_version='ONLINE_TRADER_BASE_BUILD/1'; version=$version; build_mode=$BuildMode; cache_key=$fingerprintText; cache_status=$cacheStatus; duration_seconds=[Math]::Round($stopwatch.Elapsed.TotalSeconds,3); deliverable=$false} | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $bundle 'base-build-manifest.json')
+    @{schema_version='ONLINE_TRADER_BASE_BUILD/1'; version=$version; build_mode=$BuildMode; include_algo_execution=$includeAlgo; cache_key=$fingerprintText; cache_status=$cacheStatus; duration_seconds=[Math]::Round($stopwatch.Elapsed.TotalSeconds,3); deliverable=$false} | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $bundle 'base-build-manifest.json')
     Move-Item -LiteralPath $bundle -Destination $destination
     if ($PerformanceReport) {
         $reportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PerformanceReport)
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $reportPath) | Out-Null
-        @{schema_version='ONLINE_TRADER_BUILD_PERFORMANCE/1'; mode=$BuildMode; cache_key=$fingerprintText; cache_status=$cacheStatus; analysis_existed_before=$analysisBefore; analysis_rebuilt=$analysisRebuilt; total_seconds=[Math]::Round($stopwatch.Elapsed.TotalSeconds,3); pyinstaller_log=$buildLog; result='PASS'} | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $reportPath
+        @{schema_version='ONLINE_TRADER_BUILD_PERFORMANCE/1'; mode=$BuildMode; include_algo_execution=$includeAlgo; cache_key=$fingerprintText; cache_status=$cacheStatus; analysis_existed_before=$analysisBefore; analysis_rebuilt=$analysisRebuilt; total_seconds=[Math]::Round($stopwatch.Elapsed.TotalSeconds,3); pyinstaller_log=$buildLog; result='PASS'} | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $reportPath
     }
 }
 finally {

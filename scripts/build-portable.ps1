@@ -8,7 +8,8 @@ param(
     [string]$UpdateHost,
     [int]$UpdateProjectId,
     [string]$UpdateChannel,
-    [string]$UpdateReadTokenFile
+    [string]$UpdateReadTokenFile,
+    [switch]$IncludeAlgoExecution
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
@@ -38,7 +39,7 @@ $staging = Join-Path $parent ('.online-trader-release-' + [Guid]::NewGuid().ToSt
 $base = Join-Path $staging 'base'
 New-Item -ItemType Directory -Path $staging | Out-Null
 try {
-    & (Join-Path $PSScriptRoot 'freeze-portable.ps1') -Python $interpreter -Output $base -BuildMode ReleaseClean -PerformanceReport (Join-Path $evidence 'build-performance.json')
+    & (Join-Path $PSScriptRoot 'freeze-portable.ps1') -Python $interpreter -Output $base -BuildMode ReleaseClean -PerformanceReport (Join-Path $evidence 'build-performance.json') -IncludeAlgoExecution:$IncludeAlgoExecution
     if ($LASTEXITCODE -ne 0) { throw "Portable freeze failed. Inspect $evidence" }
     $preflightDocument = Get-Content -Raw -LiteralPath $preflight | ConvertFrom-Json
     $baseManifestPath = Join-Path $base 'base-build-manifest.json'

@@ -372,6 +372,118 @@ class DsvSdkAdapterMorningOpenTests(unittest.TestCase):
         self.assertEqual(market_with_bar["morning_open_price"], "3520")
         self.assertEqual(market_with_bar["ticks"][0]["open"], "3500")
 
+    def test_night_had_open_fill_ignores_prior_day_carryover_and_tracks_current_night_open_trade(self):
+        from pathlib import Path
+        import tempfile
+        from online_trader.dsv_runtime.controller import ExplicitOrderController
+        from online_trader.dsv_runtime.runner import DsvSession, initial_state
+        from online_trader.dsv_storage.journal import Journal
+
+        contract = "SHFE.rb2701"
+        day1 = "2026-11-09"
+        day2 = "2026-11-10"
+        state = initial_state(day1, [contract])
+        row = state["symbols"][contract]
+        row["night_had_open_fill"] = True
+        row["position"] = {
+            "id": "pos-carry",
+            "target_id": "target-carry",
+            "target_revision": 1,
+            "contract_id": contract,
+            "direction": "LONG",
+            "quantity": 1,
+            "owned": 1,
+            "entry_filled": 1,
+            "entry_notional": "3500",
+            "theory": "3500",
+            "cap": "3510",
+            "stop": "20",
+            "profit": "50",
+            "mode": "ACTIVE",
+            "order_ms": 0,
+            "submitted_at": str(datetime(2026, 11, 9, 1, 5, tzinfo=timezone.utc).timestamp()),
+            "context_at": str(datetime(2026, 11, 9, 1, 5, tzinfo=timezone.utc).timestamp()),
+            "children": [],
+            "entry_stopped": False,
+            "peak": "3500",
+            "protected": False,
+            "half_stage": 0,
+            "exit_target": None,
+            "open_day": day1,
+            "fills": [{
+                "event_seq": 1,
+                "contract_id": contract,
+                "child_order_id": "child-day1",
+                "direction": "LONG",
+                "trade_key": [day1, "ord-1", "trd-1"],
+                "trading_day": day1,
+                "quantity": 1,
+                "price": "3500",
+                "effect": "OPEN",
+                "offset_kind": "OPEN",
+            }],
+        }
+
+        runtime = DsvSession.__new__(DsvSession)
+        runtime._trade = load_confirmed_baseline()[0].to_settings()["trade"]
+        runtime._trade.update(
+            entry_slip_abort=False, protect_80_enabled=False, half_close_enabled=False,
+            stale_force_close_seconds="0", stop_day_on_profit=False,
+        )
+        runtime._sdk_port = None
+        runtime._roll_day(state, day2)
+        row = state["symbols"][contract]
+        self.assertFalse(row["night_had_open_fill"])
+        self.assertIsNotNone(row["position"])
+
+        # Enter day2 night session with carryover position from day1 -> must stay False!
+        night_market = {
+            "contract_id": contract,
+            "session_open": "2026-11-09T13:00:00Z",  # 21:00 Beijing (night session of day2)
+            "session_close": "2026-11-09T15:00:00Z",
+            "tick": {
+                "native_time": "2026-11-09T13:05:00Z",
+                "last": "3505", "bid1": "3504", "ask1": "3505",
+                "day_high": "3510", "day_low": "3495",
+                "lower_limit": "3200", "upper_limit": "3800", "tick_size": "1",
+            },
+        }
+        frame = {"wall_time": "2026-11-09T13:05:00Z", "monotonic_ms": "1000"}
+        spec = {"open_offset": "55", "stop_offset": "20", "profit_offset": "50",
+                "half_close_ratio": "0.4", "hysteresis_points": "0", "order_volume": 1}
+        runtime._maintain_position(row, row["position"], night_market, frame, spec, trading_day=day2)
+        self.assertFalse(row["night_had_open_fill"])
+
+        # Contrast: a genuine night OPEN fill on day2 sets night_had_open_fill=True immediately on trade accept
+        with tempfile.TemporaryDirectory() as tmp:
+            scope = {"account_key": "DEV:night-fill", "provider": "OFFLINE", "trading_day": day2}
+            state2 = initial_state(day2, [contract])
+            journal = Journal(Path(tmp) / "journal.sqlite", scope, state2)
+            try:
+                ctrl = ExplicitOrderController(scope, journal, SimpleNamespace())
+                row2 = state2["symbols"][contract]
+                row2["position"] = row["position"] | {
+                    "id": "pos-night2", "owned": 0, "entry_filled": 0, "entry_notional": "0",
+                    "open_day": day2, "fills": [], "children": [],
+                }
+                effect = ctrl.new_order(state2, row2["position"], night_market, "OPEN", 1, "3505", "OPEN")
+                child_id = effect["child_order_id"]
+                state2["orders"][child_id].update(send_state="NATIVE_SEEN", native_id="nat-night-1")
+                night_fill_ns = int(datetime(2026, 11, 9, 13, 10, tzinfo=timezone.utc).timestamp()) * 10**9
+                ctrl.accept_native(state2, [{
+                    "kind": "TRADE",
+                    "child_order_id": child_id,
+                    "native_order_id": "nat-night-1",
+                    "native_trade_id": "trd-night-1",
+                    "quantity": 1,
+                    "price": "3505",
+                    "trading_day": day2,
+                    "source_time_ns": str(night_fill_ns),
+                }])
+                self.assertTrue(row2["night_had_open_fill"])
+            finally:
+                journal.close()
+
 
 if __name__ == "__main__":
     unittest.main()

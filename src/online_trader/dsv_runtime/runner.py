@@ -1,7 +1,7 @@
 """Replay native batches through one account owner and one fact store."""
 
 import copy
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 import logging
@@ -1745,7 +1745,10 @@ class DsvSession:
                     state, position, market, frame, pos_spec, timing=timing, trade=pos_trade)
                 if wait is not None:
                     return [wait]
-            return self._maintain_position(row, position, market, frame, pos_spec, timing=timing, trade=pos_trade)
+            return self._maintain_position(
+                row, position, market, frame, pos_spec,
+                timing=timing, trade=pos_trade, trading_day=state['trading_day'],
+            )
         if any(order['contract_id'] == market['contract_id'] and not terminal(order)
                and not order.get('convergence_order') for order in state['orders'].values()):
             return [{'reason': 'UNRESOLVED_PRIOR_CHILD', 'rule_ids': ['I02']}]
@@ -1916,9 +1919,41 @@ class DsvSession:
                 timing.arm(row, 'stop_cooldown', market['contract_id'], cooldown)
         row['last_stop'] = {'direction': position['direction'], 'theory': position['theory'], 'until': until}
 
-    def _maintain_position(self, row, position, market, frame, spec, *, timing=None, trade=None):
+    @staticmethod
+    def _has_current_day_night_open_fill(position, market, trading_day):
+        if not is_night_session(_utc(market['session_open'])):
+            return False
+        fills = position.get('fills') or ()
+        open_fills = [fill for fill in fills if fill.get('effect') == 'OPEN']
+        if open_fills:
+            for fill in open_fills:
+                if trading_day is not None and fill.get('trading_day') != trading_day:
+                    continue
+                stamp = fill.get('source_time_ns')
+                if stamp is None or isinstance(stamp, bool):
+                    return True
+                try:
+                    ns = int(stamp)
+                except (TypeError, ValueError):
+                    return True
+                if ns <= 0:
+                    return True
+                sec, rem = divmod(ns, 1_000_000_000)
+                fill_utc = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
+                    seconds=sec, microseconds=rem // 1000
+                )
+                if is_night_session(fill_utc):
+                    return True
+            return False
+        if not position.get('entry_filled'):
+            return False
+        if trading_day is not None and position.get('open_day') != trading_day:
+            return False
+        return True
+
+    def _maintain_position(self, row, position, market, frame, spec, *, timing=None, trade=None, trading_day=None):
         trade = self._trade if trade is None else trade
-        if position['entry_filled'] and not row.get('night_had_open_fill') and is_night_session(_utc(market['session_open'])):
+        if not row.get('night_had_open_fill') and self._has_current_day_night_open_fill(position, market, trading_day):
             row['night_had_open_fill'] = True
         if timing and position['owned']:
             close = self._timed_close(row, position, market, frame, timing)
