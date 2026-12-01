@@ -1,0 +1,1546 @@
+"""Fault-injection lifecycle tests for second-round audit PR 1, PR 2, and PR 3.
+
+Covers all 12 lifecycle & fault-injection scenarios:
+1. SDK creates synthetic local order placeholder then throws -> UNKNOWN without Runtime fault.
+2. Cross-trading-day abnormal order -> forbids auto/ordinary release, surfaces manual review,
+   and recovers cleanly via controlled operator Scheme A manual resolution (both open-position
+   and already-filled broker outcomes).
+3. Trade connection reconnect during/after reconcile probe -> invalidates stale absence evidence
+   at commit time; bare provenance-less absent sets fail closed.
+4. Probe discovers order on broker then process restarts on persistent Journal -> positive
+   evidence survives restart and permanently vetoes confirm_absent.
+5. Independent SDK login blocks during operator RECONCILE -> non-blocking single-flight,
+   healthy contract continues stop-loss without interruption.
+6. Scheduled close fires on healthy contract while operator RECONCILE probe is blocked.
+7. Operator RECONCILE during night-session rollover and untrusted clock uses dynamic
+   trading_day resolution and day_held protection consistently.
+8. Historical cancel risk refusal does not block auto-retry after manual cancel succeeds;
+   fail-closed cancel feedback fallback returns UNKNOWN; local market-phase refusal does
+   not trigger 5s cooldown or reset retry timer; monotonic clock resists UTC jumps.
+9. Late broker ack or presence after negative reconciliation triggers explicit E_DSV_NATIVE_FACT
+   conflict (classified PERSISTENT_DISARM).
+10. All configured contracts simultaneously isolated -> account not reported READY/synchronized,
+    recovery_required=True and maintenance blocked.
+11. Partial fill followed by lost remaining order -> preserves exact owned qty and remaining
+    reservation, forbids negative reconciliation, and settles accurately on late fill.
+12. Background probe exception, timeout abandonment, and owner.close() never permanently
+    occupy the single-flight probe slot or leak stale results.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import time
+from types import SimpleNamespace
+import unittest
+
+from online_trader.configuration.baseline import load_confirmed_baseline
+from online_trader.configuration.dsv import DsvProfile
+from online_trader.contracts.codec import payload_hash
+from online_trader.contracts.validation import validate_message
+from online_trader.desktop.workbench_ui.home_attention import attention_summary
+from online_trader.dsv_runtime.controller import CancelNotAttempted, cross_day_unresolved_orders, terminal
+from online_trader.dsv_runtime.runner import DsvSession
+from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
+from online_trader.dsv_runtime.standalone_owner import (
+    StandaloneDsvOwner,
+    _classify_cancel_outcome,
+    _summarize_cancel_command_reason,
+)
+from online_trader.dsv_runtime.standalone_projection import projection_batch, workbench_view
+from online_trader.errors import TraderError
+from online_trader.runtime.maintenance_policy import evaluate_responsibility
+from online_trader.runtime.owner_tick import classify_owner_tick_error
+from online_trader.runtime.startup_metadata import SDK_VERSION
+from online_trader.scheduling.calendar import TradingCalendar
+from online_trader.scheduling.clock import ClockSample, utc_text
+
+
+CONTRACT_A = 'DCE.p2701'
+CONTRACT_B = 'DCE.m2701'
+DAY_1 = '2026-11-13'
+DAY_2 = '2026-11-16'
+BEIJING = timezone(timedelta(hours=8))
+
+
+class _FaultClock:
+    def __init__(self, utc: str, monotonic_ms: int = 10_000, *, protection_ready: bool = True):
+        self.utc = datetime.fromisoformat(utc)
+        self.monotonic_ms = monotonic_ms
+        self._protection_ready = protection_ready
+        self._epoch = 'a' * 32
+
+    def capture(self) -> ClockSample:
+        return ClockSample(utc_text(self.utc), str(self.monotonic_ms * 1_000_000), self._epoch)
+
+    def protection_ready(self) -> bool:
+        return self._protection_ready
+
+    def entry_ready(self) -> bool:
+        return self._protection_ready
+
+    def set_protection_ready(self, ready: bool) -> None:
+        self._protection_ready = bool(ready)
+
+    def advance(self, milliseconds: int) -> None:
+        self.utc += timedelta(milliseconds=milliseconds)
+        self.monotonic_ms += milliseconds
+
+    def advance_to(self, iso_utc: str) -> None:
+        target = datetime.fromisoformat(iso_utc)
+        delta_ms = int((target - self.utc).total_seconds() * 1000)
+        self.utc = target
+        self.monotonic_ms += max(1, delta_ms)
+
+    def jump_utc_only(self, seconds: int) -> None:
+        self.utc += timedelta(seconds=seconds)
+
+
+class _FaultSdkDouble:
+    """SDK double with realistic insert_order fault injection (synthetic local order + raise)."""
+
+    def __init__(self, contracts: tuple[str, ...] = (CONTRACT_A, CONTRACT_B)):
+        self.quotes = {}
+        self.klines = {}
+        self.positions = {}
+        for cid in contracts:
+            self.quotes[cid] = SimpleNamespace(
+                datetime='',
+                expired=False,
+                last_price=1055.0,
+                highest=1088.0,
+                lowest=1020.0,
+                bid_price1=1054.0,
+                ask_price1=1055.0,
+                price_tick=1.0,
+                lower_limit=900.0,
+                upper_limit=1200.0,
+                volume_multiple=10,
+                margin=1000,
+            )
+            self.klines[cid] = SimpleNamespace(iloc=[{'datetime': 0}])
+            self.positions[cid] = SimpleNamespace(
+                pos_long=0,
+                pos_long_today=0,
+                pos_long_his=0,
+                pos_short=0,
+                pos_short_today=0,
+                pos_short_his=0,
+                margin=0,
+            )
+        self.funds = SimpleNamespace(
+            available=500000,
+            balance=500000,
+            margin=0,
+            frozen_margin=0,
+            risk_ratio=0,
+        )
+        self.orders: dict[str, SimpleNamespace] = {}
+        self.trades: dict[str, SimpleNamespace] = {}
+        self.calls: list[tuple] = []
+        self.cancel_calls: list[str] = []
+        self.insert_fault_hook = None
+        self.cancel_fault_hook = None
+
+    def update_quote(
+        self,
+        contract_id: str,
+        iso_utc: str,
+        *,
+        last: float | None = None,
+        lowest: float | None = None,
+        highest: float | None = None,
+    ) -> None:
+        q = self.quotes[contract_id]
+        dt = datetime.fromisoformat(iso_utc)
+        q.datetime = dt.astimezone(BEIJING).strftime('%Y-%m-%d %H:%M:%S.%f')
+        if last is not None:
+            q.last_price = last
+            q.ask_price1 = last
+            q.bid_price1 = last - q.price_tick
+        if lowest is not None:
+            q.lowest = lowest
+        if highest is not None:
+            q.highest = highest
+        self.klines[contract_id].iloc[0]['datetime'] = int(dt.timestamp()) // 60 * 60 * 10**9
+
+    def wait_update(self, deadline=None):
+        return True
+
+    def get_quote(self, code):
+        return self.quotes[code]
+
+    def get_kline_serial(self, code, _seconds, data_length=500):
+        return self.klines[code]
+
+    def get_position(self, code=None, account=None):
+        if code is None:
+            return dict(self.positions)
+        return self.positions[code]
+
+    def get_account(self, account=None):
+        return self.funds
+
+    def get_order(self, account=None):
+        return self.orders
+
+    def get_trade(self, account=None):
+        return self.trades
+
+    def insert_order(self, *, symbol, direction, offset, volume, limit_price, order_id, account=None, **_kw):
+        self.calls.append((symbol, direction, offset, volume, limit_price, order_id))
+        exchange, instrument = symbol.split('.', 1)
+        self.orders[order_id] = SimpleNamespace(
+            order_id=order_id,
+            exchange_id=exchange,
+            instrument_id=instrument,
+            direction=direction,
+            offset=offset,
+            volume_orign=volume,
+            volume_left=volume,
+            limit_price=float(limit_price),
+            status='ALIVE',
+            is_error=False,
+            insert_date_time=0,
+            _this_session=True,
+            exchange_order_id='',
+            last_msg='',
+        )
+        if callable(self.insert_fault_hook):
+            self.insert_fault_hook(symbol=symbol, offset=offset, order_id=order_id, order_obj=self.orders[order_id])
+        return self.orders[order_id]
+
+    def cancel_order(self, order_id, account=None):
+        self.cancel_calls.append(order_id)
+        if callable(self.cancel_fault_hook):
+            return self.cancel_fault_hook(order_id)
+        return self.orders.get(order_id)
+
+
+def _profile(contracts: tuple[str, ...] = (CONTRACT_A, CONTRACT_B), *, close_before_seconds: int = 30) -> DsvProfile:
+    settings = load_confirmed_baseline()[0].to_settings()
+    settings['trade'].update(
+        {
+            'continuation_entry': False,
+            'no_chase_after_act': False,
+            'passive_entry_first': False,
+            'max_quote_age_seconds': 60,
+            'entry_confirm_timeout': 120,
+            'stale_force_close_seconds': 0,
+            'close_before_seconds': close_before_seconds,
+            'no_open_after_open': False,
+            'participate_auction': True,
+        }
+    )
+    template = dict(settings['symbols'][0])
+    symbols = []
+    for cid in contracts:
+        row = dict(template)
+        row.update(
+            {
+                'name': cid,
+                'code': cid,
+                'order_volume': 5,
+                'open_offset': 40,
+                'stop_offset': 10,
+                'profit_offset': 20,
+            }
+        )
+        symbols.append(row)
+    settings['symbols'] = symbols
+    return DsvProfile.from_settings(settings)
+
+
+def _calendar(
+    contracts: tuple[str, ...] = (CONTRACT_A, CONTRACT_B),
+    *,
+    force_close_at_end: bool = False,
+    with_night_rollover: bool = False,
+) -> TradingCalendar:
+    sessions = [
+        {
+            'session_id': f'day-{DAY_1}',
+            'trading_day': DAY_1,
+            'open_utc': f'{DAY_1}T01:00:00Z',
+            'close_utc': f'{DAY_1}T07:00:00Z',
+            'is_opening_session': True,
+            'force_close_at_end': force_close_at_end,
+        },
+    ]
+    if with_night_rollover:
+        sessions.append(
+            {
+                'session_id': f'night-{DAY_2}',
+                'trading_day': DAY_2,
+                'open_utc': f'{DAY_1}T13:00:00Z',
+                'close_utc': f'{DAY_1}T15:00:00Z',
+                'is_opening_session': True,
+                'force_close_at_end': False,
+            }
+        )
+    sessions.append(
+        {
+            'session_id': f'day-{DAY_2}',
+            'trading_day': DAY_2,
+            'open_utc': f'{DAY_2}T01:00:00Z',
+            'close_utc': f'{DAY_2}T07:00:00Z',
+            'is_opening_session': not with_night_rollover,
+            'force_close_at_end': force_close_at_end,
+        }
+    )
+    return TradingCalendar.from_record(
+        {
+            'schema_version': 'TRADING_CALENDAR/1',
+            'calendar_id': 'audit-round2',
+            'calendar_version': '1',
+            'complete': True,
+            'coverage_from_utc': f'{DAY_1}T00:00:00Z',
+            'coverage_to_utc': f'{DAY_2}T10:00:00Z',
+            'contracts': [{'contract_id': cid, 'sessions': sessions} for cid in contracts],
+        }
+    )
+
+
+class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
+    def _make_env(
+        self,
+        *,
+        contracts: tuple[str, ...] = (CONTRACT_A, CONTRACT_B),
+        broker_snapshot_probe=None,
+        force_close_at_end: bool = False,
+        with_night_rollover: bool = False,
+        account_key: str = 'DEV:audit-round2',
+    ):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db_path = Path(tmp.name) / 'journal.sqlite'
+        clock = _FaultClock(f'{DAY_1}T01:10:00+00:00')
+        api = _FaultSdkDouble(contracts)
+        for cid in contracts:
+            api.update_quote(cid, clock.utc.isoformat(), last=1055.0, lowest=1020.0, highest=1088.0)
+        profile = _profile(contracts)
+        calendar = _calendar(
+            contracts,
+            force_close_at_end=force_close_at_end,
+            with_night_rollover=with_night_rollover,
+        )
+        adapter = DsvSdkAdapter(
+            api,
+            SimpleNamespace(name='offline-acct'),
+            account_key=account_key,
+            profile=profile,
+            calendar=calendar,
+            sdk_version=SDK_VERSION,
+            clock=clock,
+            owner_mode='STANDALONE',
+            broker_snapshot_probe=broker_snapshot_probe,
+        )
+        self.addCleanup(adapter.close)
+        session = DsvSession(
+            db_path,
+            account_key=account_key,
+            provider='OFFLINE',
+            trading_day=DAY_1,
+            profile=profile,
+            port=adapter,
+        )
+        self.addCleanup(session.close)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        adapter.command(session, {'id': 'cmd-start', 'action': 'START'})
+        return db_path, clock, api, adapter, session, profile, calendar
+
+    @staticmethod
+    def _fast_forward(clock: _FaultClock, adapter: DsvSdkAdapter, iso_utc: str) -> None:
+        """Advance simulated time cleanly without injecting an artificial OWNER_SCHEDULING_GAP."""
+        target = datetime.fromisoformat(iso_utc)
+        pre_iso = (target - timedelta(seconds=1)).isoformat()
+        clock.advance_to(pre_iso)
+        adapter._continuity.previous = clock.capture()
+        adapter._continuity.continuous_samples = 2
+        clock.advance(1_000)
+
+    def _fill_order(
+        self,
+        api: _FaultSdkDouble,
+        clock: _FaultClock,
+        oid: str,
+        *,
+        contract_id: str,
+        qty: int,
+        price: float,
+        offset: str,
+        direction: str,
+        finish: bool = True,
+        trade_suffix: str = '1',
+    ) -> None:
+        now_ns = int(clock.utc.timestamp()) * 10**9
+        order_obj = api.orders[oid]
+        if not order_obj.insert_date_time:
+            order_obj.insert_date_time = now_ns
+        order_obj.exchange_order_id = f'ex-{oid}'
+        order_obj.volume_left = max(0, order_obj.volume_left - qty)
+        order_obj.status = 'FINISHED' if (finish or order_obj.volume_left == 0) else 'ALIVE'
+        exchange, instrument = contract_id.split('.', 1)
+        api.trades[f'tr-{oid}-{trade_suffix}'] = SimpleNamespace(
+            trade_id=f'tr-{oid}-{trade_suffix}',
+            order_id=oid,
+            exchange_id=exchange,
+            instrument_id=instrument,
+            direction=direction,
+            offset=offset,
+            price=float(price),
+            volume=qty,
+            trade_date_time=now_ns + 1_000_000,
+        )
+        pos = api.positions[contract_id]
+        if offset == 'OPEN':
+            if direction == 'BUY':
+                pos.pos_long += qty
+                pos.pos_long_today += qty
+            else:
+                pos.pos_short += qty
+                pos.pos_short_today += qty
+        else:
+            if direction == 'SELL':
+                pos.pos_long = max(0, pos.pos_long - qty)
+                pos.pos_long_today = max(0, pos.pos_long_today - qty)
+            else:
+                pos.pos_short = max(0, pos.pos_short - qty)
+                pos.pos_short_today = max(0, pos.pos_short_today - qty)
+
+    def _open_and_fill(self, clock, api, adapter, session, contract_id: str, *, day: str = DAY_1) -> str:
+        clock.advance(1_000)
+        for cid in adapter.contracts:
+            if cid == contract_id:
+                api.update_quote(cid, clock.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
+            else:
+                api.update_quote(cid, clock.utc.isoformat())
+        receipt = adapter.step(session, trading_day=day, complete=True, force_full_round=True)
+        send_effects = [e for e in receipt['effects'] if e['kind'] == 'SEND' and e['contract_id'] == contract_id]
+        self.assertEqual(len(send_effects), 1)
+        child_id = send_effects[0]['child_order_id']
+        oid = adapter.order_id(child_id)
+        self._fill_order(
+            api,
+            clock,
+            oid,
+            contract_id=contract_id,
+            qty=5,
+            price=1061.0,
+            offset='OPEN',
+            direction='BUY',
+        )
+        clock.advance(1_000)
+        for cid in adapter.contracts:
+            api.update_quote(cid, clock.utc.isoformat())
+        adapter.step(session, trading_day=day, complete=True, force_full_round=True)
+        self.assertEqual(session.snapshot()['symbols'][contract_id]['position']['owned'], 5)
+        return child_id
+
+    @staticmethod
+    def _wait_probe_idle(adapter: DsvSdkAdapter, timeout: float = 3.0) -> None:
+        deadline = time.monotonic() + timeout
+        while adapter._local_probe_in_flight and time.monotonic() < deadline:
+            time.sleep(0.005)
+
+    def test_01_unknown_with_sdk_synthetic_local_order_isolates_without_runtime_fault(self):
+        """Scenario 1: insert_order creates local placeholder then raises -> no E_DSV_SDK_FACT, no dup send."""
+        probe_box = {'empty': True}
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(
+            broker_snapshot_probe=lambda: {
+                'order_ids': frozenset(),
+                'trade_order_ids': frozenset(),
+                'trading_day': DAY_1,
+                'account_key': 'DEV:audit-round2',
+                'complete': True,
+                'captured_ns': time.monotonic_ns(),
+            },
+        )
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+
+        # Inject realistic SDK fault: local synthetic order created BEFORE RuntimeError escapes.
+        faulted = {'fired': False}
+
+        def fail_close_after_local_placeholder(*, symbol, offset, order_id, order_obj):
+            if symbol == CONTRACT_A and offset != 'OPEN' and not faulted['fired']:
+                faulted['fired'] = True
+                raise RuntimeError('connection write interrupted after local placeholder creation')
+
+        api.insert_fault_hook = fail_close_after_local_placeholder
+
+        # Trigger stop-loss on CONTRACT_A -> close order becomes UNKNOWN with live synthetic local placeholder!
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        receipt = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_effects = [e for e in receipt['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A]
+        self.assertEqual(len(close_effects), 1)
+        close_child = close_effects[0]['child_order_id']
+        close_oid = adapter.order_id(close_child)
+        self.assertIn(close_oid, api.orders)
+        self.assertEqual(api.orders[close_oid].insert_date_time, 0)
+        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'UNKNOWN')
+
+        # Next step MUST NOT raise E_DSV_SDK_FACT! Must isolate CONTRACT_A only and emit ZERO duplicates.
+        # Reset _last_pump_ns so one-time lazy import of tqsdk inside _sdk_send_refused_before_queue
+        # does not look like a live Owner scheduling stall in market_health.
+        adapter._last_pump_ns = time.monotonic_ns()
+        calls_before = len(api.calls)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1048.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
+        step_rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        snap = session.snapshot()
+        self.assertEqual(snap['orders'][close_child]['send_state'], 'UNKNOWN')
+        self.assertEqual(snap['orders'][close_child]['local_order_id'], close_oid)
+        self.assertEqual((snap.get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
+        self.assertNotIn(CONTRACT_B, snap.get('sync_pending_by_contract') or {})
+        # No duplicate close for CONTRACT_A, while healthy CONTRACT_B still opens normally!
+        a_new = [c for c in api.calls[calls_before:] if c[0] == CONTRACT_A]
+        b_new = [c for c in api.calls[calls_before:] if c[0] == CONTRACT_B]
+        self.assertEqual(a_new, [])
+        self.assertEqual(len(b_new), 1)
+        self.assertEqual(len([e for e in step_rec['effects'] if e['contract_id'] == CONTRACT_B]), 1)
+
+        # Operator RECONCILE via independent broker absence probe cleanly recovers the UNKNOWN placeholder!
+        self._wait_probe_idle(adapter)
+        rec_start = adapter.command(session, {'id': 'cmd-rec-unk', 'action': 'RECONCILE'})
+        self.assertIn(
+            rec_start['decisions'][0]['reason'],
+            {'BROKER_RECONCILE_PROBE_STARTED', 'BROKER_RECONCILE_PROBE_IN_PROGRESS'},
+        )
+        self._wait_probe_idle(adapter)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1048.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        snap_after = session.snapshot()
+        self.assertEqual(snap_after['orders'][close_child]['send_state'], 'DEFINITELY_NOT_SENT')
+        self.assertTrue(terminal(snap_after['orders'][close_child]))
+        self.assertNotIn(CONTRACT_A, snap_after.get('sync_pending_by_contract') or {})
+        # Replacement 5-lot close order was safely emitted for CONTRACT_A!
+        a_closes = [
+            o for o in snap_after['orders'].values() if o['contract_id'] == CONTRACT_A and o['effect'] == 'REDUCE'
+        ]
+        self.assertEqual(len(a_closes), 2)
+        self.assertTrue(probe_box['empty'])
+
+    def test_02_cross_day_abnormal_order_forbids_auto_release_and_recovers_via_scheme_a(self):
+        """Scenario 2: Cross-day UNKNOWN blocks auto/normal RECONCILE, recovers via explicit Scheme A manual resolution."""
+        for broker_filled_yesterday in (False, True):
+            with self.subTest(broker_filled_yesterday=broker_filled_yesterday):
+                acct_key = f'DEV:audit-round2-cross-{int(broker_filled_yesterday)}'
+                _db, clock, api, adapter, session, profile, _cal = self._make_env(
+                    account_key=acct_key,
+                    broker_snapshot_probe=lambda _acct=acct_key: {
+                        'order_ids': frozenset(),
+                        'trade_order_ids': frozenset(),
+                        'trading_day': DAY_2,
+                        'account_key': _acct,
+                        'complete': True,
+                        'captured_ns': time.monotonic_ns(),
+                    },
+                )
+                self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+
+                # Fail close order on DAY_1 -> UNKNOWN with 5-lot reservation.
+                def fail_once(*, symbol, offset, **_kw):
+                    if symbol == CONTRACT_A and offset != 'OPEN':
+                        raise RuntimeError('timeout sending close on day 1')
+
+                api.insert_fault_hook = fail_once
+                clock.advance(1_000)
+                api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+                api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+                rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+                close_child = [
+                    e['child_order_id']
+                    for e in rec['effects']
+                    if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A
+                ][0]
+                api.insert_fault_hook = None
+
+                # Roll to DAY_2: broker daily order/trade books reset!
+                api.orders.clear()
+                api.trades.clear()
+                if broker_filled_yesterday:
+                    api.positions[CONTRACT_A].pos_long = 0
+                    api.positions[CONTRACT_A].pos_long_today = 0
+                    api.positions[CONTRACT_A].pos_long_his = 0
+                else:
+                    api.positions[CONTRACT_A].pos_long = 5
+                    api.positions[CONTRACT_A].pos_long_today = 0
+                    api.positions[CONTRACT_A].pos_long_his = 5
+
+                self._fast_forward(clock, adapter, f'{DAY_2}T01:10:00+00:00')
+                api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1045.0, lowest=1020.0, highest=1061.0)
+                api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0, lowest=1020.0, highest=1088.0)
+                adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+
+                snap_day2 = session.snapshot()
+                self.assertEqual(snap_day2['trading_day'], DAY_2)
+                self.assertFalse(terminal(snap_day2['orders'][close_child]))
+                self.assertEqual((snap_day2.get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
+                self.assertEqual(len(cross_day_unresolved_orders(snap_day2)), 1)
+
+                # Ordinary RECONCILE MUST refuse cross-day release!
+                with self.assertRaises(TraderError) as ctx:
+                    adapter.command(session, {'id': 'cmd-rec-cross-day', 'action': 'RECONCILE'})
+                self.assertEqual(ctx.exception.code, 'E_DSV_SYNC')
+                self.assertIn('跨交易日', str(ctx.exception))
+
+                # Workbench projection & HomeAttention explicitly direct user to cross-day manual resolution.
+                snap_for_view = dict(snap_day2)
+                snap_for_view['scope'] = dict(snap_day2['scope'], runtime_boot_id='boot-cross-day')
+                view = workbench_view(
+                    snap_for_view,
+                    profile=profile,
+                    configuration_revision='1',
+                    projection_inputs={
+                        'profile_hash': profile.content_hash,
+                        'calendar_hash': adapter.calendar.content_hash,
+                        'broker_connected': True,
+                        'adapter_synchronized': True,
+                        'clock_health': None,
+                        'market_health': None,
+                        'reconciliation_probe': adapter.probe_status_summary(),
+                        'schedule_display': None,
+                        'dispatch_market': {
+                            CONTRACT_A: {'long_qty': api.positions[CONTRACT_A].pos_long, 'short_qty': 0},
+                            CONTRACT_B: {'long_qty': 0, 'short_qty': 0},
+                        },
+                        'unconfigured_dispatch_market': {},
+                        'market_details': {},
+                        'minute_bars': {},
+                    },
+                )
+                self.assertTrue(any(b['reason_code'] == 'CROSS_DAY_MANUAL_REVIEW_REQUIRED' for b in view['blocks']))
+                self.assertEqual(len(view['connection']['cross_day_manual_review']), 1)
+                banner = attention_summary(
+                    view,
+                    (),
+                    stale=False,
+                    truncated=False,
+                    issue='',
+                    owner_lifecycle={},
+                    snapshot_age=0,
+                )
+                self.assertIsNotNone(banner)
+                self.assertIn('跨交易日', banner['title'])
+                self.assertFalse(banner['reconcile'])
+
+                # IPC schema validation & StandaloneDsvOwner Scheme A command execution!
+                boot_id = 'boot-cross-day'
+                session._scope['runtime_boot_id'] = boot_id
+                binding = SimpleNamespace(boot_id=boot_id, account_key=acct_key)
+                conn = SimpleNamespace(broker_connected=True, read_only=False, complete=lambda: True)
+                owner = StandaloneDsvOwner(session, adapter, conn, profile, binding, configuration_revision='1')
+
+                # Mismatched expected_order_days MUST fail closed.
+                with self.assertRaises(TraderError):
+                    adapter.command(
+                        session,
+                        {
+                            'id': 'cmd-bad-day-resolve',
+                            'action': 'RESOLVE_CROSS_DAY_ORDERS',
+                            'child_order_ids': [close_child],
+                            'expected_order_days': {close_child: DAY_2},
+                            'operator_confirmed': True,
+                        },
+                    )
+
+                ctx_id = owner.contexts.issue(
+                    'peer-1',
+                    'OPERATOR_COMMAND',
+                    'REQUEST_RECONCILIATION',
+                    acct_key,
+                    revisions=owner.revisions,
+                    kernel_epoch=str(owner.kernel_epoch),
+                )['context_id']
+                msg = {
+                    'protocol_version': '1.0',
+                    'type': 'OperatorCommand',
+                    'message_id': 'msg-cross-day-1',
+                    'connection_id': 'conn-1',
+                    'correlation_id': None,
+                    'account_key': acct_key,
+                    'kernel_boot_id': boot_id,
+                    'sent_at_utc': f'{DAY_2}T01:10:05Z',
+                    'body': {
+                        'command_id': 'cmd-resolve-day1-close',
+                        'context_id': ctx_id,
+                        'operation': 'REQUEST_RECONCILIATION',
+                        'scope': {'scope_type': 'ACCOUNT', 'scope_ids': []},
+                        'parameters': {
+                            'requested_scope': 'FULL_ACCOUNT',
+                            'position_cycle_id': None,
+                            'cross_day_manual_resolve': {
+                                'child_order_ids': [close_child],
+                                'expected_order_days': {close_child: DAY_1},
+                                'operator_confirmed': True,
+                                'resolution_note': 'verified broker statement on day 2',
+                            },
+                        },
+                        'expected_revisions': owner.revisions,
+                        'kernel_epoch': str(owner.kernel_epoch),
+                        'payload_hash': '0' * 64,
+                    },
+                }
+                msg['body']['payload_hash'] = payload_hash(msg)
+                validate_message(msg)
+
+                clock.advance(1_000)
+                api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1045.0)
+                api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+                cmd_receipt = owner.execute_command(msg, 'peer-1').result(timeout=5.0)
+                self.assertEqual(cmd_receipt['status'], 'SUCCEEDED')
+                self.assertIn('跨交易日异常委托已完成人工核对结案', cmd_receipt['reason'])
+
+                snap_resolved = session.snapshot()
+                # Must stay DISARMED, never forge DEFINITELY_NOT_SENT, yet terminal(order) is True & isolation cleared!
+                self.assertFalse(snap_resolved['running'])
+                self.assertEqual(snap_resolved['orders'][close_child]['send_state'], 'UNKNOWN')
+                self.assertTrue(terminal(snap_resolved['orders'][close_child]))
+                self.assertFalse(snap_resolved.get('sync_pending_by_contract'))
+                self.assertTrue(snap_resolved['synchronized'])
+
+                # No new OPEN order may be emitted on DAY_2 while entry_authority stays DISARMED.
+                day2_opens = [
+                    o
+                    for o in snap_resolved['orders'].values()
+                    if o['effect'] == 'OPEN' and o['native_trading_day'] == DAY_2
+                ]
+                self.assertEqual(day2_opens, [])
+
+                if broker_filled_yesterday:
+                    # Position reconciled cleanly to 0 and settled!
+                    self.assertIsNone(snap_resolved['symbols'][CONTRACT_A]['position'])
+                else:
+                    # Existing live position's protective exit immediately unblocks and emits 5-lot close on DAY_2!
+                    day2_closes = [
+                        o
+                        for o in snap_resolved['orders'].values()
+                        if o['contract_id'] == CONTRACT_A
+                        and o['effect'] == 'REDUCE'
+                        and o['native_trading_day'] == DAY_2
+                    ]
+                    self.assertEqual(len(day2_closes), 1)
+                    self.assertEqual(day2_closes[0]['original_qty'], 5)
+
+    def test_03_reconnect_during_reconcile_probe_invalidates_absence_evidence_at_commit(self):
+        """Scenario 3: TD reconnect during probe OR before commit invalidates absence evidence."""
+        probe_entered = Event()
+        probe_release = Event()
+
+        def slow_probe():
+            probe_entered.set()
+            probe_release.wait(timeout=5.0)
+            return {
+                'order_ids': frozenset(),
+                'trade_order_ids': frozenset(),
+                'trading_day': DAY_1,
+                'account_key': 'DEV:audit-round2',
+                'complete': True,
+                'captured_ns': time.monotonic_ns(),
+            }
+
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(broker_snapshot_probe=slow_probe)
+        conn = SimpleNamespace(
+            broker_connected=True,
+            source_epoch=1,
+            td_source_epoch=1,
+            complete=lambda: True,
+            poll_updates=lambda _w: None,
+            last_poll_updated=True,
+        )
+        adapter.connection = conn
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+
+        # Create stale CALL_RETURNED close on CONTRACT_A.
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_child = [
+            e['child_order_id'] for e in rec['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A
+        ][0]
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        adapter._local_order_first_seen[close_child]['first_seen_ns'] -= int(25.0 * 1_000_000_000)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertTrue(probe_entered.wait(timeout=3.0))
+
+        # Promote active probe to OPERATOR_RECONCILE without spawning a second probe.
+        op_rec = adapter.command(session, {'id': 'cmd-rec-promote', 'action': 'RECONCILE'})
+        self.assertEqual(op_rec['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_IN_PROGRESS')
+
+        # Now trade connection reconnects (td_source_epoch advances) while probe is still running!
+        conn.source_epoch = 2
+        conn.td_source_epoch = 2
+        adapter.disconnect(session)
+        probe_release.set()
+        self._wait_probe_idle(adapter)
+
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'CALL_RETURNED')
+
+        # Also directly verify commit-time provenance check rejects stale evidence AND bare explicit_absent!
+        stale_evidence = {
+            'task_id': 'probe-stale',
+            'mode': 'OPERATOR_RECONCILE',
+            'generation': adapter._local_probe_generation,
+            'source_epoch': 1,  # Stale! Current is 2.
+            'adapter_epoch': adapter.epoch,
+            'expected_day': DAY_1,
+            'probe_trading_day': DAY_1,
+            'account_key': 'DEV:audit-round2',
+            'started_ns': time.monotonic_ns(),
+            'captured_ns': time.monotonic_ns(),
+            'completed_ns': time.monotonic_ns(),
+            'candidate_child_ids': frozenset({close_child}),
+        }
+        self.assertEqual(
+            adapter._absent_unknown_orders(
+                session.snapshot(),
+                api.orders,
+                api.trades,
+                [],
+                reconcile=True,
+                snapshot_complete=True,
+                trading_day=DAY_1,
+                reconcile_evidence=stale_evidence,
+            ),
+            [],
+        )
+        self.assertEqual(
+            adapter._absent_unknown_orders(
+                session.snapshot(),
+                api.orders,
+                api.trades,
+                [],
+                reconcile=True,
+                snapshot_complete=True,
+                trading_day=DAY_1,
+                explicit_absent=frozenset({close_child}),
+            ),
+            [],
+        )
+
+    def test_04_broker_presence_persisted_in_journal_survives_process_restart(self):
+        """Scenario 4: Probe finds order -> committed in Journal -> survives restart with fresh Adapter."""
+        probe_state = {'found': True, 'oid': None}
+
+        def probe_fn():
+            return {
+                'order_ids': frozenset({probe_state['oid']})
+                if (probe_state['found'] and probe_state['oid'])
+                else frozenset(),
+                'trade_order_ids': frozenset(),
+                'trading_day': DAY_1,
+                'account_key': 'DEV:audit-round2',
+                'complete': True,
+                'captured_ns': time.monotonic_ns(),
+            }
+
+        db_path, clock, api, adapter, session, profile, calendar = self._make_env(broker_snapshot_probe=probe_fn)
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_child = [
+            e['child_order_id'] for e in rec['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A
+        ][0]
+        close_oid = adapter.order_id(close_child)
+        probe_state['oid'] = close_oid
+
+        # Make stale and let probe find the order on broker, then commit in next step.
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        adapter._local_order_first_seen[close_child]['first_seen_ns'] -= int(25.0 * 1_000_000_000)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self._wait_probe_idle(adapter)
+
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertTrue(session.snapshot()['orders'][close_child].get('broker_presence_observed'))
+
+        # Simulate process crash/restart: close old adapter+session and reopen brand-new instances on SAME Journal!
+        adapter.close()
+        session.close()
+        probe_state['found'] = False  # Subsequent probe returns EMPTY!
+
+        restarted_adapter = DsvSdkAdapter(
+            api,
+            SimpleNamespace(name='offline-acct'),
+            account_key='DEV:audit-round2',
+            profile=profile,
+            calendar=calendar,
+            sdk_version=SDK_VERSION,
+            clock=clock,
+            owner_mode='STANDALONE',
+            broker_snapshot_probe=probe_fn,
+        )
+        self.addCleanup(restarted_adapter.close)
+        restarted_session = DsvSession(
+            db_path,
+            account_key='DEV:audit-round2',
+            provider='OFFLINE',
+            trading_day=DAY_1,
+            profile=profile,
+            port=restarted_adapter,
+        )
+        self.addCleanup(restarted_session.close)
+        # In-memory _probe_found_on_broker is EMPTY after restart, yet durable Journal holds positive presence!
+        self.assertEqual(restarted_adapter._probe_found_set(), set())
+        self.assertTrue(restarted_session.snapshot()['orders'][close_child].get('broker_presence_observed'))
+
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        restarted_adapter.step(restarted_session, trading_day=DAY_1, complete=True, force_full_round=True)
+
+        # RECONCILE MUST immediately veto absence without launching a release!
+        with self.assertRaises(TraderError) as ctx:
+            restarted_adapter.command(restarted_session, {'id': 'cmd-rec-after-restart', 'action': 'RECONCILE'})
+        self.assertEqual(ctx.exception.code, 'E_DSV_SYNC')
+        self.assertIn('柜台已确认委托存在', str(ctx.exception))
+
+        # Direct controller.confirm_absent defense-in-depth MUST also reject with E_DSV_NATIVE_FACT!
+        with self.assertRaises(TraderError) as ctl_ctx:
+            restarted_session._controller.confirm_absent(
+                restarted_session.snapshot(),
+                close_child,
+                frame={'id': 'f-veto', 'sequence': 99, 'trading_day': DAY_1, 'broker_order_snapshot_complete': True},
+            )
+        self.assertEqual(ctl_ctx.exception.code, 'E_DSV_NATIVE_FACT')
+
+    def test_05_slow_reconcile_probe_does_not_block_healthy_contract_stop_loss(self):
+        """Scenario 5: Blocked second SDK login never stalls Owner; healthy CONTRACT_B triggers stop-loss."""
+        probe_entered = Event()
+        probe_release = Event()
+        probe_calls = {'count': 0}
+
+        def hung_login_probe():
+            probe_calls['count'] += 1
+            probe_entered.set()
+            probe_release.wait(timeout=10.0)
+            return {
+                'order_ids': frozenset(),
+                'trade_order_ids': frozenset(),
+                'trading_day': DAY_1,
+                'account_key': 'DEV:audit-round2',
+                'complete': True,
+                'captured_ns': time.monotonic_ns(),
+            }
+
+        self.addCleanup(probe_release.set)
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(broker_snapshot_probe=hung_login_probe)
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_B)
+
+        # Trigger stop-loss on CONTRACT_A (remains stale CALL_RETURNED) while CONTRACT_B holds at 1061.
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_a = [e['child_order_id'] for e in rec['effects'] if e['contract_id'] == CONTRACT_A][0]
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        adapter._local_order_first_seen[close_a]['first_seen_ns'] -= int(25.0 * 1_000_000_000)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertTrue(probe_entered.wait(timeout=3.0))
+
+        # Click RECONCILE twice while probe is blocked: both return non-blockingly with single-flight count == 1!
+        t0 = time.monotonic()
+        r1 = adapter.command(session, {'id': 'cmd-rec-nonblock-1', 'action': 'RECONCILE'})
+        r2 = adapter.command(session, {'id': 'cmd-rec-nonblock-2', 'action': 'RECONCILE'})
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.5)
+        self.assertEqual(r1['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_IN_PROGRESS')
+        self.assertEqual(r2['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_IN_PROGRESS')
+        self.assertEqual(probe_calls['count'], 1)
+
+        # While probe is STILL blocked, CONTRACT_B drops to stop-loss (1050) -> MUST emit close immediately!
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1049.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        b_step = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        b_closes = [
+            e
+            for e in b_step['effects']
+            if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_B and e['native_offset'] != 'OPEN'
+        ]
+        self.assertEqual(len(b_closes), 1)
+        self.assertEqual(b_closes[0]['quantity'], 5)
+
+        probe_release.set()
+        self._wait_probe_idle(adapter)
+
+    def test_06_scheduled_close_fires_for_healthy_contract_while_reconcile_probe_blocked(self):
+        """Scenario 6: Market reaches close_before_seconds while probe is blocked -> healthy contract closes on time."""
+        probe_entered = Event()
+        probe_release = Event()
+
+        def blocked_probe():
+            probe_entered.set()
+            probe_release.wait(timeout=10.0)
+            return {
+                'order_ids': frozenset(),
+                'trade_order_ids': frozenset(),
+                'trading_day': DAY_1,
+                'account_key': 'DEV:audit-round2',
+                'complete': True,
+                'captured_ns': time.monotonic_ns(),
+            }
+
+        self.addCleanup(probe_release.set)
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(
+            broker_snapshot_probe=blocked_probe,
+            force_close_at_end=True,
+        )
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_B)
+
+        # Isolate CONTRACT_A via UNKNOWN close without blocking CONTRACT_B.
+        api.insert_fault_hook = lambda *, symbol, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('send timeout')) if symbol == CONTRACT_A and offset != 'OPEN' else None
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        api.insert_fault_hook = None
+
+        # Isolate & trigger operator reconcile probe (which blocks on probe_release).
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertTrue(probe_entered.wait(timeout=3.0))
+        rec = adapter.command(session, {'id': 'cmd-rec-close-window', 'action': 'RECONCILE'})
+        self.assertEqual(rec['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_IN_PROGRESS')
+
+        # Advance into scheduled close window (06:59:45Z, 15s before 07:00:00Z close_before_seconds=30).
+        self._fast_forward(clock, adapter, f'{DAY_1}T06:59:45+00:00')
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1062.0)
+        close_step = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        b_decisions = [d['reason'] for d in close_step['decisions'] if d.get('contract_id') == CONTRACT_B]
+        self.assertIn('SCHEDULED_CLOSE', b_decisions)
+        b_closes = [
+            e
+            for e in close_step['effects']
+            if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_B and e['native_offset'] != 'OPEN'
+        ]
+        self.assertEqual(len(b_closes), 1)
+        probe_release.set()
+        self._wait_probe_idle(adapter)
+
+    def test_07_reconcile_during_night_rollover_and_untrusted_clock_uses_dynamic_day_and_day_held(self):
+        """Scenario 7: Active RECONCILE uses dynamic trading_day + day_held; never reconciles Day 1 order on Day 2 night."""
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(with_night_rollover=True)
+        conn = SimpleNamespace(
+            broker_connected=True,
+            source_epoch=1,
+            td_source_epoch=1,
+            complete=lambda: True,
+            poll_updates=lambda _w: None,
+            last_poll_updated=True,
+        )
+        adapter.connection = conn
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+
+        # Create UNKNOWN close order on DAY_1.
+        api.insert_fault_hook = lambda *, symbol, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('socket reset')) if symbol == CONTRACT_A and offset != 'OPEN' else None
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_child = [e['child_order_id'] for e in rec['effects'] if e['contract_id'] == CONTRACT_A][0]
+        api.insert_fault_hook = None
+        # Track UNKNOWN at td_source_epoch=1, then simulate broker rollover + TD reconnect into DAY_2 night session!
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+
+        # Part A: Untrusted clock during same-day TD reconnect MUST set day_held=True even on RECONCILE!
+        api.orders.clear()
+        conn.source_epoch = 2
+        conn.td_source_epoch = 2
+        clock.set_protection_ready(False)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        with self.assertRaises(TraderError):
+            adapter.command(session, {'id': 'cmd-rec-clock-untrusted', 'action': 'RECONCILE'})
+        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'UNKNOWN')
+
+        # Part B: Clock recovers right as night session opens for DAY_2 (DAY_1 13:10Z -> trading_day DAY_2).
+        # Active RECONCILE MUST dynamically resolve DAY_2 and refuse to falsely release DAY_1 UNKNOWN!
+        clock.set_protection_ready(True)
+        self._fast_forward(clock, adapter, f'{DAY_1}T13:10:00+00:00')
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        with self.assertRaises(TraderError) as ctx:
+            adapter.command(session, {'id': 'cmd-rec-night-rollover', 'action': 'RECONCILE'})
+        self.assertEqual(ctx.exception.code, 'E_DSV_SYNC')
+        snap = session.snapshot()
+        self.assertEqual(snap['trading_day'], DAY_2)
+        self.assertEqual(snap['orders'][close_child]['send_state'], 'UNKNOWN')
+        self.assertFalse(terminal(snap['orders'][close_child]))
+
+    def test_08_cancel_risk_recovery_fail_closed_feedback_and_monotonic_throttling(self):
+        """Scenario 8: PR 3 fixes (#07 historical risk refusal, #08 fail-closed feedback, #10 monotonic + phase)."""
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        profile = _profile((CONTRACT_A,))
+        cancel_mode = {'action': 'RISK'}
+        dispatched = []
+
+        class _Port:
+            def send(self, effect):
+                return {'ok': True}
+
+            def cancel(self, effect):
+                dispatched.append(effect)
+                if cancel_mode['action'] == 'RISK':
+                    return CancelNotAttempted(
+                        effect['id'],
+                        effect['native_order_id'],
+                        'E_DSV_SDK_CANCEL_RISK',
+                        {'type': 'TqRiskRuleError', 'message': 'risk cancel limit'},
+                    )
+                if cancel_mode['action'] == 'PHASE':
+                    return CancelNotAttempted(
+                        effect['id'],
+                        effect['native_order_id'],
+                        'E_DSV_MARKET_PHASE',
+                        {'type': 'TraderError', 'message': 'auction match'},
+                    )
+                return {'ok': True}
+
+        session = DsvSession(
+            Path(tmp.name) / 'cancel-pr3.sqlite',
+            account_key='DEV:audit-pr3',
+            provider='OFFLINE',
+            trading_day=DAY_1,
+            profile=profile,
+            port=_Port(),
+        )
+        self.addCleanup(session.close)
+        state = session._state
+        state['synchronized'] = True
+        state['monotonic_ms'] = '100000'
+        state['time_sample'] = {'now_utc': f'{DAY_1}T01:16:40Z', 'monotonic_ns': '100000000000'}
+        state['orders']['c-1'] = {
+            'child_order_id': 'c-1',
+            'intent_id': 'i-1',
+            'attempt_id': 'c-1',
+            'position_id': 'p-1',
+            'contract_id': CONTRACT_A,
+            'direction': 'BUY',
+            'native_offset': 'OPEN',
+            'effect': 'OPEN',
+            'original_qty': 2,
+            'filled_qty': 0,
+            'limit_price': '1060',
+            'send_state': 'NATIVE_SEEN',
+            'broker_state': 'ALIVE',
+            'cancel_status': None,
+            'terminal_confirmed': False,
+            'reported_fill_qty': 0,
+            'native_id': 'nat-1',
+            'native_trading_day': DAY_1,
+        }
+        state['orders']['c-phase'] = dict(state['orders']['c-1'], child_order_id='c-phase', native_id='nat-phase')
+        with session._journal.transaction():
+            session._journal.save(state)
+        session._state_digest = None
+
+        # A (#07): First cancel hit E_DSV_SDK_CANCEL_RISK -> auto cancel blocked.
+        r1 = session.command({'id': 'cmd-risk-first', 'action': 'CANCEL', 'child_order_id': 'c-1'})
+        self.assertEqual(r1['decisions'][0]['reason'], 'USER_CANCEL')
+        self.assertTrue(session._controller._is_cancel_risk_blocked(session.snapshot()['orders']['c-1']))
+        self.assertIsNone(session._controller.cancel(session.snapshot()['orders']['c-1'], 'REPRICE'))
+
+        # Manual retry after 6s monotonic succeeds -> clears risk block while preserving historical local_cancel_rejection!
+        session._state['monotonic_ms'] = '106000'
+        session._state['time_sample']['monotonic_ns'] = '106000000000'
+        cancel_mode['action'] = 'OK'
+        r2 = session.command({'id': 'cmd-manual-ok', 'action': 'CANCEL', 'child_order_id': 'c-1'})
+        self.assertEqual(r2['decisions'][0]['reason'], 'USER_CANCEL')
+        snap2 = session.snapshot()
+        self.assertEqual(snap2['orders']['c-1']['local_cancel_rejection']['error_code'], 'E_DSV_SDK_CANCEL_RISK')
+        self.assertEqual(snap2['orders']['c-1']['last_cancel_dispatch']['result'], 'CALL_RETURNED')
+        self.assertFalse(session._controller._is_cancel_risk_blocked(snap2['orders']['c-1']))
+
+        # Auto-retry after another 6s monotonic MUST NOT be blocked by historical risk refusal!
+        auto_effects = session._controller._retry_stale_cancellations(
+            session._state,
+            CONTRACT_A,
+            allow_cancel=True,
+            wall_time=0.0,
+            mono_time=112.0,
+        )
+        self.assertEqual(len(auto_effects), 1)
+        self.assertEqual(auto_effects[0]['child_order_id'], 'c-1')
+
+        # B (#10): Local E_DSV_MARKET_PHASE refusal does NOT enforce 5s cooldown when phase resumes 1s later!
+        cancel_mode['action'] = 'PHASE'
+        session._state['monotonic_ms'] = '200000'
+        r_phase = session.command({'id': 'cmd-phase-1', 'action': 'CANCEL', 'child_order_id': 'c-phase'})
+        self.assertIn(
+            '当前交易阶段不允许撤单',
+            _summarize_cancel_command_reason(
+                r_phase['decisions'],
+                r_phase['effects'],
+                session.snapshot(),
+            ),
+        )
+        self.assertIsNone(session.snapshot()['orders']['c-phase'].get('cancel_throttled_mono_s'))
+        # 1 second later continuous trading resumes -> immediate cancel allowed (no 5s wait)!
+        cancel_mode['action'] = 'OK'
+        session._state['monotonic_ms'] = '201000'
+        r_phase_ok = session.command({'id': 'cmd-phase-2', 'action': 'CANCEL', 'child_order_id': 'c-phase'})
+        self.assertEqual(r_phase_ok['decisions'][0]['reason'], 'USER_CANCEL')
+        self.assertEqual(session.snapshot()['orders']['c-phase']['cancel_status'], 'CALL_RETURNED')
+
+        # UTC clock jumps +60s while monotonic only moves +1s -> MUST remain throttled!
+        session._state['time_sample']['now_utc'] = f'{DAY_1}T01:17:40Z'
+        session._state['monotonic_ms'] = '202000'
+        r_utc_jump = session.command({'id': 'cmd-utc-jump', 'action': 'CANCEL', 'child_order_id': 'c-phase'})
+        self.assertEqual(r_utc_jump['decisions'][0]['reason'], 'CANCEL_AWAITING_NATIVE_RESULT')
+
+        # Retry refused locally by MARKET_PHASE MUST NOT reset existing cancel_throttled_mono_s!
+        orig_mono = session.snapshot()['orders']['c-phase']['cancel_throttled_mono_s']
+        cancel_mode['action'] = 'PHASE'
+        session._state['monotonic_ms'] = '207000'
+        session.command({'id': 'cmd-retry-phase-no-reset', 'action': 'CANCEL', 'child_order_id': 'c-phase'})
+        self.assertEqual(session.snapshot()['orders']['c-phase']['cancel_throttled_mono_s'], orig_mono)
+
+        # C (#08): Fail-closed cancel feedback fallback MUST return UNKNOWN (never SUBMITTED)!
+        cat, _detail = _classify_cancel_outcome(
+            {'reason': 'USER_CANCEL', 'child_order_id': 'c-x'},
+            {'id': 'eff-unmatched', 'cancel_seq': 9},
+            {'cancel_status': 'SEND_POSSIBLE'},
+        )
+        self.assertEqual(cat, 'UNKNOWN')
+        cat_none, _detail = _classify_cancel_outcome(
+            {'reason': 'USER_CANCEL', 'child_order_id': 'c-x'},
+            {'id': 'eff-unmatched', 'cancel_seq': 9},
+            None,
+        )
+        self.assertEqual(cat_none, 'UNKNOWN')
+
+    def test_09_late_broker_ack_after_negative_reconcile_triggers_persistent_conflict(self):
+        """Scenario 9: Late real broker ORDER ack after DEFINITELY_NOT_SENT raises E_DSV_NATIVE_FACT (PERSISTENT_DISARM)."""
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(
+            broker_snapshot_probe=lambda: {
+                'order_ids': frozenset(),
+                'trade_order_ids': frozenset(),
+                'trading_day': DAY_1,
+                'account_key': 'DEV:audit-round2',
+                'complete': True,
+                'captured_ns': time.monotonic_ns(),
+            },
+        )
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_child = [e['child_order_id'] for e in rec['effects'] if e['contract_id'] == CONTRACT_A][0]
+        close_oid = adapter.order_id(close_child)
+
+        # Isolate and reconcile absent -> DEFINITELY_NOT_SENT.
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        adapter._local_order_first_seen[close_child]['first_seen_ns'] -= int(25.0 * 1_000_000_000)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self._wait_probe_idle(adapter)
+        adapter.command(session, {'id': 'cmd-rec-neg', 'action': 'RECONCILE'})
+        self._wait_probe_idle(adapter)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'DEFINITELY_NOT_SENT')
+
+        # Now a LATE real broker ack arrives for that previously negatively reconciled order!
+        calls_before = len(api.calls)
+        now_ns = int(clock.utc.timestamp()) * 10**9
+        api.orders[close_oid].insert_date_time = now_ns
+        api.orders[close_oid].exchange_order_id = 'ex-late-conflict'
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        with self.assertRaises(TraderError) as ctx:
+            adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertEqual(ctx.exception.code, 'E_DSV_NATIVE_FACT')
+        self.assertEqual(classify_owner_tick_error(ctx.exception), 'PERSISTENT_DISARM')
+        # Zero new blind orders sent!
+        self.assertEqual(len(api.calls), calls_before)
+
+    def test_10_all_configured_contracts_isolated_reports_not_synchronized_and_recovery_required(self):
+        """Scenario 10: All configured contracts isolated simultaneously -> never reported READY / synchronized."""
+        _db, clock, api, adapter, session, profile, _cal = self._make_env()
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_B)
+
+        # Inject UNKNOWN on BOTH CONTRACT_A and CONTRACT_B close orders simultaneously!
+        api.insert_fault_hook = lambda *, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('broker write error')) if offset != 'OPEN' else None
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        api.insert_fault_hook = None
+
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1050.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+
+        snap = session.snapshot()
+        self.assertEqual(set((snap.get('sync_pending_by_contract') or {}).keys()), {CONTRACT_A, CONTRACT_B})
+        self.assertFalse(snap['synchronized'])
+        batch = projection_batch(snap)
+        self.assertEqual(batch['records'][0]['kernel_state'], 'RECONCILING')
+
+        boot_id = 'boot-all-iso'
+        session._scope['runtime_boot_id'] = boot_id
+        binding = SimpleNamespace(boot_id=boot_id, account_key='DEV:audit-round2')
+        conn = SimpleNamespace(broker_connected=True, read_only=False, complete=lambda: True)
+        owner = StandaloneDsvOwner(session, adapter, conn, profile, binding, configuration_revision='1')
+        self.assertTrue(owner._make_snapshot()['recovery_required'])
+        resp = evaluate_responsibility(snap)
+        self.assertIn('BROKER_FACTS_INCOMPLETE', resp['blockers'])
+        self.assertFalse(resp['maintenance_allowed'])
+
+    def test_11_partial_fill_then_lost_remaining_order_preserves_exact_position_and_reservation(self):
+        """Scenario 11: 5-lot close partially fills 2 lots then remaining 3 lots disconnect -> exact reservation."""
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(
+            broker_snapshot_probe=lambda: {
+                'order_ids': frozenset(),
+                'trade_order_ids': frozenset(),
+                'trading_day': DAY_1,
+                'account_key': 'DEV:audit-round2',
+                'complete': True,
+                'captured_ns': time.monotonic_ns(),
+            },
+        )
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_child = [e['child_order_id'] for e in rec['effects'] if e['contract_id'] == CONTRACT_A][0]
+        close_oid = adapter.order_id(close_child)
+
+        # Partial fill 2 of 5 lots -> broker order ALIVE with 3 remaining.
+        self._fill_order(
+            api,
+            clock,
+            close_oid,
+            contract_id=CONTRACT_A,
+            qty=2,
+            price=1050.0,
+            offset='CLOSE',
+            direction='SELL',
+            finish=False,
+            trade_suffix='part1',
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        snap = session.snapshot()
+        self.assertEqual(snap['symbols'][CONTRACT_A]['position']['owned'], 3)
+        self.assertEqual(snap['orders'][close_child]['filled_qty'], 2)
+
+        # Now order disappears across disconnect (lost remaining 3 lots)!
+        saved_order = api.orders.pop(close_oid)
+        adapter.disconnect(session)
+        calls_before = len(api.calls)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1048.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+
+        snap_lost = session.snapshot()
+        self.assertEqual(snap_lost['symbols'][CONTRACT_A]['position']['owned'], 3)
+        self.assertEqual((snap_lost.get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
+        # Zero duplicate close orders sent, and accounting reserves exact remaining 3 lots!
+        self.assertEqual(len(api.calls), calls_before)
+        acct = session._controller.target_accounting(snap_lost, snap_lost['symbols'][CONTRACT_A]['position'], 'REDUCE')
+        self.assertEqual(acct.pending_qty, 3)
+        self.assertEqual(acct.needed_qty, 0)
+        # Negative reconciliation is strictly forbidden on a partially filled/bound order!
+        with self.assertRaises(TraderError):
+            session._controller.confirm_absent(
+                snap_lost,
+                close_child,
+                frame={'id': 'f-part', 'sequence': 99, 'trading_day': DAY_1, 'broker_order_snapshot_complete': True},
+            )
+
+        # Late broker recovery delivers remaining 3-lot fill -> position cleanly closes to 0!
+        api.orders[close_oid] = saved_order
+        self._fill_order(
+            api,
+            clock,
+            close_oid,
+            contract_id=CONTRACT_A,
+            qty=3,
+            price=1048.0,
+            offset='CLOSE',
+            direction='SELL',
+            finish=True,
+            trade_suffix='part2',
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1048.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        snap_done = session.snapshot()
+        self.assertFalse(snap_done.get('sync_pending_by_contract'))
+        self.assertEqual(snap_done['orders'][close_child]['filled_qty'], 5)
+        self.assertTrue(terminal(snap_done['orders'][close_child]))
+        pos_after = snap_done['symbols'][CONTRACT_A]['position']
+        if pos_after is not None:
+            self.assertEqual(pos_after['owned'], 0)
+            # After 5s protection_sync window completes, flat position settles cleanly to None.
+            clock.advance(6_000)
+            api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1048.0)
+            api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+            adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+            self.assertIsNone(session.snapshot()['symbols'][CONTRACT_A]['position'])
+
+    def test_12_probe_exception_timeout_and_owner_close_never_permanently_occupy_slot(self):
+        """Scenario 12: Probe exception, timeout abandonment, and close() keep single-flight healthy."""
+        hang_entered = Event()
+        hang_release = Event()
+        mode = {'kind': 'RAISE'}
+
+        def flaky_probe():
+            if mode['kind'] == 'RAISE':
+                raise RuntimeError('broker probe connection refused')
+            if mode['kind'] == 'HANG':
+                hang_entered.set()
+                hang_release.wait(timeout=10.0)
+                return {
+                    'order_ids': frozenset(),
+                    'trade_order_ids': frozenset(),
+                    'trading_day': DAY_1,
+                    'account_key': 'DEV:audit-round2',
+                    'complete': True,
+                    'captured_ns': time.monotonic_ns(),
+                }
+            return {
+                'order_ids': frozenset(),
+                'trade_order_ids': frozenset(),
+                'trading_day': DAY_1,
+                'account_key': 'DEV:audit-round2',
+                'complete': True,
+                'captured_ns': time.monotonic_ns(),
+            }
+
+        self.addCleanup(hang_release.set)
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(broker_snapshot_probe=flaky_probe)
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+        api.insert_fault_hook = lambda *, symbol, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('send unknown')) if symbol == CONTRACT_A and offset != 'OPEN' else None
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_child = [e['child_order_id'] for e in rec['effects'] if e['contract_id'] == CONTRACT_A][0]
+        api.insert_fault_hook = None
+
+        # 1. Probe throws exception -> slot immediately freed, next probe can start.
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self._wait_probe_idle(adapter)
+        self.assertFalse(adapter._local_probe_in_flight)
+
+        # 2. Probe hangs beyond _LOCAL_ORDER_PROBE_TIMEOUT_SECONDS -> reaped & slot freed; late exit ignored!
+        mode['kind'] = 'HANG'
+        adapter._LOCAL_ORDER_PROBE_TIMEOUT_SECONDS = 0.05
+        op_rec = adapter.command(session, {'id': 'cmd-rec-hang', 'action': 'RECONCILE'})
+        self.assertEqual(op_rec['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_STARTED')
+        self.assertTrue(hang_entered.wait(timeout=3.0))
+        # Backdate started_ns past timeout without sleeping.
+        with adapter._probe_lock_obj():
+            adapter._probe_active['started_ns'] -= int(5.0 * 1_000_000_000)
+        self.assertTrue(adapter._reap_timed_out_probe(time.monotonic_ns()))
+        self.assertFalse(adapter._local_probe_in_flight)
+        self.assertIsNone(adapter._probe_active)
+
+        # Start a healthy new probe while the abandoned hung thread is STILL blocked!
+        mode['kind'] = 'OK'
+        adapter._LOCAL_ORDER_PROBE_TIMEOUT_SECONDS = 25.0
+        op_rec2 = adapter.command(session, {'id': 'cmd-rec-after-timeout', 'action': 'RECONCILE'})
+        self.assertEqual(op_rec2['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_STARTED')
+        self._wait_probe_idle(adapter)
+        # Release the old abandoned thread -> must NOT overwrite or corrupt new probe result!
+        hang_release.set()
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'DEFINITELY_NOT_SENT')
+
+        # 3. adapter.close() prevents any further probes from starting.
+        adapter.close()
+        status, task_id = adapter._start_or_reuse_probe(
+            flaky_probe,
+            mode='OPERATOR_RECONCILE',
+            target_child_ids=['c-any'],
+            expected_day=DAY_1,
+            now_ns=time.monotonic_ns(),
+            current_td_epoch=1,
+            adapter_epoch=adapter.epoch,
+            enforce_cooldown=False,
+        )
+        self.assertEqual(status, 'CLOSED')
+        self.assertIsNone(task_id)
+
+
+if __name__ == '__main__':
+    unittest.main()

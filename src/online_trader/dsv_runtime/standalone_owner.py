@@ -68,7 +68,7 @@ def _classify_cancel_outcome(decision: dict, effect: dict | None, order: dict | 
                 detail = (rejection.get('exception') or {}).get('message')
             else:
                 status = (order or {}).get('cancel_status')
-                result = status if status in {'CALL_RETURNED', 'UNKNOWN'} else 'CALL_RETURNED'
+                result = status if status in {'CALL_RETURNED', 'UNKNOWN'} else 'UNKNOWN'
                 error_code = None
                 detail = None
         if result == 'CALL_RETURNED':
@@ -88,6 +88,12 @@ def _classify_cancel_outcome(decision: dict, effect: dict | None, order: dict | 
         ):
             return 'ALREADY_TERMINAL', None
         return 'NOT_SENT', detail or error_code
+    if reason == 'USER_CANCEL' and effect is None:
+        if (order or {}).get('cancel_status') in {'SEND_POSSIBLE', 'UNKNOWN'}:
+            return 'UNKNOWN', None
+        if order is not None and terminal(order):
+            return 'ALREADY_TERMINAL', None
+        return 'UNKNOWN', None
     if reason == 'CANCEL_AWAITING_NATIVE_RESULT':
         return 'IN_FLIGHT', None
     if reason == 'CANCEL_RETRY_COOLDOWN':
@@ -793,13 +799,13 @@ class StandaloneDsvOwner:
         elif body['operation'] == 'REQUEST_RECONCILIATION':
             decision_reasons = {item.get('reason') for item in decisions if isinstance(item, dict)}
             if 'BROKER_RECONCILE_PROBE_STARTED' in decision_reasons:
-                receipt_reason = '已启动后台独立核对探测，主交易循环不受阻塞，完成后自动复核并更新状态。'
+                receipt_reason = '已在后台启动独立柜台核对，正常合约继续运行，请等待核对完成。'
             elif 'BROKER_RECONCILE_PROBE_IN_PROGRESS' in decision_reasons:
-                receipt_reason = '后台独立核对探测正在进行中，已合并当前核对请求，完成后自动复核。'
+                receipt_reason = '后台独立柜台核对正在进行中，正常合约继续运行，请稍候查看结果。'
             elif 'CROSS_DAY_ORDERS_MANUALLY_RESOLVED' in decision_reasons:
-                receipt_reason = '跨交易日异常委托已完成人工核对结案，已保持停开状态并解除合约隔离。'
+                receipt_reason = '跨交易日异常委托已完成人工核对结案（策略保持停开，请核对持仓后再决定是否启动）。'
             else:
-                receipt_reason = 'Target execution command committed'
+                receipt_reason = '柜台事实核对完成。'
         else:
             receipt_reason = 'Target execution command committed'
         result = {'command_id': command_id, 'payload_hash': digest, 'status': 'SUCCEEDED',
@@ -840,7 +846,7 @@ class StandaloneDsvOwner:
                     try:
                         adapter_close(timeout_seconds=1.0)
                     except Exception as error:
-                        _LOGGER.warning('SDK adapter probe shutdown failed: %s', error)
+                        _LOGGER.warning('SDK adapter close failed: %s', error)
                 self.contexts.revoke_all(reason='RUNTIME_OWNER_CLOSED')
                 self.session.close()
             finally:

@@ -974,6 +974,7 @@ class TestCancelFeedbackAndRetryAuditFixes(unittest.TestCase):
         # 3. Retry failure on c-1 (cancel_seq=3) after 5s restores cancel_status='CALL_RETURNED',
         #    yet feedback MUST reflect THIS effect_id's MARKET_PHASE rejection (not restored CALL_RETURNED)!
         session._state['time_sample']['now_utc'] = '2026-11-13T01:16:46Z'
+        session._state['time_sample']['monotonic_ns'] = '1006000000000'
         mode['c-1'] = 'MARKET_PHASE'
         r3 = session.command({'id': 'cmd-c1-retry-phase', 'action': 'CANCEL_MANY', 'child_order_ids': ['c-1']})
         snap3 = session.snapshot()
@@ -991,6 +992,7 @@ class TestCancelFeedbackAndRetryAuditFixes(unittest.TestCase):
         # 5. Batch cancel with mixed outcomes:
         #    c-1 (retry >=5s -> OK/SUBMITTED), c-2 (UNKNOWN), c-3 (cooldown -> after 5s -> MARKET_PHASE), c-4 (ALREADY_TERMINAL)
         session._state['time_sample']['now_utc'] = '2026-11-13T01:16:52Z'
+        session._state['time_sample']['monotonic_ns'] = '1012000000000'
         mode['c-1'] = 'OK'
         mode['c-2'] = 'UNKNOWN'
         mode['c-3'] = 'MARKET_PHASE'
@@ -1041,12 +1043,14 @@ class TestCancelFeedbackAndRetryAuditFixes(unittest.TestCase):
 
         # Manual retry within 5s minimum interval MUST be blocked (CANCEL_AWAITING_NATIVE_RESULT).
         session._state['time_sample']['now_utc'] = '2026-11-13T01:16:42Z'
+        session._state['time_sample']['monotonic_ns'] = '1002000000000'
         r_early = session.command({'id': 'cmd-manual-early', 'action': 'CANCEL', 'child_order_id': 'c-1'})
         self.assertEqual(r_early['decisions'][0]['reason'], 'CANCEL_AWAITING_NATIVE_RESULT')
         self.assertEqual(len(dispatched), 0)
 
         # Manual retry at >=5s breaks past 12-attempt auto limit and updates shared attempt/timestamp.
         session._state['time_sample']['now_utc'] = '2026-11-13T01:16:46Z'
+        session._state['time_sample']['monotonic_ns'] = '1006000000000'
         r_ok = session.command({'id': 'cmd-manual-13', 'action': 'CANCEL', 'child_order_id': 'c-1'})
         self.assertEqual(r_ok['decisions'][0]['reason'], 'USER_CANCEL')
         self.assertEqual(len(dispatched), 1)
@@ -1057,6 +1061,7 @@ class TestCancelFeedbackAndRetryAuditFixes(unittest.TestCase):
         # Risk refusal on c-2 enforces minimum send interval before next manual retry, and still checks SDK risk!
         risk_mode['refuse'] = True
         session._state['time_sample']['now_utc'] = '2026-11-13T01:16:50Z'
+        session._state['time_sample']['monotonic_ns'] = '1010000000000'
         r_risk1 = session.command({'id': 'cmd-risk-1', 'action': 'CANCEL', 'child_order_id': 'c-2'})
         self.assertEqual(r_risk1['decisions'][0]['reason'], 'USER_CANCEL')
         self.assertEqual(session.snapshot()['orders']['c-2']['local_cancel_rejection']['error_code'], 'E_DSV_SDK_CANCEL_RISK')
@@ -1064,6 +1069,7 @@ class TestCancelFeedbackAndRetryAuditFixes(unittest.TestCase):
 
         # 2s later -> blocked by minimum send interval (CANCEL_RETRY_COOLDOWN)!
         session._state['time_sample']['now_utc'] = '2026-11-13T01:16:52Z'
+        session._state['time_sample']['monotonic_ns'] = '1012000000000'
         r_risk_cool = session.command({'id': 'cmd-risk-cool', 'action': 'CANCEL', 'child_order_id': 'c-2'})
         self.assertEqual(r_risk_cool['decisions'][0]['reason'], 'CANCEL_RETRY_COOLDOWN')
         self.assertIn('发送间隔未满', _summarize_cancel_command_reason(
@@ -1071,6 +1077,7 @@ class TestCancelFeedbackAndRetryAuditFixes(unittest.TestCase):
 
         # 6s later -> allowed to retry and still hits SDK risk control!
         session._state['time_sample']['now_utc'] = '2026-11-13T01:16:56Z'
+        session._state['time_sample']['monotonic_ns'] = '1016000000000'
         r_risk2 = session.command({'id': 'cmd-risk-2', 'action': 'CANCEL', 'child_order_id': 'c-2'})
         self.assertEqual(r_risk2['decisions'][0]['reason'], 'USER_CANCEL')
         self.assertIn('风控拒绝', _summarize_cancel_command_reason(

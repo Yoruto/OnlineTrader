@@ -1051,9 +1051,12 @@ class DsvSession:
             if self._in_session(symbol_frame, observed) and perm['continuous_matching']:
                 self._diag().observe_block(('exit_session_gate', contract), active=False, contract_id=contract)
                 now = _utc(observed.get('wall_reads', {}).get('pending', symbol_frame['wall_time'])).timestamp()
+                mono_s = int(mono) / 1000.0
                 if tick is None:
                     if perm['can_cancel'] and callable(getattr(self._controller, 'plan_maintenance', None)):
-                        maint, _ = self._controller.plan_maintenance(state, row, observed, wall_time=now)
+                        maint, _ = self._controller.plan_maintenance(
+                            state, row, observed, wall_time=now, mono_time=mono_s,
+                        )
                         effects.extend(maint)
                     self._controller.settle(state, row)
                 else:
@@ -1066,7 +1069,7 @@ class DsvSession:
                             detail='STALE_AFTER_GAP')
                     else:
                         self._diag().observe_block(('gap_gate', contract), active=False, contract_id=contract)
-                    effects.extend(self._controller.plan(state, row, observed, now))
+                    effects.extend(self._controller.plan(state, row, observed, now, mono_time=mono_s))
             else:
                 if row['position'] is not None and row['position']['owned']:
                     gate_reason = perm.get('wait_reason') or 'OUTSIDE_SESSION'
@@ -1080,13 +1083,18 @@ class DsvSession:
                     self._diag().observe_block(('exit_session_gate', contract), active=False, contract_id=contract)
                 if perm['can_cancel']:
                     maint_now = _utc(observed.get('wall_reads', {}).get('pending', symbol_frame['wall_time'])).timestamp()
-                    maint, _ = self._controller.plan_maintenance(state, row, observed, wall_time=maint_now)
+                    mono_s = int(mono) / 1000.0
+                    maint, _ = self._controller.plan_maintenance(
+                        state, row, observed, wall_time=maint_now, mono_time=mono_s,
+                    )
                     effects.extend(maint)
                     if self._sdk_port is not None:
                         position = row['position']
                         if position is not None and position['entry_stopped'] and not position.get('preserve_open_on_stop'):
                             for order in self._controller.child_orders(state, position, 'OPEN'):
-                                if request := self._controller.cancel(order, 'TARGET_REDUCED', wall_time=maint_now):
+                                if request := self._controller.cancel(
+                                    order, 'TARGET_REDUCED', wall_time=maint_now, mono_time=mono_s,
+                                ):
                                     effects.append(request)
                 self._controller.settle(state, row)
         if getattr(self, '_standalone_convergence', False) and state['synchronized']:
@@ -1098,10 +1106,11 @@ class DsvSession:
                 utick = uticks[-1] if (uticks and um_perm['continuous_matching']) else None
                 unconfigured_observed.append(um | {'tick': utick, 'market_permission': um_perm})
             ext_orders = frame.get('non_strategy_orders', ())
+            conv_mono_s = int(mono) / 1000.0
             if state['running']:
                 conv_effects, conv_status, conv_events = self._controller.plan_convergence(
                     state, observed_configured, unconfigured_observed, ext_orders,
-                    _utc(frame['wall_time']).timestamp(), wall_iso=frame['wall_time'])
+                    _utc(frame['wall_time']).timestamp(), wall_iso=frame['wall_time'], mono_time=conv_mono_s)
                 effects.extend(conv_effects)
                 state['convergence_status'] = conv_status
                 self._emit_convergence_diagnostics(conv_status, conv_events)
@@ -1109,7 +1118,8 @@ class DsvSession:
                 conv_effects = self._controller.reconcile_stopped_convergence(
                     state, observed_configured, unconfigured_observed, ext_orders,
                     wall_time=_utc(frame['wall_time']).timestamp(),
-                    wall_iso=frame['wall_time'])
+                    wall_iso=frame['wall_time'],
+                    mono_time=conv_mono_s)
                 effects.extend(conv_effects)
                 state['convergence_status'] = self._compute_convergence_preview(
                     state, observed_configured, unconfigured_observed, ext_orders,
@@ -1486,7 +1496,15 @@ class DsvSession:
             if seconds := {'AGGR1': 60, 'MARKET': 120}.get(mode):
                 age = timing.elapsed(position, 'close_refresh')
                 market['close_price_mode'] = mode if age is not None and age <= seconds * NS_PER_SECOND else 'ACTIVE'
-        effects.extend(self._controller.plan(state, row, market, timing.sample.utc.timestamp()))
+        effects.extend(
+            self._controller.plan(
+                state,
+                row,
+                market,
+                timing.sample.utc.timestamp(),
+                mono_time=timing.sample.monotonic / NS_PER_SECOND,
+            )
+        )
         active_exit = position and position['exit_target'] is not None and position['owned'] > position['exit_target']
         reason = None
         if active_exit:
@@ -2367,19 +2385,37 @@ class DsvSession:
             return _utc(state['time_sample']['now_utc']).timestamp()
         return getattr(self, '_last_round_wall_time', None)
 
-    def _manual_cancel_order(self, order, *, wall_time=None):
+    def _command_monotonic_seconds(self, state) -> float | None:
+        if self._sdk_port is not None:
+            sampler = getattr(self._sdk_port, '_clock_sample', None)
+            if callable(sampler):
+                return sampler().monotonic / NS_PER_SECOND
+        if state.get('monotonic_ms') is not None:
+            return int(state['monotonic_ms']) / 1000.0
+        ts = state.get('time_sample')
+        if isinstance(ts, dict) and ts.get('monotonic_ns') is not None:
+            return int(ts['monotonic_ns']) / NS_PER_SECOND
+        return None
+
+    def _manual_cancel_order(self, order, *, wall_time=None, mono_time=None):
         if terminal(order) or order.get('terminal_conflict'):
             return None, 'CANCEL_UNAVAILABLE'
         min_interval = self._controller._CANCEL_RETRY_INTERVAL_SECONDS
-        requested_at = order.get('cancel_requested_at')
+        elapsed = self._controller._cancel_elapsed_seconds(order, mono_time=mono_time, wall_time=wall_time)
+        has_prior_throttle = (
+            order.get('cancel_throttled_mono_s') is not None
+            or order.get('cancel_requested_at') is not None
+        )
         if (
             order.get('cancel_status') is None
-            and order.get('local_cancel_rejection', {}).get('error_code') == 'E_DSV_SDK_CANCEL_RISK'
-            and requested_at is not None
+            and self._controller._is_cancel_risk_blocked(order)
+            and has_prior_throttle
         ):
-            if wall_time is None or float(wall_time) - float(requested_at) < min_interval:
+            if elapsed is None or elapsed < min_interval:
                 return None, 'CANCEL_RETRY_COOLDOWN'
-        request = self._controller.cancel(order, 'USER_CANCEL', retry_risk_refusal=True, wall_time=wall_time)
+        request = self._controller.cancel(
+            order, 'USER_CANCEL', retry_risk_refusal=True, wall_time=wall_time, mono_time=mono_time,
+        )
         if request is not None:
             return request, 'USER_CANCEL'
         if order.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}:
@@ -2388,16 +2424,20 @@ class DsvSession:
                 or order.get('cancel_status') not in {'CALL_RETURNED', 'UNKNOWN'}
             ):
                 return None, 'CANCEL_AWAITING_NATIVE_RESULT'
-            if requested_at is None:
-                if wall_time is not None:
+            if elapsed is None:
+                if mono_time is not None and order.get('cancel_throttled_mono_s') is None:
+                    order['cancel_throttled_mono_s'] = str(float(mono_time))
+                elif wall_time is not None and order.get('cancel_requested_at') is None:
                     order['cancel_requested_at'] = str(float(wall_time))
                 return None, 'CANCEL_AWAITING_NATIVE_RESULT'
-            if wall_time is None or float(wall_time) - float(requested_at) < min_interval:
+            if elapsed < min_interval:
                 return None, 'CANCEL_AWAITING_NATIVE_RESULT'
             prior_status = order['cancel_status']
             order['prior_cancel_status'] = prior_status
             order['cancel_status'] = None
-            retry = self._controller.cancel(order, 'USER_CANCEL', retry_risk_refusal=True, wall_time=wall_time)
+            retry = self._controller.cancel(
+                order, 'USER_CANCEL', retry_risk_refusal=True, wall_time=wall_time, mono_time=mono_time,
+            )
             if retry is None:
                 order.pop('prior_cancel_status', None)
                 order['cancel_status'] = prior_status
@@ -2437,6 +2477,7 @@ class DsvSession:
             effects = []
             if action == 'STOP':
                 stop_now = self._command_wall_time(state)
+                stop_mono = self._command_monotonic_seconds(state)
                 for row in state['symbols'].values():
                     if row['position'] is not None:
                         row['position']['entry_stopped'] = True
@@ -2444,7 +2485,8 @@ class DsvSession:
                         if not defer_cancels and state['synchronized'] and not row['position']['preserve_open_on_stop']:
                             for order in self._controller.child_orders(state, row['position'], 'OPEN'):
                                 request = self._controller.cancel(
-                                    order, 'USER_STOP', retry_risk_refusal=True, wall_time=stop_now)
+                                    order, 'USER_STOP', retry_risk_refusal=True,
+                                    wall_time=stop_now, mono_time=stop_mono)
                                 if request:
                                     effects.append(request)
             return [{'reason': action, 'rule_ids': ['D14']}], effects
@@ -2455,7 +2497,8 @@ class DsvSession:
             if order is None:
                 raise TraderError('E_DSV_NATIVE_ID', 'Manual cancellation requires an owned child')
             now = self._command_wall_time(state)
-            request, reason = self._manual_cancel_order(order, wall_time=now)
+            mono_now = self._command_monotonic_seconds(state)
+            request, reason = self._manual_cancel_order(order, wall_time=now, mono_time=mono_now)
             decision = {'reason': reason, 'child_order_id': command['child_order_id'],
                         'cancel_status': order['cancel_status'],
                         'cancel_effect_id': request['id'] if request else order.get('cancel_effect_id'),
@@ -2472,12 +2515,13 @@ class DsvSession:
             if not children:
                 return [{'reason': 'NO_OWNED_ORDERS', 'rule_ids': ['I01', 'I02']}], []
             now = self._command_wall_time(state)
+            mono_now = self._command_monotonic_seconds(state)
             effects, decisions = [], []
             for child_id in children:
                 order = state['orders'].get(identifier(child_id))
                 if order is None:
                     raise TraderError('E_DSV_NATIVE_ID', 'Batch cancellation contains an unowned child')
-                request, reason = self._manual_cancel_order(order, wall_time=now)
+                request, reason = self._manual_cancel_order(order, wall_time=now, mono_time=mono_now)
                 if request:
                     effects.append(request)
                 decision = {'reason': reason,
@@ -2568,9 +2612,11 @@ class DsvSession:
                 position.setdefault('rollback_exit', {
                     'reason': 'MANUAL_EXIT', 'at': None, 'price': None, 'slip': None})
                 flatten_now = self._command_wall_time(state)
+                flatten_mono = self._command_monotonic_seconds(state)
                 for order in self._controller.child_orders(state, position, 'OPEN'):
                     if request := self._controller.cancel(
-                            order, 'TARGET_REDUCED', retry_risk_refusal=True, wall_time=flatten_now):
+                            order, 'TARGET_REDUCED', retry_risk_refusal=True,
+                            wall_time=flatten_now, mono_time=flatten_mono):
                         effects.append(request)
                 decisions.append({'reason': 'USER_FLATTEN', 'position_id': position_id,
                                   'remaining': 0, 'rule_ids': ['I01', 'I02']})

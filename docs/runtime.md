@@ -53,7 +53,7 @@ Runtime 按合约独立计算市场阶段与权限（`market_phase`、`can_open`
 - **拒单、退避与撤单恢复**：
   - `E_DSV_MARKET_PHASE` / `BROKER_MARKET_PHASE` 不计入收敛失败次数；柜台阶段覆写采用 `(5, 15, 30, 60)` 秒退避，并在拒单时若实时状态已为 `CONTINUOUS` 则置 `awaiting_status_transition`，需待状态切换或退避期满且有有效行情后再解除；
   - `TRANSIENT` 拒单按指数退避重试（`DEFERRED_TRANSIENT_RETRY_BACKOFF`）；结构性拒单（含 `EXCHANGE_OPEN_OR_POSITION_LIMIT`、`SELF_TRADE_PREVENTED` 等）基于原因与执行条件指纹判定是否可重算恢复，无交易权限等明确权限故障保持阻断报警；
-  - 收敛撤单与非策略挂单撤单停滞于 `CALL_RETURNED` / `UNKNOWN` 时，按 5 秒间隔重试至 4 次（超限时记录 `ORDER_CANCEL_TIMEOUT_EXHAUSTED`），之后每 120 秒执行恢复探测至最多 12 次总尝试；遇 `E_DSV_MARKET_PHASE` 时回滚本次重试计数。
+  - 收敛撤单与非策略挂单撤单停滞于 `CALL_RETURNED` / `UNKNOWN` 时，基于单调时钟按 5 秒间隔重试至 4 次（超限时记录 `ORDER_CANCEL_TIMEOUT_EXHAUSTED`），之后每 120 秒执行恢复探测至最多 12 次总尝试；仅对实际 SDK 派发或 `E_DSV_SDK_CANCEL_RISK` 计入撤单节流冷却，遇 `E_DSV_MARKET_PHASE` 本地拒撤时回滚本次重试计数且不触发冷却；历史 `E_DSV_SDK_CANCEL_RISK` 仅保留审计，在后续人工撤单成功调用 SDK 后清除自动撤单阻断；撤单派发反馈缺省按 `UNKNOWN` fail-closed 处理。
 
 ---
 

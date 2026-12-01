@@ -920,7 +920,29 @@ class ExplicitOrderController:
         )
         return effect_record
 
-    def cancel(self, order, reason, *, retry_risk_refusal=False, wall_time=None):
+    @staticmethod
+    def _is_cancel_risk_blocked(order) -> bool:
+        if 'cancel_risk_blocked' in order:
+            return bool(order['cancel_risk_blocked'])
+        last_dispatch = order.get('last_cancel_dispatch')
+        if isinstance(last_dispatch, dict):
+            return (
+                last_dispatch.get('result') == 'DEFINITELY_NOT_SENT'
+                and last_dispatch.get('error_code') == 'E_DSV_SDK_CANCEL_RISK'
+            )
+        return order.get('local_cancel_rejection', {}).get('error_code') == 'E_DSV_SDK_CANCEL_RISK'
+
+    @staticmethod
+    def _cancel_elapsed_seconds(order, *, mono_time=None, wall_time=None) -> float | None:
+        throttled_mono = order.get('cancel_throttled_mono_s')
+        if mono_time is not None and throttled_mono is not None:
+            return float(mono_time) - float(throttled_mono)
+        requested_at = order.get('cancel_requested_at')
+        if wall_time is not None and requested_at is not None:
+            return float(wall_time) - float(requested_at)
+        return None
+
+    def cancel(self, order, reason, *, retry_risk_refusal=False, wall_time=None, mono_time=None):
         identity = None
         if order['send_state'] == 'NATIVE_SEEN':
             identity = order['native_id']
@@ -928,15 +950,17 @@ class ExplicitOrderController:
             identity = order.get('local_order_id')
         if order['terminal_confirmed'] or order['cancel_status'] or identity is None:
             return None
-        if (not retry_risk_refusal
-                and order.get('local_cancel_rejection', {}).get('error_code') == 'E_DSV_SDK_CANCEL_RISK'):
+        if not retry_risk_refusal and self._is_cancel_risk_blocked(order):
             return None
         order['cancel_seq'] = order.get('cancel_seq', order.get('cancel_attempt', 0)) + 1
         order['cancel_attempt'] = order.get('cancel_attempt', 0) + 1
         order.update(cancel_status='SEND_POSSIBLE', cancel_reason=reason)
+        extra = {}
+        if mono_time is not None:
+            extra['throttle_mono_s'] = str(float(mono_time))
         if wall_time is not None:
-            order['cancel_requested_at'] = str(float(wall_time))
-        effect_record = self._prepare(order, 'CANCEL', native_order_id=identity, reason=reason)
+            extra['requested_wall_time'] = str(float(wall_time))
+        effect_record = self._prepare(order, 'CANCEL', native_order_id=identity, reason=reason, **extra)
         self._diag().emit(
             'ORDER_CANCEL_REQUESTED',
             level=logging.INFO,
@@ -1438,10 +1462,11 @@ class ExplicitOrderController:
     _CANCEL_RECOVERY_PROBE_INTERVAL_SECONDS = 120.0
     _MAX_CANCEL_TOTAL_ATTEMPTS = 12
 
-    def _retry_stale_cancellations(self, state, contract_id, *, allow_cancel, wall_time, convergence=False):
-        if wall_time is None:
+    def _retry_stale_cancellations(
+        self, state, contract_id, *, allow_cancel, wall_time, mono_time=None, convergence=False,
+    ):
+        if mono_time is None and wall_time is None:
             return []
-        now = float(wall_time)
         effects = []
         sync_missing = set((state.get('sync_pending_by_contract') or {}).get(contract_id) or ())
         for order in state['orders'].values():
@@ -1454,11 +1479,13 @@ class ExplicitOrderController:
                 continue
             if order.get('broker_state') != 'ALIVE':
                 continue
-            requested_at = order.get('cancel_requested_at')
-            if requested_at is None:
-                order['cancel_requested_at'] = str(now)
+            elapsed = self._cancel_elapsed_seconds(order, mono_time=mono_time, wall_time=wall_time)
+            if elapsed is None:
+                if mono_time is not None and order.get('cancel_throttled_mono_s') is None:
+                    order['cancel_throttled_mono_s'] = str(float(mono_time))
+                elif wall_time is not None and order.get('cancel_requested_at') is None:
+                    order['cancel_requested_at'] = str(float(wall_time))
                 continue
-            elapsed = now - float(requested_at)
             if not allow_cancel or elapsed < self._CANCEL_RETRY_INTERVAL_SECONDS:
                 continue
             attempt = int(order.get('cancel_attempt') or 1)
@@ -1481,7 +1508,7 @@ class ExplicitOrderController:
             prior_status = order['cancel_status']
             order['prior_cancel_status'] = prior_status
             order['cancel_status'] = None
-            request = self.cancel(order, reason, wall_time=now)
+            request = self.cancel(order, reason, wall_time=wall_time, mono_time=mono_time)
             if request is not None:
                 effects.append(request)
             else:
@@ -1489,12 +1516,12 @@ class ExplicitOrderController:
                 order['cancel_status'] = prior_status
         return effects
 
-    def plan_maintenance(self, state, row, market, *, wall_time=None):
+    def plan_maintenance(self, state, row, market, *, wall_time=None, mono_time=None):
         """Cancel provably owned residual orders using identity and quantity alone."""
         allow_cancel = market.get('allow_cancel', True) and (
             market.get('market_permission') or {}).get('can_cancel', True)
         retry_effects = self._retry_stale_cancellations(
-            state, market['contract_id'], allow_cancel=allow_cancel, wall_time=wall_time)
+            state, market['contract_id'], allow_cancel=allow_cancel, wall_time=wall_time, mono_time=mono_time)
         position = row['position']
         prior = [
             order for order in state['orders'].values()
@@ -1507,7 +1534,7 @@ class ExplicitOrderController:
             current = [] if position is None else self.child_orders(state, position)
             return retry_effects + [
                 request for order in prior + current if order['effect'] == 'OPEN' and not order.get('terminal_conflict')
-                and (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time))
+                and (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time))
             ], False
         if row.get('detached_positions') or row.get('native_conflicts'):
             if not allow_cancel:
@@ -1518,7 +1545,7 @@ class ExplicitOrderController:
             opening = [order for owner in owners for order in self.child_orders(state, owner, 'OPEN')
                        if not terminal(order)]
             return retry_effects + [request for order in opening if not order.get('terminal_conflict')
-                    and (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time))], not opening and not row.get('native_conflicts')
+                    and (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time))], not opening and not row.get('native_conflicts')
         if position is None:
             return retry_effects, False
         children = self.child_orders(state, position)
@@ -1528,7 +1555,7 @@ class ExplicitOrderController:
             if not allow_cancel:
                 return retry_effects, False
             return retry_effects + [request for order in children if not order.get('terminal_conflict')
-                    and (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time))], False
+                    and (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time))], False
         effects = list(retry_effects)
         for effect in ('OPEN', 'REDUCE'):
             accounting = self.target_accounting(state, position, effect)
@@ -1542,7 +1569,7 @@ class ExplicitOrderController:
             for order in reversed(self.child_orders(state, position, effect)):
                 if terminal(order):
                     continue
-                if request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time):
+                if request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time):
                     effects.append(request)
                     position['execution_reason'] = 'TARGET_REDUCED'
                 excess -= max(0, order['original_qty'] - order['filled_qty'])
@@ -1815,7 +1842,7 @@ class ExplicitOrderController:
                 duration_ms=summary['duration_ms'],
             )
 
-    def plan_priced_effects(self, state, row, market, wall_time):
+    def plan_priced_effects(self, state, row, market, wall_time, *, mono_time=None):
         if row.get('detached_positions'):
             return self.plan_detached(state, row, market, wall_time)
         position = row['position']
@@ -1887,7 +1914,9 @@ class ExplicitOrderController:
                     if allow_cancel:
                         for order in reversed(outstanding):
                             if not order.get('terminal_conflict') and (
-                                request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time)
+                                request := self.cancel(
+                                    order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time,
+                                )
                             ):
                                 effects.append(request)
                     diag.observe_block(
@@ -1940,7 +1969,9 @@ class ExplicitOrderController:
                     # price moves against that order.  Compare the child with
                     # the target gap before pending quantity is applied.
                     target_gap = max(0, accounting.target_qty - accounting.confirmed_qty)
-                    if worse and 0 < pending <= target_gap and (request := self.cancel(order, 'REPRICE')):
+                    if worse and 0 < pending <= target_gap and (
+                        request := self.cancel(order, 'REPRICE', wall_time=wall_time, mono_time=mono_time)
+                    ):
                         effects.append(request)
                         repricing = True
                         position['execution_reason'] = 'PRICE_REPRICE_REQUIRED'
@@ -2130,10 +2161,12 @@ class ExplicitOrderController:
                         needed_qty=needed)
         return effects
 
-    def plan(self, state, row, market, wall_time):
+    def plan(self, state, row, market, wall_time, *, mono_time=None):
         if row.get('position') is not None:
             row['position'].pop('execution_reason', None)
-        maintenance, can_price = self.plan_maintenance(state, row, market, wall_time=wall_time)
+        maintenance, can_price = self.plan_maintenance(
+            state, row, market, wall_time=wall_time, mono_time=mono_time,
+        )
         contract_id = market['contract_id']
         diag = self._diag()
         pos = row.get('position')
@@ -2171,7 +2204,7 @@ class ExplicitOrderController:
             for eff in ('OPEN', 'REDUCE'):
                 diag.observe_block(('controller', contract_id, eff), active=False, contract_id=contract_id)
         if can_price and market.get('tick') is not None and allow_any:
-            maintenance.extend(self.plan_priced_effects(state, row, market, wall_time))
+            maintenance.extend(self.plan_priced_effects(state, row, market, wall_time, mono_time=mono_time))
         elif pos is not None:
             self._observe_algo_market_pause(state, pos, market)
         if can_price and not row.get('detached_positions'):
@@ -2296,7 +2329,7 @@ class ExplicitOrderController:
             direction=side, order_source='CONVERGENCE',
         )
 
-    def _cancel_non_strategy_order(self, state, ext_order, *, perm=None, wall_time=None):
+    def _cancel_non_strategy_order(self, state, ext_order, *, perm=None, wall_time=None, mono_time=None):
         if perm is not None and not perm.get('can_cancel', False):
             return None
         native_id = str(ext_order['native_order_id'])
@@ -2306,20 +2339,21 @@ class ExplicitOrderController:
         if rec is not None:
             if rec.get('cancel_status') == 'SEND_POSSIBLE':
                 return None
-            if rec.get('local_cancel_rejection', {}).get('error_code') == 'E_DSV_SDK_CANCEL_RISK':
+            if self._is_cancel_risk_blocked(rec):
                 return None
             fail_count = int(rec.get('cancel_failure_count') or 0)
             if fail_count >= 3:
                 return None
             if rec.get('cancel_status') in {'CALL_RETURNED', 'UNKNOWN'}:
-                if wall_time is None:
+                if mono_time is None and wall_time is None:
                     return None
-                now = float(wall_time)
-                requested_at = rec.get('cancel_requested_at')
-                if requested_at is None:
-                    rec['cancel_requested_at'] = str(now)
+                elapsed = self._cancel_elapsed_seconds(rec, mono_time=mono_time, wall_time=wall_time)
+                if elapsed is None:
+                    if mono_time is not None and rec.get('cancel_throttled_mono_s') is None:
+                        rec['cancel_throttled_mono_s'] = str(float(mono_time))
+                    elif wall_time is not None and rec.get('cancel_requested_at') is None:
+                        rec['cancel_requested_at'] = str(float(wall_time))
                     return None
-                elapsed = now - float(requested_at)
                 if elapsed < self._CANCEL_RETRY_INTERVAL_SECONDS:
                     return None
                 attempt = int(rec.get('cancel_attempt') or 1)
@@ -2356,12 +2390,13 @@ class ExplicitOrderController:
             'cancel_attempt': next_attempt,
             'cancel_seq': seq,
         }
+        if mono_time is not None:
+            effect['throttle_mono_s'] = str(float(mono_time))
+        if wall_time is not None:
+            effect['requested_wall_time'] = str(float(wall_time))
         self.journal.prepare(effect)
-        requested_stamp = (
-            str(float(wall_time))
-            if wall_time is not None
-            else (None if rec is None else rec.get('cancel_requested_at'))
-        )
+        prior_requested = None if rec is None else rec.get('cancel_requested_at')
+        prior_throttled = None if rec is None else rec.get('cancel_throttled_mono_s')
         new_rec = {
             'native_order_id': native_id,
             'contract_id': ext_order['contract_id'],
@@ -2374,8 +2409,10 @@ class ExplicitOrderController:
             'cancel_failure_count': fail_count,
             'cancel_effect_id': effect_id,
         }
-        if requested_stamp is not None:
-            new_rec['cancel_requested_at'] = requested_stamp
+        if prior_requested is not None:
+            new_rec['cancel_requested_at'] = prior_requested
+        if prior_throttled is not None:
+            new_rec['cancel_throttled_mono_s'] = prior_throttled
         if prior_status is not None:
             new_rec['prior_cancel_status'] = prior_status
         cancels[native_id] = new_rec
@@ -2417,7 +2454,7 @@ class ExplicitOrderController:
 
     def reconcile_stopped_convergence(
         self, state, configured_markets, unconfigured_markets, non_strategy_orders, *,
-        wall_time=None, wall_iso=None,
+        wall_time=None, wall_iso=None, mono_time=None,
     ):
         """Reconcile convergence responsibilities while DISARMED (no new opens/closes/reprices)."""
         self._reconcile_convergence_cancels(state, non_strategy_orders)
@@ -2443,7 +2480,7 @@ class ExplicitOrderController:
                 continue
             effects.extend(self._retry_stale_cancellations(
                 state, cid, allow_cancel=bool(perm.get('can_cancel', False)),
-                wall_time=wall_time, convergence=True,
+                wall_time=wall_time, mono_time=mono_time, convergence=True,
             ))
         for order in state['orders'].values():
             if not order.get('convergence_order') or terminal(order):
@@ -2451,12 +2488,12 @@ class ExplicitOrderController:
             perm = perm_by_cid.get(order['contract_id'])
             if perm is None or not perm.get('can_cancel', False):
                 continue
-            if req := self.cancel(order, 'USER_STOPPED', wall_time=wall_time):
+            if req := self.cancel(order, 'USER_STOPPED', wall_time=wall_time, mono_time=mono_time):
                 effects.append(req)
         return effects
 
     def plan_convergence(self, state, configured_markets, unconfigured_markets, non_strategy_orders, wall_time,
-                         *, wall_iso=None):
+                         *, wall_iso=None, mono_time=None):
         """Plan non-blocking per-contract convergence orders and external cancellations (ARMED only)."""
         effects = []
         statuses = {}
@@ -2493,7 +2530,9 @@ class ExplicitOrderController:
             if perm is None or not perm.get('can_cancel', False):
                 continue
             for ext_order in ext_by_contract[cid]:
-                req = self._cancel_non_strategy_order(state, ext_order, perm=perm, wall_time=wall_time)
+                req = self._cancel_non_strategy_order(
+                    state, ext_order, perm=perm, wall_time=wall_time, mono_time=mono_time,
+                )
                 if req is not None:
                     effects.append(req)
                     events.append({
@@ -2580,7 +2619,7 @@ class ExplicitOrderController:
 
             stale_conv_cancels = self._retry_stale_cancellations(
                 state, cid, allow_cancel=bool(perm.get('can_cancel', False)),
-                wall_time=wall_time, convergence=True,
+                wall_time=wall_time, mono_time=mono_time, convergence=True,
             )
             for req in stale_conv_cancels:
                 effects.append(req)
@@ -2619,7 +2658,7 @@ class ExplicitOrderController:
                 if perm.get('can_cancel', False):
                     over = side_pending - conv_excess
                     for order in reversed(side_orders):
-                        if req := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time):
+                        if req := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time):
                             effects.append(req)
                             events.append({
                                 'event': 'CONVERGENCE_ACTION',
@@ -2784,7 +2823,7 @@ class ExplicitOrderController:
                         cur_px = Decimal(order['limit_price'])
                         prop_px = Decimal(desired)
                         worse = prop_px > cur_px if order['direction'] == 'BUY' else prop_px < cur_px
-                        if worse and (req := self.cancel(order, 'REPRICE')):
+                        if worse and (req := self.cancel(order, 'REPRICE', wall_time=wall_time, mono_time=mono_time)):
                             effects.append(req)
                             repricing = True
                 if uncertain or repricing:
@@ -3104,11 +3143,22 @@ class ExplicitOrderController:
                     }
                     if prior_cancel is None:
                         order['cancel_attempt'] = max(0, int(order.get('cancel_attempt') or 1) - 1)
+                    if details.get('error_code') == 'E_DSV_SDK_CANCEL_RISK':
+                        order['cancel_risk_blocked'] = True
+                        if effect.get('throttle_mono_s') is not None:
+                            order['cancel_throttled_mono_s'] = str(effect['throttle_mono_s'])
+                        if effect.get('requested_wall_time') is not None:
+                            order['cancel_requested_at'] = str(effect['requested_wall_time'])
                     if details.get('error_code') != 'E_DSV_MARKET_PHASE' and is_ext_cancel:
                         order['cancel_failure_count'] = int(order.get('cancel_failure_count') or 0) + 1
                 else:
                     order.pop('prior_cancel_status', None)
                     order['cancel_status'] = result
+                    order['cancel_risk_blocked'] = False
+                    if effect.get('throttle_mono_s') is not None:
+                        order['cancel_throttled_mono_s'] = str(effect['throttle_mono_s'])
+                    if effect.get('requested_wall_time') is not None:
+                        order['cancel_requested_at'] = str(effect['requested_wall_time'])
                 if not is_ext_cancel:
                     exc_msg = (details.get('exception') or {}).get('message')
                     order['last_cancel_dispatch'] = {

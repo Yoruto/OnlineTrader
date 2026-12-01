@@ -218,6 +218,44 @@
       ],
       "case_overrides": {}
     },
+    "test_audit_round2_reconciliation_recovery": {
+      "tier": "T1",
+      "domains": [
+        "trading",
+        "runtime",
+        "recovery",
+        "account"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline",
+        "Trading",
+        "Runtime"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "TestAuditRound2LifecycleAndFaultInjection.test_01_unknown_with_sdk_synthetic_local_order_isolates_without_runtime_fault",
+        "TestAuditRound2LifecycleAndFaultInjection.test_02_cross_day_abnormal_order_forbids_auto_release_and_recovers_via_scheme_a",
+        "TestAuditRound2LifecycleAndFaultInjection.test_03_reconnect_during_reconcile_probe_invalidates_absence_evidence_at_commit",
+        "TestAuditRound2LifecycleAndFaultInjection.test_04_broker_presence_persisted_in_journal_survives_process_restart",
+        "TestAuditRound2LifecycleAndFaultInjection.test_05_slow_reconcile_probe_does_not_block_healthy_contract_stop_loss",
+        "TestAuditRound2LifecycleAndFaultInjection.test_06_scheduled_close_fires_for_healthy_contract_while_reconcile_probe_blocked",
+        "TestAuditRound2LifecycleAndFaultInjection.test_07_reconcile_during_night_rollover_and_untrusted_clock_uses_dynamic_day_and_day_held",
+        "TestAuditRound2LifecycleAndFaultInjection.test_08_cancel_risk_recovery_fail_closed_feedback_and_monotonic_throttling",
+        "TestAuditRound2LifecycleAndFaultInjection.test_09_late_broker_ack_after_negative_reconcile_triggers_persistent_conflict",
+        "TestAuditRound2LifecycleAndFaultInjection.test_10_all_configured_contracts_isolated_reports_not_synchronized_and_recovery_required",
+        "TestAuditRound2LifecycleAndFaultInjection.test_11_partial_fill_then_lost_remaining_order_preserves_exact_position_and_reservation",
+        "TestAuditRound2LifecycleAndFaultInjection.test_12_probe_exception_timeout_and_owner_close_never_permanently_occupy_slot"
+      ],
+      "case_overrides": {}
+    },
     "test_auto_offsets_runtime": {
       "tier": "T2",
       "domains": [
