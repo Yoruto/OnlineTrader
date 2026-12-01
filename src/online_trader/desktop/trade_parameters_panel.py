@@ -261,8 +261,8 @@ class TradeParametersPanel(QWidget):
 
         self.parameter_state = QLabel('当前运行配置')
         self.parameter_state.setStyleSheet('color: #1e3a5f; font-weight: 600;')
-        top_layout.addWidget(self.parameter_state)
-        top_layout.addStretch(1)
+        self.parameter_state.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        top_layout.addWidget(self.parameter_state, 1)
 
         top_layout.addWidget(QLabel('参数模板：'))
         self.template_picker = QComboBox()
@@ -290,6 +290,7 @@ class TradeParametersPanel(QWidget):
         # --- Scrollable cards ---
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setObjectName('workbenchScroll')
 

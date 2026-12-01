@@ -1,5 +1,6 @@
 """All four business sections edited in an isolated, validated modal form."""
 import re
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 from online_trader.configuration.editor import EditError, form_values, profile_from_form
@@ -35,6 +36,8 @@ class ParameterEditorDialog(QDialog):
         for section, title in sections:
             self._section_tabs[section] = self.tabs.count()
             scroll = QScrollArea(); scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
             body = QWidget(); form = QFormLayout(body)
             for key, value in sorted(values[section].items()):
                 if manual_only and section == 'trade' and key == 'auto_start_on_launch':

@@ -57,6 +57,8 @@ class SymbolEditorDialog(QDialog):
         heading = QLabel(title); heading.setStyleSheet('font-size: 18px; font-weight: bold;')
         layout.addWidget(heading)
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QScrollArea.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self.scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         body = QWidget(); content = QVBoxLayout(body); content.setContentsMargins(0, 0, 10, 0); content.setSpacing(12)
         self.fields = {}
@@ -67,8 +69,10 @@ class SymbolEditorDialog(QDialog):
             return edit
 
         identity = QFormLayout(); identity.setVerticalSpacing(9)
+        identity.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         field('code', '合约代码 *', source['code'], identity, '例如 cu2701、铜2701 或 SHFE.cu2701')
         self.contract_hint = QLabel('填写具体月份的合约，名称会自动补全。'); self.contract_hint.setWordWrap(True)
+        self.contract_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.contract_hint.setStyleSheet('color: #63738a;'); identity.addRow('', self.contract_hint)
         self.suggestion_list = QListWidget()
         self.suggestion_list.setObjectName('symbol_contract_suggestions')

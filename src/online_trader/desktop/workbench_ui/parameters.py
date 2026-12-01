@@ -8,7 +8,17 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QFileDialog, QHeaderView, QInputDialog, QLabel, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QMessageBox,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from online_trader.configuration.baseline import default_preview_profile
 from online_trader.configuration.dsv import DsvProfile
@@ -560,21 +570,25 @@ class ParameterWorkspace:
     ) -> None:
         contracts = group('品种列表', layout, stretch=1)
         self.symbol_preview_state = QLabel()
+        self.symbol_preview_state.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.symbol_feedback_label = QLabel()
         self.symbol_feedback_label.setWordWrap(True)
         self.symbol_feedback_label.hide()
-        contracts.addLayout(row(self.symbol_preview_state, button('查看执行参数', show_execution)))
+        status_row = QHBoxLayout()
+        status_row.setSpacing(7)
+        status_row.addWidget(self.symbol_preview_state, 1)
+        status_row.addWidget(button('查看执行参数', show_execution))
+        contracts.addLayout(status_row)
         contracts.addWidget(self.symbol_feedback_label)
         if not self._paired:
-            actions = row(
+            dsv_buttons = [
                 button('重读 DSV 参数', lambda: self.reload_dsv_parameters()),
                 button('选择 DSV 配置', self.choose_dsv_parameters),
-            )
+            ]
             if can_subscribe:
                 self.quote_reference_button = button('订阅行情（新主力）', subscribe_quotes)
-                actions.addWidget(self.quote_reference_button)
-            actions.addStretch(1)
-            contracts.addLayout(actions)
+                dsv_buttons.append(self.quote_reference_button)
+            contracts.addLayout(row(*dsv_buttons))
         self.symbol_grid = table(
             [
                 '品种名',
@@ -591,7 +605,12 @@ class ParameterWorkspace:
                 '建议手数',
             ]
         )
-        self.symbol_grid.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        symbol_header = self.symbol_grid.horizontalHeader()
+        symbol_header.setStretchLastSection(False)
+        for column, width in ((5, 54), (6, 54), (7, 54), (8, 68), (9, 68), (10, 58), (11, 68)):
+            symbol_header.setSectionResizeMode(column, QHeaderView.Interactive)
+            symbol_header.resizeSection(column, width)
+        self.symbol_grid.setMinimumHeight(140)
         contracts.addWidget(self.symbol_grid)
         self.symbol_grid.itemDoubleClicked.connect(lambda _: QTimer.singleShot(0, self.edit_selected_symbol))
         actions = row(
@@ -645,10 +664,11 @@ class ParameterWorkspace:
                     )
         elif self._saved_next_boot_hash is not None and self._saved_next_boot_hash != self.profile.content_hash:
             self.parameter_state.setText('已改回当前运行配置 · 尚未保存覆盖待重启启动配置')
-        if self.dsv_config is not None:
-            self.parameter_state.setToolTip(str(self.dsv_config))
-            self.symbol_preview_state.setToolTip(str(self.dsv_config))
-        self.symbol_preview_state.setText(self.parameter_state.text())
+        state_text = self.parameter_state.text()
+        self.symbol_preview_state.setText(state_text)
+        state_tooltip = f'{state_text}\n{self.dsv_config}' if self.dsv_config is not None else state_text
+        self.parameter_state.setToolTip(state_tooltip)
+        self.symbol_preview_state.setToolTip(state_tooltip)
         self.update_runtime_capabilities()
         live = bool((self._get_view() or {}).get('configuration', {}).get('live_parameter_save') or self._runtime_mode)
         panel = getattr(self, 'trade_params_panel', None)
@@ -802,17 +822,24 @@ class ParameterWorkspace:
             values = (facts.get('main_contract') or '—', warning, saved or candidate or '—')
             for column, value in zip((2, 3, 4), values):
                 item = self.symbol_grid.item(index, column)
-                item.setText(value)
+                if item.text() != value:
+                    item.setText(value)
                 tooltip = value
                 if column == 2 and facts.get('main_expiry_date'):
                     tooltip += '  ·  主力到期日 ' + facts['main_expiry_date']
-                item.setToolTip(tooltip)
-                item.setForeground(QColor('#a52718') if column == 3 and urgent else QColor('#172438'))
+                if item.toolTip() != tooltip:
+                    item.setToolTip(tooltip)
+                color = QColor('#a52718') if column == 3 and urgent else QColor('#172438')
+                if item.foreground().color() != color:
+                    item.setForeground(color)
             rule = context.rules.get(product_code(symbol['code']))
             estimate, note = suggested_lots(symbol, settings['trade'], len(symbols), account, market, rule)
             item = self.symbol_grid.item(index, 11)
-            item.setText(f'{estimate} 手' if estimate is not None else '—')
-            item.setToolTip(note)
+            estimate_text = f'{estimate} 手' if estimate is not None else '—'
+            if item.text() != estimate_text:
+                item.setText(estimate_text)
+            if item.toolTip() != note:
+                item.setToolTip(note)
 
     def run_symbol_dialog_edit[T](self, action: Callable[[SettingsDialog], T]) -> T:
         _, preserve = self.sync_draft(update_calculator=True, create_dialog=True)

@@ -218,7 +218,6 @@ class WorkbenchLayout:
                 can_subscribe=window.store is not None or window.runtime_mode,
                 subscribe_quotes=self.subscribe_reference_quotes,
             ),
-            scroll=True,
         )
         self.add_page(
             self.parameter_sections, '交易参数与模板',
@@ -227,7 +226,6 @@ class WorkbenchLayout:
                 show_timed_start=window.store is not None and self.paired is None,
                 arrange_timed_start=window.arrange_timed_start,
             ),
-            scroll=True,
         )
         self.add_page(self.parameter_sections, '偏移计算', self.parameters.offset_page, scroll=True)
         self.algo_execution_tab = self.add_page(
@@ -627,7 +625,9 @@ class WorkbenchLayout:
         events.parentWidget().setObjectName('workspaceCard')
         self.dashboard_events = table(('时间', '事件'))
         self.dashboard_events.setObjectName('dashboardGrid')
-        self.dashboard_events.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        events_header = self.dashboard_events.horizontalHeader()
+        events_header.setSectionResizeMode(0, QHeaderView.Interactive)
+        events_header.resizeSection(0, 76)
         self.dashboard_events.cellDoubleClicked.connect(self.open_dashboard_event)
         events.addWidget(self.dashboard_events)
         self.home_event = QLabel(objectName='workspaceNote')
