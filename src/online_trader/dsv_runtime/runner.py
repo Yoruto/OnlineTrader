@@ -127,6 +127,7 @@ class DsvSession:
         try:
             self._journal = Journal(database, self._scope, initial)
             self._state = self._journal.load()
+            self._state_digest = None
             if not offline:
                 self._bind_online_owner()
             self._state.setdefault('trading_day', trading_day)
@@ -322,6 +323,7 @@ class DsvSession:
             self._failed = True
             raise TraderError('E_DSV_STORE', 'Connection loss could not be recorded; owner requires restart') from error
         self._state = state
+        self._state_digest = None
         self._reset_algo_velocity_baselines()
         self._pause_algo_plan_clocks()
         return {'synchronized': False, 'running': state['running'],
@@ -352,6 +354,7 @@ class DsvSession:
         except sqlite3.Error:
             return
         self._state = state
+        self._state_digest = None
 
     def disable_entries_on_restart(self):
         self._check_owner()
@@ -389,6 +392,7 @@ class DsvSession:
             self._failed = True
             raise TraderError('E_DSV_STORE', 'Extended scope could not be recorded; owner requires restart') from error
         self._state = state
+        self._state_digest = None
         return True
 
     def disable_entries_for_clock(self):
@@ -600,7 +604,7 @@ class DsvSession:
                 prior = self._journal.receipt(kind, identity, digest)
                 if prior is not None:
                     return prior
-                before = content_hash(state)
+                before = self._state_digest if self._state_digest is not None else content_hash(state)
                 timing = None
                 if kind == 'ROUND' and source.get('time_semantics_version') == TIME_SEMANTICS:
                     timing = RoundTimers(ClockSample.from_paired_record(source['time_sample']), identity,
@@ -610,8 +614,9 @@ class DsvSession:
                     raise TraderError('E_DSV_TIME_VERSION', 'A paired-clock owner cannot apply an unversioned round')
                 decisions, effects = apply(state, source, timing=timing) if timing else apply(state, source)
                 checkpoint = canonical_bytes(state)
+                after = sha256(checkpoint).hexdigest()
                 receipt = {'type': kind, 'input_id': identity, 'configuration_id': self._scope['configuration_id'],
-                           'state_before_digest': before, 'state_after_digest': sha256(checkpoint).hexdigest(),
+                           'state_before_digest': before, 'state_after_digest': after,
                            'decisions': decisions, 'effects': effects}
                 if kind == 'ROUND':
                     receipt['evaluated_at'] = source['wall_time']
@@ -629,6 +634,7 @@ class DsvSession:
             raise TraderError('E_DSV_STORE', 'Required round or command transaction failed before dispatch') from error
         committed = time.monotonic_ns()
         self._state = state
+        self._state_digest = after if not effects else None
         try:
             self._controller.dispatch(state, effects)
         except BaseException:
@@ -2307,6 +2313,30 @@ class DsvSession:
         return {'reason': 'SCHEDULED_CLOSE' if first else 'SCHEDULED_CLOSE_PENDING',
                 'remaining': 0, 'price_mode': position['close_mode'], 'rule_ids': ['D06', 'D11']}
 
+    def _manual_cancel_order(self, order, *, wall_time=None):
+        request = self._controller.cancel(order, 'USER_CANCEL', retry_risk_refusal=True, wall_time=wall_time)
+        if request is not None:
+            return request
+        if (
+            terminal(order)
+            or order.get('terminal_conflict')
+            or order.get('broker_state') != 'ALIVE'
+            or order.get('cancel_status') not in {'CALL_RETURNED', 'UNKNOWN'}
+        ):
+            return None
+        requested_at = order.get('cancel_requested_at')
+        if wall_time is not None and requested_at is not None:
+            if float(wall_time) - float(requested_at) < self._controller._CANCEL_RETRY_INTERVAL_SECONDS:
+                return None
+        prior_status = order['cancel_status']
+        order['prior_cancel_status'] = prior_status
+        order['cancel_status'] = None
+        retry = self._controller.cancel(order, 'USER_CANCEL', retry_risk_refusal=True, wall_time=wall_time)
+        if retry is None:
+            order.pop('prior_cancel_status', None)
+            order['cancel_status'] = prior_status
+        return retry
+
     def _operate(self, state, command, *, defer_cancels=False):
         action = command['action']
         if action == 'CLOCK_RECOVER':
@@ -2354,7 +2384,9 @@ class DsvSession:
             order = state['orders'].get(command['child_order_id'])
             if order is None:
                 raise TraderError('E_DSV_NATIVE_ID', 'Manual cancellation requires an owned child')
-            request = self._controller.cancel(order, 'USER_CANCEL', retry_risk_refusal=True)
+            now = (_utc(state['time_sample']['now_utc']).timestamp()
+                   if state.get('time_sample') and state['time_sample'].get('now_utc') else None)
+            request = self._manual_cancel_order(order, wall_time=now)
             reason = 'USER_CANCEL' if request else 'CANCEL_UNAVAILABLE'
             if request is None and order['cancel_status'] in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'} and not terminal(order):
                 reason = 'CANCEL_AWAITING_NATIVE_RESULT'
@@ -2368,15 +2400,20 @@ class DsvSession:
                 raise TraderError('E_DSV_COMMAND', 'Batch cancellation requires unique owned child identities')
             if not children:
                 return [{'reason': 'NO_OWNED_ORDERS', 'rule_ids': ['I01', 'I02']}], []
+            now = (_utc(state['time_sample']['now_utc']).timestamp()
+                   if state.get('time_sample') and state['time_sample'].get('now_utc') else None)
             effects, decisions = [], []
             for child_id in children:
                 order = state['orders'].get(identifier(child_id))
                 if order is None:
                     raise TraderError('E_DSV_NATIVE_ID', 'Batch cancellation contains an unowned child')
-                request = self._controller.cancel(order, 'USER_CANCEL', retry_risk_refusal=True)
+                request = self._manual_cancel_order(order, wall_time=now)
                 if request:
                     effects.append(request)
-                decisions.append({'reason': 'USER_CANCEL' if request else 'CANCEL_UNAVAILABLE',
+                reason = 'USER_CANCEL' if request else 'CANCEL_UNAVAILABLE'
+                if request is None and order['cancel_status'] in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'} and not terminal(order):
+                    reason = 'CANCEL_AWAITING_NATIVE_RESULT'
+                decisions.append({'reason': reason,
                                   'child_order_id': child_id, 'cancel_status': order['cancel_status'],
                                   'rule_ids': ['I01', 'I02']})
             return decisions, effects

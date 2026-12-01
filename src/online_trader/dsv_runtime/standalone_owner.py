@@ -620,19 +620,30 @@ class StandaloneDsvOwner:
         dsv_receipt = self.command(command_body)
         state = self.snapshot()
         seq = str(max(1, int(state.get('projection_seq') or state.get('sequence') or 0)))
+        decisions = dsv_receipt.get('decisions', ())
         added_contracts = any(
             item.get('reason') == 'DSV_PARAMETERS_SAVED' and item.get('added_contracts')
-            for item in dsv_receipt.get('decisions', ())
+            for item in decisions
         )
+        if body['operation'] == 'SAVE_DSV_PARAMETERS' and added_contracts:
+            receipt_reason = '新合约参数已保存并生效，已开始同步行情。'
+        elif body['operation'] == 'SAVE_DSV_PARAMETERS':
+            receipt_reason = '参数已保存并生效，下一笔新鲜行情使用新参数。'
+        elif body['operation'] in {'CANCEL_SELECTED', 'CANCEL_OWNED'}:
+            decision_reasons = {item.get('reason') for item in decisions if isinstance(item, dict)}
+            if 'USER_CANCEL' in decision_reasons:
+                receipt_reason = '撤单请求已提交，等待柜台回报。'
+            elif 'CANCEL_AWAITING_NATIVE_RESULT' in decision_reasons:
+                receipt_reason = '撤单请求已在途，正等待柜台回报（无需重复点击）。'
+            else:
+                receipt_reason = '当前没有可撤销的活动委托。'
+        else:
+            receipt_reason = 'Target execution command committed'
         result = {'command_id': command_id, 'payload_hash': digest, 'status': 'SUCCEEDED',
                   'receipt_revision': '1', 'tx_id': 'target-' + content_hash(command_id)[:40],
                   'event_seq': seq, 'durable_seq': seq, 'state_revision': seq,
                   'error_code': 'NONE',
-                  'reason': ('新合约参数已保存并生效，已开始同步行情。'
-                             if body['operation'] == 'SAVE_DSV_PARAMETERS' and added_contracts
-                             else '参数已保存并生效，下一笔新鲜行情使用新参数。'
-                             if body['operation'] == 'SAVE_DSV_PARAMETERS'
-                             else 'Target execution command committed'),
+                  'reason': receipt_reason,
                   'evidence_ids': [dsv_receipt['state_after_digest'][:32]]}
         self.session.record_runtime_command_receipt(command_body, result)
         self._command_receipts[command_id] = copy.deepcopy(result)
@@ -681,7 +692,8 @@ class StandaloneDsvOwner:
 
 
 def create_standalone_owner(database, *, binding, connection, profile, calendar, clock,
-                            configuration_revision, algo_supervisor=None, market_feed_manager=None):
+                            configuration_revision, algo_supervisor=None, market_feed_manager=None,
+                            broker_snapshot_probe=None):
     binding.validate()
     grant = getattr(connection, 'grant', None)
     schema = None if grant is None else grant.value.get('schema_version')
@@ -703,7 +715,8 @@ def create_standalone_owner(database, *, binding, connection, profile, calendar,
         connection.api, connection.account, account_key=binding.account_key,
         profile=profile, calendar=calendar, sdk_version=installed,
         _connection=connection, clock=clock, owner_mode='STANDALONE',
-        market_feed_manager=market_feed_manager)
+        market_feed_manager=market_feed_manager,
+        broker_snapshot_probe=broker_snapshot_probe)
     session = DsvSession(
         database, profile=profile, port=adapter, _execution_lock=binding.account_lock,
         _owner_binding=binding, account_key=binding.account_key, provider=binding.provider,

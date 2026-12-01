@@ -193,14 +193,19 @@ class ExplicitOrderController:
         return tracker
 
     def confirm_absent(self, state, child_id, *, frame):
-        """Release an UNKNOWN child after a complete broker snapshot proves absence."""
+        """Release an UNKNOWN or unconfirmed CALL_RETURNED child after a complete broker snapshot proves absence."""
         order = state['orders'].get(child_id)
         if order is None:
             raise TraderError('E_DSV_NATIVE_ID', 'Negative reconciliation references an unknown child')
-        if (order['send_state'] != 'UNKNOWN' or order.get('native_id') is not None
-                or order['filled_qty'] or order['terminal_confirmed']):
+        if (order['send_state'] not in {'UNKNOWN', 'CALL_RETURNED'}
+                or order.get('native_id') is not None
+                or order['filled_qty'] or order['terminal_confirmed']
+                or order.get('broker_state') not in {None, 'NOT_SEEN'}):
             raise TraderError('E_DSV_NATIVE_FACT', 'Negative reconciliation contradicts an active or bound child')
         order['send_state'] = 'DEFINITELY_NOT_SENT'
+        order.pop('local_order_id', None)
+        if order.get('cancel_status'):
+            order['cancel_status'] = 'NOT_NEEDED'
         order['local_send_rejection'] = {
             'effect_id': child_id + '-send',
             'stage': 'BROKER_NEGATIVE_RECONCILIATION',
