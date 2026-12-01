@@ -20,7 +20,7 @@ _FILTERABLE = {'positions', 'orders', 'trades', 'owned-trades'}
 _CURSOR = re.compile(r'(0|[1-9][0-9]{0,18})\.([0-9]{1,9})\.([a-f0-9]{64})\Z')
 _FIELDS = {
     'funds': ('balance', 'pre_balance', 'available', 'margin', 'frozen_margin', 'close_profit',
-              'position_profit', 'float_profit', 'commission', 'risk_ratio'),
+              'position_profit', 'float_profit', 'commission', 'risk_ratio', 'deposit', 'withdraw'),
     'positions': ('contract_id', 'long', 'short'),
     'orders': ('order_id', 'contract_id', 'direction', 'offset', 'quantity', 'remaining', 'status', 'limit_price'),
     'trades': ('trade_id', 'order_id', 'contract_id', 'direction', 'offset', 'quantity', 'price', 'source_time_ns'),
@@ -355,7 +355,7 @@ def broker_report(path, account_key):
         funds = value['funds']
         daily[row['trading_day']] = {'trading_day': row['trading_day'], 'observed_at_utc': row['observed_at_utc'],
             **{key: funds.get(key) for key in ('balance','pre_balance','available','margin','close_profit',
-                                               'position_profit','float_profit','commission')}}
+                                               'position_profit','float_profit','commission','deposit','withdraw')}}
         for trade in value['trades']:
             identity = trade.get('trade_id')
             if type(identity) is str and identity:

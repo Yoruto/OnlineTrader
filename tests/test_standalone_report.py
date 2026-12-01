@@ -103,6 +103,85 @@ class StandaloneReportMathAndCoverageTests(unittest.TestCase):
             self.assertEqual(statuses["2026-11-11"], "OBSERVED_PARTIAL")
             self.assertEqual(statuses["2026-11-12"], "NOT_OBSERVED")
 
+    def test_cashflow_adjusted_pnl_and_return_rate_handling(self):
+        # Single day with +50,000 deposit and -2,000 actual trading loss (100k -> 148k)
+        funds_with_deposit = [
+            {
+                "trading_day": "2026-11-09",
+                "observed_at_utc": "2026-11-09T07:00:00Z",
+                "status": "OBSERVED",
+                "fact": {
+                    "pre_balance": "100000", "balance": "148000",
+                    "deposit": "50000", "withdraw": "0",
+                    "available": "120000", "margin": "28000",
+                },
+            },
+            {
+                "trading_day": "2026-11-10",
+                "observed_at_utc": "2026-11-10T07:00:00Z",
+                "status": "OBSERVED",
+                "fact": {
+                    "pre_balance": "148000", "balance": "141000",
+                    "deposit": "0", "withdraw": "10000",
+                    "available": "115000", "margin": "26000",
+                },
+            },
+        ]
+        report = build_standalone_report("DEV:cashflow", funds_records=funds_with_deposit)
+        d1, d2 = report["daily"]
+        # Day 1: 148000 - 100000 - 50000 = -2000; non-zero cashflow -> return rate unavailable
+        self.assertEqual(d1["net_cashflow"], "50000")
+        self.assertEqual(d1["today_pnl"], "-2000")
+        self.assertEqual(d1["cumulative_pnl"], "-2000")
+        self.assertIsNone(d1["period_return_pct"])
+        self.assertEqual(d1["pnl_basis"], "CASHFLOW_ADJUSTED")
+        # Day 2: 141000 - 148000 - (-10000) = +3000; cumulative: 141000 - 100000 - (50000 - 10000) = +1000
+        self.assertEqual(d2["net_cashflow"], "-10000")
+        self.assertEqual(d2["today_pnl"], "3000")
+        self.assertEqual(d2["cumulative_pnl"], "1000")
+        self.assertIsNone(d2["period_return_pct"])
+        self.assertEqual(d2["pnl_basis"], "CASHFLOW_ADJUSTED")
+
+        # Sliced report matches direct build
+        sliced = slice_standalone_report(report, from_day="2026-11-10", to_day="2026-11-10")
+        direct = build_standalone_report(
+            "DEV:cashflow", funds_records=funds_with_deposit, from_day="2026-11-10", to_day="2026-11-10",
+        )
+        self.assertEqual(sliced["daily"], direct["daily"])
+        self.assertEqual(sliced["daily"][0]["cumulative_pnl"], "3000")
+        self.assertIsNone(sliced["daily"][0]["period_return_pct"])
+
+        # Zero cashflow explicitly reported -> return rate is computed normally
+        funds_zero_cf = [
+            {
+                "trading_day": "2026-11-09",
+                "observed_at_utc": "2026-11-09T07:00:00Z",
+                "status": "OBSERVED",
+                "fact": {"pre_balance": "100000", "balance": "105000", "deposit": "0", "withdraw": "0"},
+            },
+        ]
+        rep_zero = build_standalone_report("DEV:zero-cf", funds_records=funds_zero_cf)
+        self.assertEqual(rep_zero["daily"][0]["today_pnl"], "5000")
+        self.assertEqual(rep_zero["daily"][0]["period_return_pct"], "5.00%")
+        self.assertEqual(rep_zero["daily"][0]["pnl_basis"], "CASHFLOW_ADJUSTED")
+
+        # Mixed coverage (day 1 has cashflow, day 2 missing) -> do not assume day 2 cashflow is 0
+        funds_mixed = [
+            funds_with_deposit[0],
+            {
+                "trading_day": "2026-11-10",
+                "observed_at_utc": "2026-11-10T07:00:00Z",
+                "status": "OBSERVED",
+                "fact": {"pre_balance": "148000", "balance": "150000"},
+            },
+        ]
+        rep_mixed = build_standalone_report("DEV:mixed-cf", funds_records=funds_mixed)
+        self.assertIsNone(rep_mixed["daily"][1]["deposit"])
+        self.assertIsNone(rep_mixed["daily"][1]["withdraw"])
+        self.assertIsNone(rep_mixed["daily"][1]["cumulative_pnl"])
+        self.assertIsNone(rep_mixed["daily"][1]["period_return_pct"])
+        self.assertEqual(rep_mixed["daily"][1]["pnl_basis"], "MIXED_CASHFLOW_COVERAGE")
+
 
 class StandaloneReportsWindowCacheTests(unittest.TestCase):
     @classmethod

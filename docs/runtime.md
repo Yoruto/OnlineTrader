@@ -78,7 +78,8 @@ Runtime 按合约独立计算市场阶段与权限（`market_phase`、`can_open`
 ## 7. 可选算法执行（Adaptive + TWAP）运行时合同
 
 - **零静态依赖与默认关闭**：核心代码不静态导入 `optional/algo_execution/`（`online_trader_algo_execution`）；配置文件 `<runtime-root>/algo-execution.json`（`ONLINE_TRADER_ALGO_EXECUTION/1`，优先级 `EMBEDDED > STANDALONE_FILE > DEFAULT`）默认 `enabled=False`，任何配置非法、包缺失或版本不匹配（`API_VERSION != 1`）均 fail-closed 退回原生执行路径，不阻断启动或交易。
-- **严格作用域与核心终审门禁（`algorithm_port.py`）**：仅允许作用于普通开仓（`ALLOWED_ALGO_CATEGORIES = {'ORDINARY_OPEN'}`），严禁介入 `ORDINARY_REDUCE`、`PROTECTIVE_EXIT`、`SCHEDULED_CLOSE`、`GAP_EXIT`、`MANUAL_CLOSE`、`CONVERGENCE`；`validate_execution_proposal()` 强制核验 `plan_revision == target_revision`、`uncertain_qty == 0`、无撤单在途、连续交易且报价新鲜、涨跌停边界、真实 Decimal `tick_size` 对齐及 `strategy_price_cap`。
+- **严格作用域与核心终审门禁（`algorithm_port.py`）**：仅允许作用于普通开仓（`ALLOWED_ALGO_CATEGORIES = {'ORDINARY_OPEN'}` 且 `entry_kind == 'NORMAL_ENTRY'`），严禁介入 `CONTINUATION_ENTRY`、`STARTUP_PLAN_B_PROVED`、`ORDINARY_REDUCE`、`PROTECTIVE_EXIT`、`SCHEDULED_CLOSE`、`GAP_EXIT`、`MANUAL_CLOSE`、`CONVERGENCE`；`validate_execution_proposal()` 强制核验 `plan_revision == target_revision`、`uncertain_qty == 0`、无撤单在途、连续交易且报价新鲜、涨跌停边界、真实 Decimal `tick_size` 对齐、`strategy_price_cap` 及 `max_child_qty >= min_order_qty` 与可执行尾单约束。
+- **执行结果分流与故障隔离（`controller.py`）**：普通开仓评估明确区分 `NATIVE`（未安装/未启用/非白名单/无子单限制的 `DIRECT` 故障安全回退）、`PROPOSAL`、`WAIT`（行情/报价/在途未知或撤单等待，保持 `ALGO_MARKET_WAIT` 不回退原生也不触发原生追价撤单）与 `STOP_REMAINING`（`TWAP` 或配置 `max_child_qty` 发生计划故障、`ALGO_MAX_CHILD_BELOW_MIN_ORDER` 或无在途单的 `ALGO_REMAINDER_BELOW_MIN_ORDER` 时置 `entry_stopped=True, preserve_open_on_stop=False` 并按核心规则撤销剩余在途开仓单，完整保留已成交持仓与保护性平仓）。启用拆单算法时仅放宽普通开仓总目标与单笔上限的预检（仍严控单日开仓限额、保证金与单笔子单 `[min_order_qty, max_order_qty]`）。
 - **支持算法与时钟/采样隔离**：
   - 数量调度支持 `DIRECT` 与 `TWAP`（`VWAP` / `POV` 预留并被校验拒绝）；TWAP 仅由运行时按连续可开仓时间推进 `active_elapsed_ms`，休市/集合竞价/断流自动暂停不补发脉冲；
   - Adaptive 定价支持 `PATIENT` / `NORMAL` / `AGGRESSIVE`（默认激进偏移 3 Tick，禁止缺省猜测 `tick_size = 1`），采用版本门控（`quote_version`）的时间窗口 Tick 采样，并在断线、换日、行情过期或非连续阶段重置速率基线；

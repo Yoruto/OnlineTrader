@@ -59,7 +59,7 @@ def broker_account_facts(api, account):
         for trade_id, trade in api.get_trade(account=account).items()
     ]
     amounts = ('balance', 'pre_balance', 'available', 'margin', 'frozen_margin', 'close_profit',
-               'position_profit', 'float_profit', 'commission')
+               'position_profit', 'float_profit', 'commission', 'deposit', 'withdraw')
     account_funds = {key: account_number(getattr(funds, key, None)) for key in amounts}
     # Preserve the broker value until the strategy applies its risk-ratio precision.
     account_funds['risk_ratio'] = number(getattr(funds, 'risk_ratio', None))

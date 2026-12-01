@@ -29,6 +29,33 @@ from online_trader.execution.close_routes import close_routes, replay_lots
 from online_trader.strategy.entry import is_night_session
 
 
+_ALGO_STOP_REMAINING_REASONS = frozenset({
+    'ALGO_MAX_CHILD_BELOW_MIN_ORDER',
+    'ALGO_REMAINDER_BELOW_MIN_ORDER',
+})
+_ALGO_FAULT_REASONS = frozenset({
+    'ALGO_RUNTIME_EXCEPTION',
+    'ALGO_INVALID_RETURN_TYPE',
+    'ALGO_PLAN_FAULTED',
+    'PROPOSAL_TYPE_INVALID',
+    'INVALID_URGENCY',
+    'INVALID_ALGORITHM',
+    'INVALID_PRICE_INTENT',
+    'INVALID_REASON_CODE',
+    'INVALID_RELEASE_QTY',
+    'NEGATIVE_RELEASE_QTY',
+})
+
+
+class _AlgoOpenDecision(NamedTuple):
+    outcome: str  # 'NATIVE' | 'PROPOSAL' | 'WAIT' | 'STOP_REMAINING'
+    proposal: object = None
+    config: object = None
+    now_mono_ns: int | None = None
+    reason: str | None = None
+    detail: str | None = None
+
+
 def _source_time_utc(source_time_ns):
     if source_time_ns is None or isinstance(source_time_ns, bool):
         return None
@@ -1249,36 +1276,76 @@ class ExplicitOrderController:
                     break
         return effects, True
 
-    def _evaluate_algo_open(self, state, position, market, accounting, outstanding, wall_time):
-        """Consult the optional algorithm supervisor for ordinary OPEN targets only.
+    def _decide_algo_open(self, state, position, market, accounting, outstanding, wall_time) -> _AlgoOpenDecision:
+        """Consult the optional algorithm supervisor for ordinary NORMAL_ENTRY OPEN targets only.
 
-        Returns ``(validated_proposal, resolved_cfg, now_mono_ns)`` when the
-        algorithm path applies, or ``(None, None, None)`` to stay on the native
-        execution path without side effects.
+        Returns an ``_AlgoOpenDecision`` whose ``outcome`` is one of:
+        - ``NATIVE``: algorithm is absent/disabled/inapplicable (or DIRECT safely fell back);
+          stay on the native execution path.
+        - ``PROPOSAL``: validated proposal accepted; execute with ``proposal``/``config``.
+        - ``WAIT``: temporary market/quote/order-state hold; do not fall back to native
+          pricing or native reprice cancellation.
+        - ``STOP_REMAINING``: stop further opening (``entry_stopped=True, preserve_open_on_stop=False``)
+          while keeping core order management and protective exits active.
         """
         supervisor = getattr(self, '_algo_supervisor', None)
         if supervisor is None or not supervisor.active:
-            return None, None, None
+            return _AlgoOpenDecision('NATIVE')
         if position.get('exit_target') is not None or position.get('entry_stopped'):
             position['algo_execution_active'] = False
-            return None, None, None
+            return _AlgoOpenDecision('NATIVE')
+        if position.get('entry_kind') != 'NORMAL_ENTRY':
+            position['algo_execution_active'] = False
+            return _AlgoOpenDecision('NATIVE')
         contract_id = market['contract_id']
         resolved_cfg = supervisor.config.resolve_for_contract(contract_id)
         if not resolved_cfg.enabled:
-            return None, None, None
-        tick = market.get('tick')
-        if tick is None:
-            return None, None, None
+            return _AlgoOpenDecision('NATIVE')
+        is_slicing_plan = bool(resolved_cfg.algorithm == 'TWAP' or resolved_cfg.max_child_qty is not None)
+        min_order_qty = max(int(market.get('min_order_qty', 1)), int(market.get('open_min_order_qty', 1)))
+        max_order_qty = min(int(market.get('max_order_qty', 2_147_483_647)),
+                            int(market.get('open_max_order_qty', 2_147_483_647)))
         target_id = position.get('target_id', position['id'])
         target_revision = int(position.get('target_revision', 1))
-        if supervisor.is_plan_faulted(target_id, target_revision) is not None:
+        if accounting.uncertain_children:
+            return _AlgoOpenDecision(
+                'WAIT',
+                reason='SEND_RESULT_UNKNOWN',
+                detail=','.join(accounting.uncertain_children),
+            )
+        if accounting.cancel_pending_children:
+            return _AlgoOpenDecision(
+                'WAIT',
+                reason='CANCEL_PENDING',
+                detail=','.join(accounting.cancel_pending_children),
+            )
+        if resolved_cfg.max_child_qty is not None and resolved_cfg.max_child_qty < min_order_qty:
             position['algo_execution_active'] = False
-            return None, None, None
-        if accounting.uncertain_children or accounting.cancel_pending_children:
-            # Wait for authoritative broker reconciliation before requesting a new
-            # proposal; preserve algo_execution_active so native passive_wait does
-            # not fire prematurely while a reprice cancel is in flight.
-            return None, None, None
+            position['algo_execution_reason'] = 'ALGO_MAX_CHILD_BELOW_MIN_ORDER'
+            return _AlgoOpenDecision(
+                'STOP_REMAINING',
+                reason='ALGO_MAX_CHILD_BELOW_MIN_ORDER',
+                detail=f'max_child_qty={resolved_cfg.max_child_qty},min_order_qty={min_order_qty}',
+            )
+        if accounting.pending_qty == 0 and 0 < accounting.needed_qty < min_order_qty:
+            position['algo_execution_active'] = False
+            position['algo_execution_reason'] = 'ALGO_REMAINDER_BELOW_MIN_ORDER'
+            return _AlgoOpenDecision(
+                'STOP_REMAINING',
+                reason='ALGO_REMAINDER_BELOW_MIN_ORDER',
+                detail=f'needed_qty={accounting.needed_qty},min_order_qty={min_order_qty}',
+            )
+        prior_fault = supervisor.is_plan_faulted(target_id, target_revision)
+        if prior_fault is not None:
+            position['algo_execution_active'] = False
+            position['algo_execution_reason'] = 'ALGO_PLAN_FAULTED'
+            if is_slicing_plan:
+                return _AlgoOpenDecision('STOP_REMAINING', reason='ALGO_PLAN_FAULTED', detail=prior_fault)
+            return _AlgoOpenDecision('NATIVE')
+        tick = market.get('tick')
+        if tick is None:
+            position['algo_execution_reason'] = 'ALGO_MARKET_WAIT'
+            return _AlgoOpenDecision('WAIT', reason='ALGO_MARKET_WAIT', detail='TICK_UNAVAILABLE')
 
         now_mono_ns = (
             int(state['monotonic_ms']) * 1_000_000
@@ -1387,9 +1454,8 @@ class ExplicitOrderController:
             plan_initial_remaining_qty=initial_remaining,
             plan_started_mono_ns=started_mono_ns,
             now_mono_ns=now_mono_ns,
-            min_order_qty=max(int(market.get('min_order_qty', 1)), int(market.get('open_min_order_qty', 1))),
-            max_order_qty=min(int(market.get('max_order_qty', 2_147_483_647)),
-                              int(market.get('open_max_order_qty', 2_147_483_647))),
+            min_order_qty=min_order_qty,
+            max_order_qty=max_order_qty,
             config=resolved_cfg,
             plan_baseline_filled_qty=max(0, int(position.get('entry_filled', 0))),
             plan_baseline_entry_notional=str(position.get('entry_notional', '0')),
@@ -1403,11 +1469,34 @@ class ExplicitOrderController:
         if validated.accepted:
             position['algo_execution_active'] = True
             position['algo_execution_reason'] = validated.reason_code
-            return validated, resolved_cfg, now_mono_ns
-        # On runtime exception or rejection, disable algorithm for this plan
-        # without clearing pending/UNKNOWN responsibility.
-        position['algo_execution_active'] = False
-        position['algo_execution_reason'] = validated.reason_code
+            return _AlgoOpenDecision('PROPOSAL', validated, resolved_cfg, now_mono_ns, validated.reason_code)
+
+        reason_code = validated.reason_code or 'ALGO_REJECTED'
+        position['algo_execution_reason'] = reason_code
+        if reason_code in _ALGO_STOP_REMAINING_REASONS:
+            position['algo_execution_active'] = False
+            return _AlgoOpenDecision('STOP_REMAINING', reason=reason_code, detail=validated.detail)
+        if (
+            reason_code in _ALGO_FAULT_REASONS
+            or supervisor.is_plan_faulted(target_id, target_revision) is not None
+        ):
+            position['algo_execution_active'] = False
+            if is_slicing_plan:
+                return _AlgoOpenDecision('STOP_REMAINING', reason=reason_code, detail=validated.detail)
+            return _AlgoOpenDecision('NATIVE', reason=reason_code, detail=validated.detail)
+        # Temporary market/quote/price rejection: hold without falling back to native
+        # pricing or triggering native reprice cancellations.
+        return _AlgoOpenDecision(
+            'WAIT',
+            reason='ALGO_MARKET_WAIT',
+            detail=f'{reason_code}:{validated.detail}' if validated.detail else reason_code,
+        )
+
+    def _evaluate_algo_open(self, state, position, market, accounting, outstanding, wall_time):
+        """Backward-compatible wrapper returning ``(proposal, config, now_mono_ns)``."""
+        decision = self._decide_algo_open(state, position, market, accounting, outstanding, wall_time)
+        if decision.outcome == 'PROPOSAL':
+            return decision.proposal, decision.config, decision.now_mono_ns
         return None, None, None
 
     def _sync_algo_open_progress(self, state, position, contract_id, accounting, diag):
@@ -1505,9 +1594,42 @@ class ExplicitOrderController:
             algo_now_mono_ns = None
             price_intent = None
             if opening:
-                algo_proposal, algo_cfg, algo_now_mono_ns = self._evaluate_algo_open(
+                algo_decision = self._decide_algo_open(
                     state, position, market, accounting, outstanding, wall_time,
                 )
+                if algo_decision.outcome == 'STOP_REMAINING':
+                    stop_reason = algo_decision.reason or 'ALGO_PLAN_FAULTED'
+                    position.update(
+                        entry_stopped=True,
+                        preserve_open_on_stop=False,
+                        algo_execution_active=False,
+                        execution_reason=stop_reason,
+                    )
+                    allow_cancel = market.get('allow_cancel', True) and (
+                        market.get('market_permission') or {}).get('can_cancel', True)
+                    if allow_cancel:
+                        for order in reversed(outstanding):
+                            if not order.get('terminal_conflict') and (
+                                request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time)
+                            ):
+                                effects.append(request)
+                    diag.observe_block(
+                        block_key, active=needed > 0, contract_id=contract_id,
+                        position_id=position['id'], effect=effect, reason=stop_reason,
+                        detail=algo_decision.detail, needed_qty=needed)
+                    continue
+                if algo_decision.outcome == 'WAIT':
+                    wait_reason = algo_decision.reason or 'ALGO_MARKET_WAIT'
+                    position['execution_reason'] = wait_reason
+                    diag.observe_block(
+                        block_key, active=needed > 0, contract_id=contract_id,
+                        position_id=position['id'], effect=effect, reason=wait_reason,
+                        detail=algo_decision.detail, needed_qty=needed)
+                    continue
+                if algo_decision.outcome == 'PROPOSAL':
+                    algo_proposal = algo_decision.proposal
+                    algo_cfg = algo_decision.config
+                    algo_now_mono_ns = algo_decision.now_mono_ns
             if algo_proposal is not None:
                 desired = algo_proposal.limit_price
                 price_intent = algo_proposal.price_intent
@@ -1593,14 +1715,24 @@ class ExplicitOrderController:
             if opening:
                 minimum = max(minimum, market.get('open_min_order_qty', 1))
                 maximum = min(maximum, market.get('open_max_order_qty', 2_147_483_647))
-            if opening and not minimum <= needed <= maximum:
-                position['entry_stopped'] = True
+            if opening and algo_proposal is None and not minimum <= needed <= maximum:
+                position.update(entry_stopped=True, preserve_open_on_stop=False)
                 position['execution_reason'] = 'QUANTITY_OUT_OF_RANGE'
                 diag.observe_block(
                     block_key, active=True, contract_id=contract_id,
                     position_id=position['id'], effect=effect, reason='QUANTITY_OUT_OF_RANGE',
                     detail=f'needed={needed},min={minimum},max={maximum}',
                     dedupe_signature=('QUANTITY_OUT_OF_RANGE', minimum, maximum),
+                    needed_qty=needed)
+                continue
+            if opening and algo_proposal is not None and accounting.pending_qty == 0 and needed < minimum:
+                position.update(entry_stopped=True, preserve_open_on_stop=False, algo_execution_active=False)
+                position['execution_reason'] = 'ALGO_REMAINDER_BELOW_MIN_ORDER'
+                diag.observe_block(
+                    block_key, active=True, contract_id=contract_id,
+                    position_id=position['id'], effect=effect, reason='ALGO_REMAINDER_BELOW_MIN_ORDER',
+                    detail=f'needed={needed},min={minimum}',
+                    dedupe_signature=('ALGO_REMAINDER_BELOW_MIN_ORDER', minimum),
                     needed_qty=needed)
                 continue
             # Reconciliation proves completion independently of the result of the cancel call.
@@ -1663,6 +1795,16 @@ class ExplicitOrderController:
                 if open_qty <= 0:
                     if algo_proposal is not None:
                         position['execution_reason'] = 'ALGO_SCHEDULE_WAIT'
+                    continue
+                if algo_proposal is not None and not minimum <= open_qty <= maximum:
+                    position.update(entry_stopped=True, preserve_open_on_stop=False, algo_execution_active=False)
+                    position['execution_reason'] = 'QUANTITY_OUT_OF_RANGE'
+                    diag.observe_block(
+                        block_key, active=True, contract_id=contract_id,
+                        position_id=position['id'], effect=effect, reason='QUANTITY_OUT_OF_RANGE',
+                        detail=f'open_qty={open_qty},min={minimum},max={maximum}',
+                        dedupe_signature=('QUANTITY_OUT_OF_RANGE', minimum, maximum),
+                        needed_qty=needed)
                     continue
                 diag.observe_block(block_key, active=False, contract_id=contract_id,
                                    position_id=position['id'], effect=effect)

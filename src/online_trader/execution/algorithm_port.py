@@ -671,6 +671,19 @@ def validate_execution_proposal(
     if proposal.cumulative_release_qty < 0:
         return ValidatedProposal(False, 'NEGATIVE_RELEASE_QTY')
 
+    if snapshot.config.max_child_qty is not None and snapshot.config.max_child_qty < snapshot.min_order_qty:
+        return ValidatedProposal(
+            False,
+            'ALGO_MAX_CHILD_BELOW_MIN_ORDER',
+            detail=f'max_child_qty={snapshot.config.max_child_qty},min_order_qty={snapshot.min_order_qty}',
+        )
+    if snapshot.pending_qty == 0 and 0 < snapshot.needed_qty < snapshot.min_order_qty:
+        return ValidatedProposal(
+            False,
+            'ALGO_REMAINDER_BELOW_MIN_ORDER',
+            detail=f'needed_qty={snapshot.needed_qty},min_order_qty={snapshot.min_order_qty}',
+        )
+
     committed_qty = max(0, snapshot.plan_initial_remaining_qty - snapshot.needed_qty)
     delta_allowed = max(0, proposal.cumulative_release_qty - committed_qty)
     release_qty = min(snapshot.needed_qty, delta_allowed, snapshot.max_order_qty)

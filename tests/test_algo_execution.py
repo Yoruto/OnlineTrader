@@ -986,7 +986,7 @@ class AlgoControllerAndRuntimeIntegrationTests(unittest.TestCase):
             'exit_target': None, 'exit_revision': 0, 'mode': 'PASSIVE', 'cap': '4010.0',
             'context_at': '0', 'theory': '4000.0', 'stop': '20', 'profit': '100',
             'peak': '0', 'protected': False, 'half_stage': 0,
-            'submitted_at': str(WALL_TS), 'entry_kind': 'NORMAL_ENTRY', 'open_day': DAY, 'fills': [],
+            'submitted_at': str(WALL_TS), 'context_at': str(WALL_TS), 'entry_kind': 'NORMAL_ENTRY', 'open_day': DAY, 'fills': [],
         }
         cfg = AlgorithmExecutionConfig(
             enabled=True,
@@ -1232,6 +1232,279 @@ class AlgoControllerAndRuntimeIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(prop_resumed)
         self.assertEqual(prop_resumed.urgency, 'PATIENT')
         self.assertNotIn('ADAPTIVE_VELOCITY_AGGRESSIVE', prop_resumed.reason_code)
+
+
+class Dev50AlgoSafetyBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.scope = {'account_key': 'DEV:algo-dev50', 'provider': 'OFFLINE', 'trading_day': DAY}
+        self.state = initial_state(DAY, [CODE])
+        self.state['monotonic_ms'] = 1_000
+        self.journal = Journal(Path(self._tmp.name) / 'journal.sqlite', self.scope, self.state)
+        self.addCleanup(self.journal.close)
+        self.row = self.state['symbols'][CODE]
+        self.row['position'] = {
+            'id': 'pos-dev50', 'target_id': 'target-dev50', 'target_revision': 1,
+            'contract_id': CODE, 'direction': 'LONG', 'quantity': 10, 'owned': 0,
+            'entry_filled': 0, 'entry_notional': '0', 'children': [], 'entry_stopped': False,
+            'exit_target': None, 'mode': 'PASSIVE', 'theory': '5000', 'cap': '5010',
+            'stop': '30', 'profit': '60', 'peak': '0', 'protected': False, 'half_stage': 0,
+            'submitted_at': str(WALL_TS), 'context_at': str(WALL_TS), 'entry_kind': 'NORMAL_ENTRY', 'open_day': DAY, 'fills': [],
+        }
+        self.market = {
+            'contract_id': CODE,
+            'long_qty': 0, 'short_qty': 0, 'long_today': 0, 'long_yesterday': 0,
+            'short_today': 0, 'short_yesterday': 0, 'position_known': True,
+            'allow_new_order': True, 'allow_new_entry': True, 'allow_cancel': True,
+            'min_order_qty': 1, 'max_order_qty': 100,
+            'market_permission': {'continuous_matching': True, 'can_open': True, 'can_close': True, 'can_cancel': True},
+            'quote_observation': {'observed_mono_ns': 1_000_000_000, 'source_epoch': 1},
+            'tick': {
+                'last': '5001', 'bid1': '5000', 'ask1': '5001',
+                'lower_limit': '4500', 'upper_limit': '5500', 'tick_size': '1',
+                'native_quote_stamp': 'q-1', 'native_time': WALL,
+            },
+        }
+
+    def test_continuation_entry_and_startup_plan_b_bypass_algo_execution(self):
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=True,
+            twap_duration_seconds=120, twap_slices=4,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+
+        for non_ordinary in ('CONTINUATION_ENTRY', 'STARTUP_PLAN_B_PROVED'):
+            self.row['position']['entry_kind'] = non_ordinary
+            self.row['position']['mode'] = 'ACTIVE'
+            decision = ctrl._decide_algo_open(
+                self.state, self.row['position'], self.market,
+                ctrl.target_accounting(self.state, self.row['position'], 'OPEN'), [], WALL_TS,
+            )
+            self.assertEqual(decision.outcome, 'NATIVE')
+            self.assertFalse(self.row['position']['algo_execution_active'])
+
+        # Full planning for CONTINUATION_ENTRY sends full native 10-lot order, not 2-lot TWAP slice
+        self.row['position']['entry_kind'] = 'CONTINUATION_ENTRY'
+        effects = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(effects), 1)
+        self.assertEqual(effects[0]['quantity'], 10)
+        self.assertFalse(self.row['position']['algo_execution_active'])
+
+    def test_twap_large_target_exceeding_max_order_qty_splits_safely(self):
+        from online_trader.dsv_core.transition import _open_quantity_issue
+
+        market_limited = dict(self.market, max_order_qty=10, open_max_order_qty=10, open_limit=30, today_open_volume=0)
+        # Native rejects 20 > max_order_qty(10); algo split allows 20 <= open_limit(30)
+        self.assertEqual(_open_quantity_issue(market_limited, 20, allow_split=False), 'ORDER_QUANTITY_UNSUPPORTED')
+        self.assertIsNone(_open_quantity_issue(market_limited, 20, allow_split=True))
+        # Daily open_limit is still strictly enforced even with allow_split=True
+        self.assertEqual(
+            _open_quantity_issue(dict(market_limited, today_open_volume=15), 20, allow_split=True),
+            'OPEN_LIMIT_EXCEEDED',
+        )
+
+        self.row['position']['quantity'] = 20
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=True,
+            twap_duration_seconds=120, twap_slices=4, max_child_qty=5,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+
+        effects = ctrl.plan_priced_effects(self.state, self.row, market_limited, WALL_TS)
+        self.assertEqual(len(effects), 1)
+        self.assertEqual(effects[0]['quantity'], 5)
+        self.assertFalse(self.row['position']['entry_stopped'])
+
+    def test_max_child_qty_below_min_order_qty_stops_with_conflict_reason(self):
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=True,
+            twap_duration_seconds=120, twap_slices=4, max_child_qty=1,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+        market_min2 = dict(self.market, min_order_qty=2, open_min_order_qty=2)
+
+        effects = ctrl.plan_priced_effects(self.state, self.row, market_min2, WALL_TS)
+        self.assertEqual(effects, [])
+        self.assertTrue(self.row['position']['entry_stopped'])
+        self.assertFalse(self.row['position'].get('preserve_open_on_stop', True))
+        self.assertEqual(self.row['position']['execution_reason'], 'ALGO_MAX_CHILD_BELOW_MIN_ORDER')
+        self.assertEqual(self.row['position']['algo_execution_reason'], 'ALGO_MAX_CHILD_BELOW_MIN_ORDER')
+
+    def test_non_executable_remainder_below_min_order_qty_stops_without_overfill(self):
+        self.row['position'].update(
+            quantity=5, owned=2, entry_filled=2, entry_notional='10000',
+            fills=[{
+                'event_seq': 1, 'contract_id': CODE, 'child_order_id': 'c-init', 'direction': 'LONG',
+                'trade_key': [DAY, 'nat-0', 'trd-0'], 'trading_day': DAY, 'quantity': 2,
+                'price': '5000', 'effect': 'OPEN', 'offset_kind': 'OPEN',
+            }],
+        )
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=True,
+            twap_duration_seconds=120, twap_slices=4, max_child_qty=2,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+        market_min2 = dict(self.market, min_order_qty=2, open_min_order_qty=2, long_qty=2, long_today=2)
+
+        # While a 2-lot child is working (confirmed=2, pending=2, needed=1 < min=2),
+        # controller must NOT cancel the working order or stop the position prematurely.
+        working = ctrl.new_order(self.state, self.row['position'], market_min2, 'OPEN', 2, '5000', 'OPEN')
+        cid = working['child_order_id']
+        self.state['orders'][cid]['send_state'] = 'NATIVE_SEEN'
+        eff_while_working = ctrl.plan_priced_effects(self.state, self.row, market_min2, WALL_TS)
+        self.assertEqual(eff_while_working, [])
+        self.assertFalse(self.row['position']['entry_stopped'])
+
+        # Once that 2-lot child fills (confirmed=4, pending=0, needed=1 < min=2),
+        # controller stops remaining with ALGO_REMAINDER_BELOW_MIN_ORDER and preserves 4-lot fill.
+        self.state['orders'][cid].update(filled_qty=2, broker_state='FILLED', terminal_confirmed=True)
+        self.row['position'].update(
+            owned=4, entry_filled=4, entry_notional='20000',
+            fills=[
+                {
+                    'event_seq': 1, 'contract_id': CODE, 'child_order_id': 'c-init', 'direction': 'LONG',
+                    'trade_key': [DAY, 'nat-0', 'trd-0'], 'trading_day': DAY, 'quantity': 2,
+                    'price': '5000', 'effect': 'OPEN', 'offset_kind': 'OPEN',
+                },
+                {
+                    'event_seq': 2, 'contract_id': CODE, 'child_order_id': cid, 'direction': 'LONG',
+                    'trade_key': [DAY, 'nat-1', 'trd-1'], 'trading_day': DAY, 'quantity': 2,
+                    'price': '5000', 'effect': 'OPEN', 'offset_kind': 'OPEN',
+                },
+            ],
+        )
+        market_min2['long_qty'] = 4
+        market_min2['long_today'] = 4
+        eff_tail = ctrl.plan_priced_effects(self.state, self.row, market_min2, WALL_TS)
+        self.assertEqual(eff_tail, [])
+        self.assertTrue(self.row['position']['entry_stopped'])
+        self.assertEqual(self.row['position']['execution_reason'], 'ALGO_REMAINDER_BELOW_MIN_ORDER')
+        self.assertEqual(self.row['position']['owned'], 4)
+
+    def test_twap_mid_flight_exception_stops_remaining_cancels_working_and_preserves_exit(self):
+        class _CrashAfterFirstEngine:
+            api_version = ALGORITHM_API_VERSION
+            package_version = '0.2.0'
+
+            def __init__(self):
+                self.calls = 0
+
+            def propose(self, snapshot):
+                self.calls += 1
+                if self.calls == 1:
+                    return ExecutionProposal(
+                        cumulative_release_qty=3,
+                        candidate_limit_price='5000',
+                        urgency='PATIENT',
+                        algorithm='TWAP',
+                        price_intent='PASSIVE',
+                        reason_code='TWAP_SLICE_1',
+                        plan_revision=snapshot.target_revision,
+                    )
+                raise RuntimeError('twap mid-flight crash')
+
+        self.row['position'].update(
+            quantity=20, owned=5, entry_filled=5, entry_notional='25000',
+            fills=[{
+                'event_seq': 1, 'contract_id': CODE, 'child_order_id': 'c-init', 'direction': 'LONG',
+                'trade_key': [DAY, 'nat-0', 'trd-0'], 'trading_day': DAY, 'quantity': 5,
+                'price': '5000', 'effect': 'OPEN', 'offset_kind': 'OPEN',
+            }],
+        )
+        self.market.update(long_qty=5, long_today=5)
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=True,
+            twap_duration_seconds=120, twap_slices=4,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_CrashAfterFirstEngine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+
+        # Slice 1 places a 3-lot working child (5 filled + 3 working = 8)
+        eff1 = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(eff1), 1)
+        self.assertEqual(eff1[0]['quantity'], 3)
+        cid = eff1[0]['child_order_id']
+        self.state['orders'][cid].update(send_state='NATIVE_SEEN', native_id='nat-twap-1')
+
+        # Next tick: engine crashes mid-TWAP -> must NOT dump remaining 12 lots via native fallback!
+        # Must stop remaining opening AND request cancel on the 3-lot working child.
+        self.state['monotonic_ms'] = 35_000
+        eff2 = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertTrue(self.row['position']['entry_stopped'])
+        self.assertFalse(self.row['position'].get('preserve_open_on_stop', True))
+        self.assertFalse(self.row['position']['algo_execution_active'])
+        self.assertEqual(len(eff2), 1)
+        self.assertEqual(eff2[0]['kind'], 'CANCEL')
+        self.assertEqual(eff2[0]['child_order_id'], cid)
+
+        # Cancel completes; protective exit on the 5-lot owned position still executes natively.
+        self.state['orders'][cid].update(broker_state='CANCELLED', terminal_confirmed=True)
+        self.row['position']['exit_target'] = 0
+        self.row['position']['target_revision'] = 2
+        eff_exit = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(eff_exit), 1)
+        self.assertEqual(eff_exit[0]['kind'], 'SEND')
+        self.assertEqual(self.state['orders'][eff_exit[0]['child_order_id']]['effect'], 'REDUCE')
+        self.assertEqual(eff_exit[0]['quantity'], 5)
+
+    def test_temporary_algo_market_wait_does_not_fallback_or_trigger_native_reprice(self):
+        class _CapRejectAfterFirstEngine:
+            api_version = ALGORITHM_API_VERSION
+            package_version = '0.2.0'
+
+            def __init__(self):
+                self.calls = 0
+
+            def propose(self, snapshot):
+                self.calls += 1
+                if self.calls == 1:
+                    return ExecutionProposal(
+                        cumulative_release_qty=5,
+                        candidate_limit_price='5000',
+                        urgency='PATIENT',
+                        algorithm='TWAP',
+                        price_intent='PASSIVE',
+                        reason_code='TWAP_SLICE_1',
+                        plan_revision=snapshot.target_revision,
+                    )
+                # Propose a price above strategy cap -> temporary rejection (not a protocol fault)
+                return ExecutionProposal(
+                    cumulative_release_qty=5,
+                    candidate_limit_price='5020',
+                    urgency='AGGRESSIVE',
+                    algorithm='TWAP',
+                    price_intent='AGGRESSIVE',
+                    reason_code='ADAPTIVE_AGGRESSIVE',
+                    plan_revision=snapshot.target_revision,
+                )
+
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=True,
+            twap_duration_seconds=120, twap_slices=4,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_CapRejectAfterFirstEngine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+
+        eff1 = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(eff1), 1)
+        cid = eff1[0]['child_order_id']
+        self.state['orders'][cid].update(send_state='NATIVE_SEEN', native_id='nat-wait-1')
+
+        # Market moves up so native _desired() would want 5005 > 5000 (triggering native REPRICE cancel),
+        # while algo proposal is temporarily rejected by strategy cap. Controller must WAIT without
+        # falling back to native pricing or cancelling the working child.
+        self.state['monotonic_ms'] = 5_000
+        self.row['position']['mode'] = 'CAP'
+        self.market['tick'] = dict(self.market['tick'], last='5005', bid1='5004', ask1='5005', native_quote_stamp='q-2')
+        eff2 = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(eff2, [])
+        self.assertEqual(self.row['position']['execution_reason'], 'ALGO_MARKET_WAIT')
+        self.assertFalse(self.row['position']['entry_stopped'])
 
 
 class AlgoExecutionPanelTests(unittest.TestCase):

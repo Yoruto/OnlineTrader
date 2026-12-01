@@ -107,6 +107,124 @@ STANDALONE_REPORT_TABLES = {
 }
 
 
+_FUND_KEYS = (
+    'balance', 'pre_balance', 'available', 'margin', 'frozen_margin',
+    'close_profit', 'position_profit', 'float_profit', 'commission', 'risk_ratio',
+    'deposit', 'withdraw',
+)
+
+
+def _apply_daily_pnl_and_returns(raw_rows: Sequence[Mapping]) -> list[dict]:
+    """Compute daily/cumulative PnL and interval return rate with cash-flow awareness.
+
+    - When ``deposit`` and ``withdraw`` are present for every day in the span:
+      ``net_cashflow = deposit - withdraw``,
+      ``today_pnl = balance - pre_balance - net_cashflow``,
+      ``cumulative_pnl = balance - anchor - sum(net_cashflow)``.
+      If any non-zero cash flow occurred in the span, ``period_return_pct`` is
+      left ``None`` rather than emitting a distorted simple return.
+    - When cash-flow fields are absent across the span (legacy caches or
+      accounts without cash-flow reporting), ``deposit``/``withdraw`` stay
+      ``None`` (never assumed to be ``0``) and ``pnl_basis`` is marked
+      ``EQUITY_CHANGE_UNADJUSTED``.
+    - When cash-flow coverage is mixed within the same span, cumulative PnL and
+      return rate are left ``None`` rather than assuming missing days had zero
+      cash flow.
+    """
+    anchor: Decimal | None = None
+    for raw in raw_rows:
+        bal = _safe_decimal(raw.get('balance'))
+        if bal is not None and bal > 0:
+            prev = _safe_decimal(raw.get('pre_balance'))
+            anchor = prev if prev is not None and prev > 0 else bal
+            break
+
+    cumulative_net_cashflow = Decimal(0)
+    all_cashflow_known = True
+    any_cashflow_known = False
+    any_nonzero_cashflow = False
+    daily_rows: list[dict] = []
+    for raw in raw_rows:
+        balance = _safe_decimal(raw.get('balance'))
+        pre_balance = _safe_decimal(raw.get('pre_balance'))
+        deposit = _safe_decimal(raw.get('deposit'))
+        withdraw = _safe_decimal(raw.get('withdraw'))
+        has_cashflow = deposit is not None and withdraw is not None
+        net_cashflow = (deposit - withdraw) if has_cashflow else None
+        equity_change = (
+            balance - pre_balance
+            if balance is not None and pre_balance is not None and pre_balance > 0
+            else None
+        )
+        if equity_change is not None and net_cashflow is not None:
+            today_pnl = equity_change - net_cashflow
+        else:
+            today_pnl = equity_change
+
+        if balance is not None and anchor is not None:
+            if has_cashflow:
+                any_cashflow_known = True
+                cumulative_net_cashflow += net_cashflow
+                if deposit != 0 or withdraw != 0:
+                    any_nonzero_cashflow = True
+            else:
+                all_cashflow_known = False
+
+        if balance is None or anchor is None:
+            cumulative_pnl = None
+            pnl_basis = 'CASHFLOW_ADJUSTED' if has_cashflow else 'EQUITY_CHANGE_UNADJUSTED'
+        elif all_cashflow_known and any_cashflow_known:
+            cumulative_pnl = balance - anchor - cumulative_net_cashflow
+            pnl_basis = 'CASHFLOW_ADJUSTED'
+        elif any_cashflow_known:
+            cumulative_pnl = None
+            pnl_basis = 'MIXED_CASHFLOW_COVERAGE'
+        else:
+            cumulative_pnl = balance - anchor
+            pnl_basis = 'EQUITY_CHANGE_UNADJUSTED'
+
+        period_return_pct = (
+            f'{cumulative_pnl / anchor:.2%}'
+            if (
+                balance is not None
+                and anchor is not None
+                and anchor > 0
+                and cumulative_pnl is not None
+                and not any_nonzero_cashflow
+            )
+            else None
+        )
+        risk_ratio = _safe_decimal(raw.get('risk_ratio'))
+        row_out = dict(raw)
+        row_out.update({
+            'trading_day': raw.get('trading_day'),
+            'balance': _decimal_str(balance),
+            'pre_balance': _decimal_str(pre_balance),
+            'deposit': _decimal_str(deposit),
+            'withdraw': _decimal_str(withdraw),
+            'net_cashflow': _decimal_str(net_cashflow),
+            'today_pnl': _decimal_str(today_pnl),
+            'cumulative_pnl': _decimal_str(cumulative_pnl),
+            'period_return_pct': period_return_pct,
+            'pnl_basis': pnl_basis,
+            'available': _decimal_str(_safe_decimal(raw.get('available'))),
+            'margin': _decimal_str(_safe_decimal(raw.get('margin'))),
+            'frozen_margin': _decimal_str(_safe_decimal(raw.get('frozen_margin'))),
+            'close_profit': _decimal_str(_safe_decimal(raw.get('close_profit'))),
+            'position_profit': _decimal_str(_safe_decimal(raw.get('position_profit'))),
+            'float_profit': _decimal_str(_safe_decimal(raw.get('float_profit'))),
+            'commission': _decimal_str(_safe_decimal(raw.get('commission'))),
+            'risk_ratio': _decimal_str(risk_ratio),
+            'risk_ratio_pct': f'{risk_ratio:.2%}' if risk_ratio is not None else None,
+            'observed_at_utc': raw.get('observed_at_utc'),
+            'observed_at_bj': raw.get('observed_at_bj') or _format_beijing_iso(raw.get('observed_at_utc')),
+            'source': raw.get('source') or 'OBSERVED',
+            'source_label': raw.get('source_label') or _source_label(raw.get('source')),
+        })
+        daily_rows.append(row_out)
+    return daily_rows
+
+
 def _validate_day(value: str) -> str:
     try:
         if type(value) is str and date.fromisoformat(value).isoformat() == value:
@@ -472,13 +590,7 @@ def build_standalone_report(
             'trading_day': day,
             'observed_at_utc': record.get('observed_at_utc'),
             'source': record.get('status') or 'OBSERVED',
-            **{
-                key: fact.get(key)
-                for key in (
-                    'balance', 'pre_balance', 'available', 'margin', 'frozen_margin',
-                    'close_profit', 'position_profit', 'float_profit', 'commission', 'risk_ratio',
-                )
-            },
+            **{key: fact.get(key) for key in _FUND_KEYS},
         }
 
     if isinstance(view, Mapping):
@@ -489,13 +601,7 @@ def build_standalone_report(
                     'trading_day': day,
                     'observed_at_utc': entry.get('observed_at_utc'),
                     'source': 'CURRENT_SESSION',
-                    **{
-                        key: entry.get(key)
-                        for key in (
-                            'balance', 'pre_balance', 'available', 'margin', 'frozen_margin',
-                            'close_profit', 'position_profit', 'float_profit', 'commission', 'risk_ratio',
-                        )
-                    },
+                    **{key: entry.get(key) for key in _FUND_KEYS},
                 })
         metrics = view.get('account_metrics')
         if isinstance(metrics, Mapping):
@@ -505,62 +611,11 @@ def build_standalone_report(
                     'trading_day': day,
                     'observed_at_utc': metrics.get('observed_at_utc') or datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
                     'source': 'CURRENT_SESSION',
-                    **{
-                        key: metrics.get(key)
-                        for key in (
-                            'balance', 'pre_balance', 'available', 'margin', 'frozen_margin',
-                            'close_profit', 'position_profit', 'float_profit', 'commission', 'risk_ratio',
-                        )
-                    },
+                    **{key: metrics.get(key) for key in _FUND_KEYS},
                 }
 
     sorted_days = sorted(funds_by_day)
-    anchor: Decimal | None = None
-    for day in sorted_days:
-        bal = _safe_decimal(funds_by_day[day].get('balance'))
-        if bal is not None and bal > 0:
-            prev = _safe_decimal(funds_by_day[day].get('pre_balance'))
-            anchor = prev if prev is not None and prev > 0 else bal
-            break
-
-    daily_rows: list[dict] = []
-    for day in sorted_days:
-        raw = funds_by_day[day]
-        balance = _safe_decimal(raw.get('balance'))
-        pre_balance = _safe_decimal(raw.get('pre_balance'))
-        today_pnl = (
-            balance - pre_balance
-            if balance is not None and pre_balance is not None and pre_balance > 0
-            else None
-        )
-        cumulative_pnl = balance - anchor if balance is not None and anchor is not None else None
-        period_return_pct = (
-            f'{balance / anchor - 1:.2%}'
-            if balance is not None and anchor is not None and anchor > 0
-            else None
-        )
-        risk_ratio = _safe_decimal(raw.get('risk_ratio'))
-        daily_rows.append({
-            'trading_day': day,
-            'balance': _decimal_str(balance),
-            'pre_balance': _decimal_str(pre_balance),
-            'today_pnl': _decimal_str(today_pnl),
-            'cumulative_pnl': _decimal_str(cumulative_pnl),
-            'period_return_pct': period_return_pct,
-            'available': _decimal_str(_safe_decimal(raw.get('available'))),
-            'margin': _decimal_str(_safe_decimal(raw.get('margin'))),
-            'frozen_margin': _decimal_str(_safe_decimal(raw.get('frozen_margin'))),
-            'close_profit': _decimal_str(_safe_decimal(raw.get('close_profit'))),
-            'position_profit': _decimal_str(_safe_decimal(raw.get('position_profit'))),
-            'float_profit': _decimal_str(_safe_decimal(raw.get('float_profit'))),
-            'commission': _decimal_str(_safe_decimal(raw.get('commission'))),
-            'risk_ratio': _decimal_str(risk_ratio),
-            'risk_ratio_pct': f'{risk_ratio:.2%}' if risk_ratio is not None else None,
-            'observed_at_utc': raw.get('observed_at_utc'),
-            'observed_at_bj': _format_beijing_iso(raw.get('observed_at_utc')),
-            'source': raw.get('source') or 'OBSERVED',
-            'source_label': _source_label(raw.get('source')),
-        })
+    daily_rows = _apply_daily_pnl_and_returns([funds_by_day[day] for day in sorted_days])
 
     normalized_trades: list[dict] = []
     for record in trade_records:
@@ -721,25 +776,7 @@ def slice_standalone_report(
         dict(row) for row in (report.get('daily') or ())
         if isinstance(row, Mapping) and _inside_range(row.get('trading_day'), from_day, to_day)
     ]
-    anchor: Decimal | None = None
-    for row in raw_daily:
-        bal = _safe_decimal(row.get('balance'))
-        if bal is not None and bal > 0:
-            prev = _safe_decimal(row.get('pre_balance'))
-            anchor = prev if prev is not None and prev > 0 else bal
-            break
-    daily_rows: list[dict] = []
-    for row in raw_daily:
-        bal = _safe_decimal(row.get('balance'))
-        cumulative_pnl = bal - anchor if bal is not None and anchor is not None else None
-        period_return_pct = (
-            f'{bal / anchor - 1:.2%}'
-            if bal is not None and anchor is not None and anchor > 0
-            else None
-        )
-        row['cumulative_pnl'] = _decimal_str(cumulative_pnl)
-        row['period_return_pct'] = period_return_pct
-        daily_rows.append(row)
+    daily_rows = _apply_daily_pnl_and_returns(raw_daily)
 
     trades = [
         row for row in (report.get('trades') or ())

@@ -1902,7 +1902,16 @@ class DsvSession:
         else:
             if tick['candle_id'] is None:
                 return [{'reason': 'MINUTE_BAR_UNAVAILABLE', 'rule_ids': ['D03']}]
-            decision = ordinary_entry(row, frame, market, spec, self._trade, **sizes)
+            allow_algo_split = False
+            if self._algo_supervisor is not None and self._algo_supervisor.active:
+                resolved_algo = self._algo_supervisor.config.resolve_for_contract(market['contract_id'])
+                allow_algo_split = bool(
+                    resolved_algo.enabled
+                    and (resolved_algo.algorithm == 'TWAP' or resolved_algo.max_child_qty is not None)
+                )
+            decision = ordinary_entry(
+                row, frame, market, spec, self._trade, allow_algo_split=allow_algo_split, **sizes,
+            )
             rules = ['D01', 'D02', 'D04', 'D05', 'D06']
         if 'expiry_days_checked' in decision:
             row['expiry_days_checked'] = decision['expiry_days_checked']
@@ -1998,8 +2007,7 @@ class DsvSession:
 
     @staticmethod
     def _has_current_day_night_open_fill(position, market, trading_day):
-        if not is_night_session(_utc(market['session_open'])):
-            return False
+        in_night_session = is_night_session(_utc(market['session_open']))
         fills = position.get('fills') or ()
         open_fills = [fill for fill in fills if fill.get('effect') == 'OPEN']
         if open_fills:
@@ -2008,19 +2016,21 @@ class DsvSession:
                     continue
                 stamp = fill.get('source_time_ns')
                 if stamp is None or isinstance(stamp, bool):
-                    return True
+                    continue
                 try:
                     ns = int(stamp)
                 except (TypeError, ValueError):
-                    return True
+                    continue
                 if ns <= 0:
-                    return True
+                    continue
                 sec, rem = divmod(ns, 1_000_000_000)
                 fill_utc = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
                     seconds=sec, microseconds=rem // 1000
                 )
                 if is_night_session(fill_utc):
                     return True
+            return False
+        if not in_night_session:
             return False
         if not position.get('entry_filled'):
             return False
@@ -2087,7 +2097,10 @@ class DsvSession:
             if not position['entry_stopped'] and not position['entry_filled'] and elapsed > self._trade['entry_confirm_timeout']:
                 position['entry_stopped'] = True
                 return [{'reason': 'ENTRY_CONFIRM_TIMEOUT', 'rule_ids': ['D12']}]
-            if position['mode'] == 'PASSIVE' and not position['entry_filled'] and elapsed >= float(self._trade.get('passive_wait_seconds', '3')):
+            if (position['mode'] == 'PASSIVE'
+                    and not position.get('algo_execution_active')
+                    and not position['entry_filled']
+                    and elapsed >= float(self._trade.get('passive_wait_seconds', '3'))):
                 position.update(mode='CAP', context_at=str(now))
         if market['tick'] is None or not self._in_session(frame, market):
             return [{'reason': 'POSITION_WAITING_FOR_MARKET', 'rule_ids': ['D06']}]

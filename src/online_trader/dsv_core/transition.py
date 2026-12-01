@@ -100,11 +100,11 @@ def _opening_observation(state, market, start, last, lines, stop, profit, spec, 
     return meta, None
 
 
-def _open_quantity_issue(market, lots):
+def _open_quantity_issue(market, lots, *, allow_split=False):
     open_min = max(market.get('min_order_qty', 1), market.get('open_min_order_qty', 1))
     open_max = min(market.get('max_order_qty', 2_147_483_647),
                    market.get('open_max_order_qty', 2_147_483_647))
-    if lots < open_min or lots > open_max:
+    if lots < open_min or (not allow_split and lots > open_max):
         return 'ORDER_QUANTITY_UNSUPPORTED'
     open_limit = market.get('open_limit')
     if open_limit is not None and open_limit > 0:
@@ -184,7 +184,7 @@ def continuation_entry(state, frame, market, spec, settings, *, active_symbols, 
         'context_at': str(_clock(frame, market, 'price_context').timestamp())}}
 
 
-def ordinary_entry(state, frame, market, spec, settings, *, active_symbols, open_symbols):
+def ordinary_entry(state, frame, market, spec, settings, *, active_symbols, open_symbols, allow_algo_split=False):
     """Evaluate ordinary entry and report the outcome and any consumed bar."""
     tick = market['tick']
     last, high, low = (price_value(tick.get(key)) for key in ('last', 'day_high', 'day_low'))
@@ -230,11 +230,12 @@ def ordinary_entry(state, frame, market, spec, settings, *, active_symbols, open
         return expiry_observation | {'reason': 'EXPIRY_ENTRY_BLOCK', 'days_to_expiry': expiry}
     return expiry_observation | _ordinary_signal(
         state, frame, market, spec, settings, active_symbols, open_symbols,
-        local_start, (last, high, low), (opening, stop, profit))
+        local_start, (last, high, low), (opening, stop, profit),
+        allow_algo_split=allow_algo_split)
 
 
 def _ordinary_signal(state, frame, market, spec, settings, active_symbols, open_symbols,
-                     local_start, prices, offsets):
+                     local_start, prices, offsets, *, allow_algo_split=False):
     last, high, low = prices
     opening, stop, profit = offsets
     tick = market['tick']
@@ -270,11 +271,13 @@ def _ordinary_signal(state, frame, market, spec, settings, active_symbols, open_
     if blocked:
         return {'reason': blocked, 'consume': bar, **meta}
     return meta | _ordinary_target(state, frame, market, spec, settings, active_symbols, open_symbols,
-                                   local_start, last, lines, long_hit, short_hit, opening, stop, profit)
+                                   local_start, last, lines, long_hit, short_hit, opening, stop, profit,
+                                   allow_algo_split=allow_algo_split)
 
 
 def _ordinary_target(state, frame, market, spec, settings, active_symbols, open_symbols,
-                     local_start, last, lines, long_hit, short_hit, opening, stop, profit):
+                     local_start, last, lines, long_hit, short_hit, opening, stop, profit,
+                     *, allow_algo_split=False):
     tick = market['tick']
     bar = tick['candle_id']
     direction = 'LONG' if long_hit else 'SHORT' if short_hit else None
@@ -327,7 +330,7 @@ def _ordinary_target(state, frame, market, spec, settings, active_symbols, open_
     lots = _lots(market, settings, spec, active_symbols)
     if not lots:
         return {'reason': 'FUNDS_UNAVAILABLE' if lots is None else 'INSUFFICIENT_MARGIN', 'consume': bar}
-    qty_issue = _open_quantity_issue(market, lots)
+    qty_issue = _open_quantity_issue(market, lots, allow_split=allow_algo_split)
     if qty_issue is not None:
         return {'reason': qty_issue, 'consume': bar}
     submitted = _clock(frame, market, 'pending_start').timestamp()

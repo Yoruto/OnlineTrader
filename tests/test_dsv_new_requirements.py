@@ -484,6 +484,38 @@ class DsvSdkAdapterMorningOpenTests(unittest.TestCase):
             finally:
                 journal.close()
 
+    def test_delayed_night_open_fill_detected_in_morning_and_missing_timestamp_not_forced_true(self):
+        from online_trader.dsv_runtime.runner import DsvSession
+
+        day = "2026-11-10"
+        morning_market = {
+            "contract_id": "SHFE.rb2605",
+            "session_open": "2026-11-10T01:00:00Z",  # 09:00 Beijing (day session)
+            "session_close": "2026-11-10T03:30:00Z",
+        }
+        night_market = {
+            "contract_id": "SHFE.rb2605",
+            "session_open": "2026-11-09T13:00:00Z",  # 21:00 Beijing (night session)
+            "session_close": "2026-11-09T15:00:00Z",
+        }
+        night_fill_ns = int(datetime(2026, 11, 9, 13, 15, tzinfo=timezone.utc).timestamp()) * 10**9
+        # Delayed night fill evaluated during morning session must still be recognized as night open fill
+        pos_delayed_night = {
+            "entry_filled": 1,
+            "open_day": day,
+            "fills": [{"effect": "OPEN", "trading_day": day, "source_time_ns": str(night_fill_ns)}],
+        }
+        self.assertTrue(DsvSession._has_current_day_night_open_fill(pos_delayed_night, morning_market, day))
+
+        # Missing or invalid source_time_ns must NOT blindly return True
+        pos_missing_ts = {
+            "entry_filled": 1,
+            "open_day": day,
+            "fills": [{"effect": "OPEN", "trading_day": day, "source_time_ns": None}],
+        }
+        self.assertFalse(DsvSession._has_current_day_night_open_fill(pos_missing_ts, night_market, day))
+        self.assertFalse(DsvSession._has_current_day_night_open_fill(pos_missing_ts, morning_market, day))
+
 
 if __name__ == "__main__":
     unittest.main()
