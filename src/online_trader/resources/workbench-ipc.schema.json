@@ -628,7 +628,10 @@
                         "selected_source": {"enum": ["TQ", "CTP"]},
                         "config_source": {"type": "string", "maxLength": 64},
                         "config_status": {"type": "string", "maxLength": 64},
+                        "config_detail": {"type": ["string", "null"], "maxLength": 512},
                         "compare_tolerance_ms": {"type": "integer", "minimum": 0},
+                        "match_wait_ms": {"type": "integer", "minimum": 0},
+                        "tq_source_epoch": {"type": ["integer", "null"], "minimum": 0},
                         "ctp_binding": {
                           "type": ["object", "null"],
                           "additionalProperties": false,
@@ -650,6 +653,7 @@
                             "reason": {"type": ["string", "null"], "maxLength": 256},
                             "source_epoch": {"type": ["integer", "null"], "minimum": 0},
                             "worker_alive": {"type": ["boolean", "null"]},
+                            "reconnect_attempts": {"type": "integer", "minimum": 0},
                             "subscribed_contracts": {
                               "type": "array",
                               "maxItems": 256,
@@ -680,6 +684,7 @@
                             "written_count": {"type": "integer", "minimum": 0},
                             "dropped_count": {"type": "integer", "minimum": 0},
                             "bytes_written": {"type": "integer", "minimum": 0},
+                            "directory_bytes": {"type": "integer", "minimum": 0},
                             "max_total_bytes": {"type": "integer", "minimum": 0},
                             "file_count": {"type": "integer", "minimum": 0}
                           }
@@ -691,8 +696,10 @@
                             "additionalProperties": false,
                             "properties": {
                               "selected_source": {"enum": ["TQ", "CTP"]},
+                              "tq_source_epoch": {"type": ["integer", "null"], "minimum": 0},
                               "tq_last": {"type": ["string", "null"], "maxLength": 64},
                               "tq_source_time_utc": {"type": ["string", "null"], "maxLength": 64},
+                              "aux_source_epoch": {"type": ["integer", "null"], "minimum": 0},
                               "aux_last": {"type": ["string", "null"], "maxLength": 64},
                               "aux_source_time_raw": {"type": ["string", "null"], "maxLength": 128},
                               "aux_source_time_utc": {"type": ["string", "null"], "maxLength": 64},
@@ -703,10 +710,15 @@
                                 "properties": {
                                   "matched_count": {"type": "integer", "minimum": 0},
                                   "unmatched_count": {"type": "integer", "minimum": 0},
+                                  "tq_unmatched_count": {"type": "integer", "minimum": 0},
                                   "ambiguous_count": {"type": "integer", "minimum": 0},
                                   "not_comparable_count": {"type": "integer", "minimum": 0},
                                   "invalid_aux_count": {"type": "integer", "minimum": 0},
                                   "stale_epoch_ignored": {"type": "integer", "minimum": 0},
+                                  "aux_coalesced_count": {"type": "integer", "minimum": 0},
+                                  "window_evicted_count": {"type": "integer", "minimum": 0},
+                                  "pending_tq_count": {"type": "integer", "minimum": 0},
+                                  "pending_aux_count": {"type": "integer", "minimum": 0},
                                   "match_rate": {"type": ["string", "null"], "maxLength": 32},
                                   "ctp_lead_rate": {"type": ["string", "null"], "maxLength": 32},
                                   "sample_window_size": {"type": "integer", "minimum": 0},
@@ -714,6 +726,7 @@
                                   "recv_delta_p95_ms": {"type": ["string", "null"], "maxLength": 32},
                                   "recv_delta_p99_ms": {"type": ["string", "null"], "maxLength": 32},
                                   "last_recv_delta_ms": {"type": ["string", "null"], "maxLength": 32},
+                                  "last_owner_consume_delta_ms": {"type": ["string", "null"], "maxLength": 32},
                                   "last_price_diff_ticks": {"type": ["string", "null"], "maxLength": 64},
                                   "max_abs_price_diff_ticks": {"type": ["string", "null"], "maxLength": 64},
                                   "consecutive_price_diff": {"type": "integer", "minimum": 0},

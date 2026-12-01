@@ -777,6 +777,9 @@ class WorkbenchLayout:
         self.manual.reset()
         self.parameters.set_contract_catalog(())
         self.connection_monitor.reset()
+        mf_panel = getattr(self, 'market_feed_panel', None)
+        if mf_panel is not None:
+            mf_panel.reset()
         self.instrument_grid.setRowCount(0)
         self.instrument_rules.set_markets(self.names, {})
         self.session_hours.render(active=None, names=self.names)
@@ -979,6 +982,9 @@ class WorkbenchLayout:
         self.record_dashboard_alerts(view)
         self.render_dashboard_events(view)
         self.parameters.render_symbol_comparison()
+        mf_panel = getattr(self, 'market_feed_panel', None)
+        if mf_panel is not None and (view is None or stale):
+            mf_panel.apply_view(view, stale=bool(stale))
         updated = self.home_updated_at if view is not None else None
         self.home_updated.setText(('最后更新 ' if stale else '状态更新 ') + updated if updated else '')
 
@@ -1462,6 +1468,9 @@ class WorkbenchLayout:
             self._projection_account = owner
             self.market_overview.clear_native_bars()
             self.log_source.reset_reason_deduplication()
+            mf_panel = getattr(self, 'market_feed_panel', None)
+            if mf_panel is not None:
+                mf_panel.reset()
         account = self.window.last_account_record
         self.connection_monitor.render_funds(account, view)
         algo_panel = self.parameters.algo_execution_panel
@@ -1469,7 +1478,7 @@ class WorkbenchLayout:
             algo_panel.apply_runtime_status(view.get('algorithm_execution'), contracts=codes)
         mf_panel = getattr(self, 'market_feed_panel', None)
         if mf_panel is not None:
-            mf_panel.apply_view(view)
+            mf_panel.apply_view(view, stale=bool(self.window.projection_stale))
         self.home_updated_at = datetime.now(BEIJING).strftime('%H:%M:%S')
         self.render_home()
         self.equity_display.record_balance(account, view)

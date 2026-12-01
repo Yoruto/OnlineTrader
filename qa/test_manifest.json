@@ -165,6 +165,16 @@
         "AlgoOptionalityAndConfigTests.test_missing_package_fails_closed_to_native_without_exception",
         "AlgoOptionalityAndConfigTests.test_pyinstaller_spec_excludes_optional_algo_by_default",
         "AlgoOptionalityAndConfigTests.test_reserved_unimplemented_vwap_pov_and_invalid_config_fail_closed",
+        "Dev50AlgoSafetyBoundaryTests.test_continuation_entry_and_startup_plan_b_bypass_algo_execution",
+        "Dev50AlgoSafetyBoundaryTests.test_disabled_or_missing_algo_clears_stale_algo_execution_active_flag",
+        "Dev50AlgoSafetyBoundaryTests.test_grant_risk_budget_max_target_qty_not_bypassed_by_algo_split",
+        "Dev50AlgoSafetyBoundaryTests.test_max_child_qty_below_min_order_qty_stops_with_conflict_reason",
+        "Dev50AlgoSafetyBoundaryTests.test_non_executable_remainder_below_min_order_qty_stops_without_overfill",
+        "Dev50AlgoSafetyBoundaryTests.test_protocol_fault_reasons_fault_plan_while_market_errors_remain_wait",
+        "Dev50AlgoSafetyBoundaryTests.test_temporary_algo_market_wait_does_not_fallback_or_trigger_native_reprice",
+        "Dev50AlgoSafetyBoundaryTests.test_twap_interaction_with_entry_confirm_timeout",
+        "Dev50AlgoSafetyBoundaryTests.test_twap_large_target_exceeding_max_order_qty_splits_safely",
+        "Dev50AlgoSafetyBoundaryTests.test_twap_mid_flight_exception_stops_remaining_cancels_working_and_preserves_exit",
         "TwapScheduleTests.test_twap_release_progression_and_pause_resume",
         "TwapScheduleTests.test_twap_respects_exchange_min_order_qty"
       ],
@@ -1706,6 +1716,7 @@
         "DsvNewRequirementsTests.test_night_opening_session_is_not_blocked_by_morning_open_gap",
         "DsvNewRequirementsTests.test_startup_inference_sets_night_had_open_fill",
         "DsvSdkAdapterMorningOpenTests.test_day_only_contract_passes_quote_open_as_morning_open_price",
+        "DsvSdkAdapterMorningOpenTests.test_delayed_night_open_fill_detected_in_morning_and_missing_timestamp_not_forced_true",
         "DsvSdkAdapterMorningOpenTests.test_night_had_open_fill_ignores_prior_day_carryover_and_tracks_current_night_open_trade",
         "DsvSdkAdapterMorningOpenTests.test_night_session_contract_uses_morning_first_bar_open_not_night_quote_open"
       ],
@@ -2644,6 +2655,48 @@
       ],
       "case_overrides": {}
     },
+    "test_dual_market_feed": {
+      "tier": "T2",
+      "domains": [
+        "dual-market-feed"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [
+        "PySide6"
+      ],
+      "timeout_seconds": 120,
+      "cases": [
+        "BoundedDualFeedRecorderTests.test_recorder_rotates_enforces_quota_and_closes_cleanly",
+        "CtpMailboxAndSubprocessTests.test_latest_slot_mailbox_coalesces_flood_and_caps_contracts",
+        "CtpMailboxAndSubprocessTests.test_resolve_ctp_worker_command_supports_source_and_frozen_exe",
+        "CtpMailboxAndSubprocessTests.test_subprocess_client_ipc_filtering_and_worker_smoke",
+        "DualFeedFaultIsolationAndParityTests.test_epoch_reconnect_and_unsubscribe_invalidate_stale_windows_and_quotes",
+        "DualFeedFaultIsolationAndParityTests.test_faulty_aux_manager_never_breaks_adapter_step_projection_or_owner_close",
+        "DualFeedFaultIsolationAndParityTests.test_hung_ctp_worker_does_not_block_subscribe_or_owner_close",
+        "DualFeedFaultIsolationAndParityTests.test_multi_boot_recorder_enforces_cross_boot_disk_quota",
+        "DualFeedFaultIsolationAndParityTests.test_startup_fault_isolation_and_pre_owner_cleanup",
+        "DualFeedFaultIsolationAndParityTests.test_symmetric_arrival_ctp_before_tq_matches_without_direction_bias",
+        "DualFeedManagerAndComparisonTests.test_p2_matching_quantiles_ambiguity_stale_epoch_and_ipc_schema",
+        "DualFeedManagerAndComparisonTests.test_tq_only_never_starts_aux_or_alters_gates",
+        "MarketDataNormalizationAndConfigTests.test_clean_decimal_price_filters_ctp_sentinels_and_preserves_precision",
+        "MarketDataNormalizationAndConfigTests.test_config_loading_defaults_and_fail_closed_fallback",
+        "MarketDataNormalizationAndConfigTests.test_normalize_ctp_depth_valid_and_invalid_cases",
+        "MarketDataNormalizationAndConfigTests.test_normalize_utc_z_converts_offsets_and_rejects_naive",
+        "MarketFeedPanelTests.test_panel_renders_tq_only_and_dual_observe_views",
+        "OpenCtpMdDriverOfflineTests.test_ctp_time_to_utc_z_and_trading_day_normalization",
+        "OpenCtpMdDriverOfflineTests.test_openctp_md_driver_spi_lifecycle_resubscribe_reconnect_and_degrade"
+      ],
+      "case_overrides": {}
+    },
     "test_external_position_recovery": {
       "tier": "T1",
       "domains": [
@@ -2729,6 +2782,37 @@
         "InstrumentRulesTests.test_live_margin_priority_markup_and_strict_difference",
         "InstrumentRulesTests.test_malformed_file_and_rows_are_reported",
         "InstrumentRulesTests.test_qt_pdf_import_previews_then_persists_and_uses_validated_reference"
+      ],
+      "case_overrides": {}
+    },
+    "test_invalid_contract_handling": {
+      "tier": "T2",
+      "domains": [
+        "invalid-contract-handling"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [
+        "PySide6"
+      ],
+      "timeout_seconds": 120,
+      "cases": [
+        "InvalidContractHandlingTests.test_contract_catalog_filters_expired_and_invalid_contracts",
+        "InvalidContractHandlingTests.test_disconnected_workbench_recovers_after_fixing_expired_contract_in_json",
+        "InvalidContractHandlingTests.test_existing_json_config_with_expired_contract_fails_cleanly_with_explicit_diagnostic",
+        "InvalidContractHandlingTests.test_existing_json_config_with_nonexistent_contract_reports_code_without_hanging",
+        "InvalidContractHandlingTests.test_hot_add_expired_or_nonexistent_contract_fast_fails_without_blocking",
+        "InvalidContractHandlingTests.test_running_runtime_restart_failure_clears_pipe_and_allows_immediate_retry",
+        "InvalidContractHandlingTests.test_symbol_editor_rejects_expired_and_invalid_contract_inputs",
+        "InvalidContractHandlingTests.test_workbench_save_parameters_rejects_expired_contract"
       ],
       "case_overrides": {}
     },
@@ -2953,7 +3037,15 @@
         "MarketFreshnessAndRecoveryReplayTests.test_08_multi_contract_stall_and_recovery_are_isolated",
         "MarketFreshnessAndRecoveryReplayTests.test_09_velocity_buffer_overflow_marks_incomplete_and_suppresses_aggressive",
         "MarketFreshnessAndRecoveryReplayTests.test_10_global_feed_health_block_prevents_existing_target_open_but_preserves_exit",
-        "MarketFreshnessAndRecoveryReplayTests.test_11_disconnect_reconnect_resets_adaptive_velocity_baseline"
+        "MarketFreshnessAndRecoveryReplayTests.test_11_disconnect_reconnect_resets_adaptive_velocity_baseline",
+        "MarketFreshnessAndRecoveryReplayTests.test_12_asynchronous_feed_recovery_does_not_reuse_pre_stall_adaptive_velocity",
+        "MarketFreshnessAndRecoveryReplayTests.test_13_twap_disconnect_90s_pauses_clock_without_early_slice_release",
+        "MarketFreshnessAndRecoveryReplayTests.test_14_disconnect_partial_fill_order_still_alive_no_duplicate_open",
+        "MarketFreshnessAndRecoveryReplayTests.test_15_disconnect_partial_fill_cancelled_sync_barrier_and_exact_remainder",
+        "MarketFreshnessAndRecoveryReplayTests.test_16_disconnect_trade_report_lags_order_terminal_no_over_open",
+        "MarketFreshnessAndRecoveryReplayTests.test_17_unknown_cancel_disconnect_with_partial_fill_waits_for_convergence",
+        "MarketFreshnessAndRecoveryReplayTests.test_18_order_trade_position_three_way_mismatch_blocks_until_converged",
+        "MarketFreshnessAndRecoveryReplayTests.test_19_unknown_cancel_rejected_while_order_stays_alive_preserves_reservation"
       ],
       "case_overrides": {
         "MarketFreshnessAndRecoveryReplayTests.test_01_ordinary_open_stall_does_not_permanently_stop_target": {
@@ -3007,6 +3099,46 @@
           ]
         },
         "MarketFreshnessAndRecoveryReplayTests.test_11_disconnect_reconnect_resets_adaptive_velocity_baseline": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_12_asynchronous_feed_recovery_does_not_reuse_pre_stall_adaptive_velocity": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_13_twap_disconnect_90s_pauses_clock_without_early_slice_release": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_14_disconnect_partial_fill_order_still_alive_no_duplicate_open": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_15_disconnect_partial_fill_cancelled_sync_barrier_and_exact_remainder": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_16_disconnect_trade_report_lags_order_terminal_no_over_open": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_17_unknown_cancel_disconnect_with_partial_fill_waits_for_convergence": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_18_order_trade_position_three_way_mismatch_blocks_until_converged": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "MarketFreshnessAndRecoveryReplayTests.test_19_unknown_cancel_rejected_while_order_stays_alive_preserves_reservation": {
           "platform": [
             "Windows"
           ]
@@ -4990,6 +5122,7 @@
       ],
       "timeout_seconds": 120,
       "cases": [
+        "StandaloneReportMathAndCoverageTests.test_cashflow_adjusted_pnl_and_return_rate_handling",
         "StandaloneReportMathAndCoverageTests.test_load_standalone_report_from_cache_populates_missing_days",
         "StandaloneReportMathAndCoverageTests.test_period_return_pct_uses_first_day_pre_balance_anchor",
         "StandaloneReportsWindowCacheTests.test_window_caches_full_report_across_filter_changes"
