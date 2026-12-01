@@ -337,7 +337,13 @@ def load_market_data_config(
 
 @dataclass(frozen=True)
 class MarketQuoteSnapshot:
-    """Immutable internal snapshot (MARKET_QUOTE/1) from one market data source."""
+    """Immutable internal snapshot (MARKET_QUOTE/1) from one market data source.
+
+    Timestamp semantics:
+    - ``source_time_raw`` / ``source_time_utc``: exchange/market timestamp carried by the quote.
+    - ``received_mono_ns``: monotonic host timestamp when the program first observed this quote.
+    - ``owner_consumed_mono_ns``: monotonic host timestamp when the Owner loop consumed it.
+    """
 
     contract_id: str
     source: str  # 'TQ' | 'CTP'
@@ -369,6 +375,7 @@ class MarketQuoteSnapshot:
     quality: str = 'VALID'
     reject_reason: str | None = None
     meta_revision: str | None = None
+    owner_consumed_mono_ns: int | None = None
 
     def to_summary_dict(self) -> dict[str, Any]:
         return {
@@ -383,6 +390,7 @@ class MarketQuoteSnapshot:
             'source_time_raw': self.source_time_raw,
             'source_time_utc': self.source_time_utc,
             'received_mono_ns': self.received_mono_ns,
+            'owner_consumed_mono_ns': self.owner_consumed_mono_ns,
             'last': self.last,
             'bid1': self.bid1,
             'ask1': self.ask1,
@@ -401,6 +409,7 @@ def normalize_tq_tick(
     recv_seq: int,
     received_mono_ns: int,
     received_utc_ns: int | None = None,
+    owner_consumed_mono_ns: int | None = None,
     trading_day: str | None = None,
     session_id: str | None = None,
     volume: int | None = None,
@@ -441,6 +450,7 @@ def normalize_tq_tick(
         quality=str(obs.get('age_quality') or 'VALID'),
         reject_reason=obs.get('reason'),
         meta_revision=meta_revision,
+        owner_consumed_mono_ns=owner_consumed_mono_ns,
     )
 
 
@@ -452,6 +462,7 @@ def normalize_ctp_depth(
     recv_seq: int,
     received_mono_ns: int,
     received_utc_ns: int | None = None,
+    owner_consumed_mono_ns: int | None = None,
     tick_size: str | None = None,
     trading_day: str | None = None,
     session_id: str | None = None,
@@ -496,13 +507,19 @@ def normalize_ctp_depth(
         quality = 'INVALID'
         reject_reason = 'CTP_HIGH_LOW_INVERTED'
 
+    normalized_raw_day = (
+        f'{raw_trading_day[:4]}-{raw_trading_day[4:6]}-{raw_trading_day[6:8]}'
+        if len(raw_trading_day) == 8 and raw_trading_day.isdigit()
+        else (raw_trading_day or None)
+    )
+
     return MarketQuoteSnapshot(
         contract_id=contract_id,
         source='CTP',
         source_instance=source_instance,
         source_epoch=int(source_epoch),
         recv_seq=int(recv_seq),
-        trading_day=trading_day or (raw_trading_day or None),
+        trading_day=trading_day or normalized_raw_day,
         session_id=session_id,
         source_time_raw=source_time_raw,
         source_time_utc=normalize_utc_z(source_time_utc),
@@ -527,4 +544,5 @@ def normalize_ctp_depth(
         quality=quality,
         reject_reason=reject_reason,
         meta_revision=meta_revision,
+        owner_consumed_mono_ns=owner_consumed_mono_ns,
     )

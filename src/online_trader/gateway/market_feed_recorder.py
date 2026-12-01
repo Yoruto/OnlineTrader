@@ -51,6 +51,7 @@ class BoundedDualFeedRecorder:
         self._written_count = 0
         self._dropped_count = 0
         self._bytes_written = 0
+        self._directory_bytes = 0
         self._file_index = 0
         self._files: deque[tuple[Path, int]] = deque()
         self._stopped = not config.enabled
@@ -58,6 +59,49 @@ class BoundedDualFeedRecorder:
     @property
     def active(self) -> bool:
         return self._state == 'RECORDING'
+
+    def _scan_existing_files_locked(self) -> None:
+        assert self._dir is not None
+        self._files.clear()
+        self._directory_bytes = 0
+        entries: list[tuple[int, str, Path, int]] = []
+        try:
+            candidates = list(self._dir.glob('dual-feed-*.jsonl'))
+        except OSError:
+            return
+        for path in candidates:
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            entries.append((int(st.st_mtime_ns), path.name, path, int(st.st_size)))
+        entries.sort(key=lambda item: (item[0], item[1]))
+        for _, _, path, size in entries:
+            self._files.append((path, size))
+            self._directory_bytes += size
+
+    def _prune_to_limits_locked(
+        self,
+        *,
+        reserve_bytes: int,
+        reserve_new_file: bool,
+        keep_active_path: Path | None = None,
+    ) -> None:
+        limit_files = self.config.max_files - (1 if reserve_new_file else 0)
+        while self._files:
+            over_count = len(self._files) > max(0, limit_files)
+            over_bytes = (self._directory_bytes + reserve_bytes) > self.config.max_total_bytes
+            if not over_count and not over_bytes:
+                break
+            old_path, old_size = self._files[0]
+            if keep_active_path is not None and old_path == keep_active_path:
+                break
+            self._files.popleft()
+            try:
+                old_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._directory_bytes = max(0, self._directory_bytes - old_size)
 
     def start(self) -> None:
         with self._lock:
@@ -73,6 +117,8 @@ class BoundedDualFeedRecorder:
                 self._state = 'DEGRADED'
                 self._reason = f'RECORDING_MKDIR_FAILED:{type(exc).__name__}'
                 return
+            self._scan_existing_files_locked()
+            self._prune_to_limits_locked(reserve_bytes=0, reserve_new_file=False)
             self._started_mono_ns = time.monotonic_ns()
             self._state = 'RECORDING'
             self._reason = None
@@ -129,23 +175,23 @@ class BoundedDualFeedRecorder:
                 self._reason = reason
                 self._stopped = True
 
-    def _open_next_file(self):
+    def _open_next_file(self, *, reserve_bytes: int):
         assert self._dir is not None
-        self._file_index += 1
-        safe_boot = ''.join(ch for ch in self.boot_id if ch.isalnum() or ch in {'-', '_'})[:24] or 'boot'
-        path = self._dir / f'dual-feed-{safe_boot}-{self._file_index:04d}.jsonl'
-        handle = path.open('wb')
-        self._files.append((path, 0))
-        while len(self._files) > self.config.max_files:
-            old_path, old_size = self._files.popleft()
-            try:
-                old_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-        return path, handle
+        with self._lock:
+            self._prune_to_limits_locked(reserve_bytes=reserve_bytes, reserve_new_file=True)
+            self._file_index += 1
+            safe_boot = ''.join(ch for ch in self.boot_id if ch.isalnum() or ch in {'-', '_'})[:24] or 'boot'
+            path = self._dir / f'dual-feed-{safe_boot}-{self._file_index:04d}.jsonl'
+            while path.exists():
+                self._file_index += 1
+                path = self._dir / f'dual-feed-{safe_boot}-{self._file_index:04d}.jsonl'
+            handle = path.open('wb')
+            self._files.append((path, 0))
+            return path, handle
 
     def _writer_loop(self) -> None:
         current_handle = None
+        current_path: Path | None = None
         current_size = 0
         try:
             while True:
@@ -155,27 +201,42 @@ class BoundedDualFeedRecorder:
                 if self._window_expired():
                     self._stop_for_limit('STOPPED_WINDOW_EXPIRED')
                     continue
+                line = (json.dumps(item, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+                line_len = len(line)
+                need_rotate = current_handle is None or (current_size + line_len) > self.config.max_file_bytes
+                if need_rotate and current_handle is not None:
+                    current_handle.flush()
+                    current_handle.close()
+                    current_handle = None
+                    current_path = None
+                    current_size = 0
                 with self._lock:
-                    if self._bytes_written >= self.config.max_total_bytes:
+                    if self._bytes_written + line_len > self.config.max_total_bytes:
                         self._state = 'STOPPED_QUOTA'
                         self._reason = 'MAX_TOTAL_BYTES_REACHED'
                         self._stopped = True
                         continue
-                line = (json.dumps(item, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
-                if current_handle is None or (current_size + len(line)) > self.config.max_file_bytes:
-                    if current_handle is not None:
-                        current_handle.flush()
-                        current_handle.close()
-                    _, current_handle = self._open_next_file()
+                    self._prune_to_limits_locked(
+                        reserve_bytes=line_len,
+                        reserve_new_file=need_rotate,
+                        keep_active_path=current_path,
+                    )
+                    if (self._directory_bytes + line_len) > self.config.max_total_bytes:
+                        self._state = 'STOPPED_QUOTA'
+                        self._reason = 'MAX_TOTAL_BYTES_REACHED'
+                        self._stopped = True
+                        continue
+                if need_rotate:
+                    current_path, current_handle = self._open_next_file(reserve_bytes=line_len)
                     current_size = 0
                 current_handle.write(line)
-                current_size += len(line)
+                current_size += line_len
                 with self._lock:
                     self._written_count += 1
-                    self._bytes_written += len(line)
-                    if self._files:
-                        p, _ = self._files[-1]
-                        self._files[-1] = (p, current_size)
+                    self._bytes_written += line_len
+                    self._directory_bytes += line_len
+                    if self._files and current_path is not None and self._files[-1][0] == current_path:
+                        self._files[-1] = (current_path, current_size)
         except OSError as exc:
             with self._lock:
                 self._state = 'DEGRADED'
@@ -200,11 +261,12 @@ class BoundedDualFeedRecorder:
                 'written_count': self._written_count,
                 'dropped_count': self._dropped_count,
                 'bytes_written': self._bytes_written,
+                'directory_bytes': self._directory_bytes,
                 'max_total_bytes': self.config.max_total_bytes,
                 'file_count': len(self._files),
             }
 
-    def close(self, *, timeout_seconds: float = 1.5) -> None:
+    def close(self, *, timeout_seconds: float = 0.5) -> None:
         with self._lock:
             self._stopped = True
             if self._state == 'RECORDING':
@@ -220,4 +282,4 @@ class BoundedDualFeedRecorder:
                     self._queue.put_nowait(None)
                 except queue.Empty:
                     pass
-            thread.join(timeout=max(0.2, float(timeout_seconds)))
+            thread.join(timeout=max(0.05, float(timeout_seconds)))
