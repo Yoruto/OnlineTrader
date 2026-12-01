@@ -260,7 +260,7 @@ def recent_history(path, account_key, *, before=None, limit=5):
             _scope(db, account_key)
             checkpoint = db.execute('SELECT coalesce(max(snapshot_seq),0) FROM broker_snapshots').fetchone()[0]
             rows = db.execute('''SELECT * FROM broker_snapshots WHERE snapshot_seq<=?
-                ORDER BY snapshot_seq DESC LIMIT ?''', (threshold, limit + 1)).fetchall()
+                ORDER BY snapshot_seq DESC LIMIT ?''', (min(threshold, checkpoint), limit + 1)).fetchall()
     except sqlite3.Error:
         raise TraderError('E_STORAGE', 'Cannot read the broker history cache') from None
     observations = []
@@ -431,54 +431,55 @@ def broker_report(path, account_key):
         _scope(db, account_key)
         checkpoint = db.execute('SELECT coalesce(max(snapshot_seq),0) FROM broker_snapshots').fetchone()[0]
         has_rows = checkpoint > 0
-        latest_complete_seqs = [
-            row[0] for row in db.execute('''SELECT MAX(snapshot_seq)
-                FROM broker_snapshots
-                WHERE complete != 0
-                GROUP BY trading_day''').fetchall()
-            if row[0] is not None
-        ]
-        for start in range(0, len(latest_complete_seqs), 500):
-            batch = latest_complete_seqs[start:start + 500]
-            placeholders = ','.join('?' for _ in batch)
-            for row in db.execute(f'''SELECT trading_day, observed_at_utc,
-                    json_extract(payload_json, '$.funds') AS funds_json
-                FROM broker_snapshots
-                WHERE snapshot_seq IN ({placeholders})
-                ORDER BY snapshot_seq''', batch):
-                funds = _loads_cached_section(row['funds_json'], dict)
-                daily[row['trading_day']] = {
-                    'trading_day': row['trading_day'], 'observed_at_utc': row['observed_at_utc'],
-                    **{key: funds.get(key) for key in ('balance', 'pre_balance', 'available', 'margin',
-                                                       'close_profit', 'position_profit', 'float_profit',
-                                                       'commission', 'deposit', 'withdraw')},
-                }
-        last_run_key = None
-        last_row = None
+        if has_rows:
+            latest_complete_seqs = [
+                row[0] for row in db.execute('''SELECT MAX(snapshot_seq)
+                    FROM broker_snapshots
+                    WHERE snapshot_seq <= ? AND complete != 0
+                    GROUP BY trading_day''', (checkpoint,)).fetchall()
+                if row[0] is not None
+            ]
+            for start in range(0, len(latest_complete_seqs), 500):
+                batch = latest_complete_seqs[start:start + 500]
+                placeholders = ','.join('?' for _ in batch)
+                for row in db.execute(f'''SELECT trading_day, observed_at_utc,
+                        json_extract(payload_json, '$.funds') AS funds_json
+                    FROM broker_snapshots
+                    WHERE snapshot_seq IN ({placeholders})
+                    ORDER BY snapshot_seq''', batch):
+                    funds = _loads_cached_section(row['funds_json'], dict)
+                    daily[row['trading_day']] = {
+                        'trading_day': row['trading_day'], 'observed_at_utc': row['observed_at_utc'],
+                        **{key: funds.get(key) for key in ('balance', 'pre_balance', 'available', 'margin',
+                                                           'close_profit', 'position_profit', 'float_profit',
+                                                           'commission', 'deposit', 'withdraw')},
+                    }
+            last_run_key = None
+            last_row = None
 
-        def _flush_trades_run(item_row):
-            day = item_row['trading_day']
-            gateway = item_row['gateway_identity']
-            for trade in _loads_cached_section(item_row['trades_json'], list):
-                if type(trade) is not dict:
-                    continue
-                identity = trade.get('trade_id')
-                if type(identity) is str and identity:
-                    trades[(day, gateway, identity)] = trade
+            def _flush_trades_run(item_row):
+                day = item_row['trading_day']
+                gateway = item_row['gateway_identity']
+                for trade in _loads_cached_section(item_row['trades_json'], list):
+                    if type(trade) is not dict:
+                        continue
+                    identity = trade.get('trade_id')
+                    if type(identity) is str and identity:
+                        trades[(day, gateway, identity)] = trade
 
-        for row in db.execute('''SELECT trading_day, gateway_identity,
-                json_extract(payload_json, '$.trades') AS trades_json
-            FROM broker_snapshots
-            WHERE complete != 0
-            ORDER BY snapshot_seq'''):
-            run_key = (row['trading_day'], row['gateway_identity'], row['trades_json'])
-            if run_key != last_run_key:
-                if last_row is not None:
-                    _flush_trades_run(last_row)
-                last_run_key = run_key
-            last_row = row
-        if last_row is not None:
-            _flush_trades_run(last_row)
+            for row in db.execute('''SELECT trading_day, gateway_identity,
+                    json_extract(payload_json, '$.trades') AS trades_json
+                FROM broker_snapshots
+                WHERE snapshot_seq <= ? AND complete != 0
+                ORDER BY snapshot_seq''', (checkpoint,)):
+                run_key = (row['trading_day'], row['gateway_identity'], row['trades_json'])
+                if run_key != last_run_key:
+                    if last_row is not None:
+                        _flush_trades_run(last_row)
+                    last_run_key = run_key
+                last_row = row
+            if last_row is not None:
+                _flush_trades_run(last_row)
     return {'schema_version': 'BROKER_ACCOUNT_REPORT/1', 'account_key': account_key,
             'read_at_snapshot_seq': str(checkpoint),
             'coverage': 'OBSERVED_BROKER_SNAPSHOTS' if has_rows else 'NOT_SYNCHRONIZED',

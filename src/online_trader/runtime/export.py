@@ -917,15 +917,16 @@ def load_standalone_report_from_cache(
             ).fetchall()
             if len(scope) != 1 or scope[0]['schema_version'] != HISTORY_SCHEMA or scope[0]['account_key'] != account_key:
                 raise TraderError('E_SCOPE', '账户历史缓存不属于当前所选账户')
-            params: list[str] = []
-            clauses: list[str] = []
+            checkpoint = db.execute('SELECT coalesce(max(snapshot_seq), 0) FROM broker_snapshots').fetchone()[0]
+            params: list = [checkpoint]
+            clauses: list[str] = ['snapshot_seq <= ?']
             if from_day is not None:
                 clauses.append('trading_day >= ?')
                 params.append(from_day)
             if to_day is not None:
                 clauses.append('trading_day <= ?')
                 params.append(to_day)
-            where_sql = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
+            where_sql = ' WHERE ' + ' AND '.join(clauses)
             summary_rows = db.execute(
                 f'''SELECT trading_day,
                            COUNT(*) AS observations,
@@ -934,7 +935,7 @@ def load_standalone_report_from_cache(
                     FROM broker_snapshots{where_sql}
                     GROUP BY trading_day''',
                 params,
-            ).fetchall()
+            ).fetchall() if checkpoint > 0 else []
             complete_seqs: list[int] = []
             for row in summary_rows:
                 day = row['trading_day']
