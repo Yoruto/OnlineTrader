@@ -28,9 +28,42 @@ online_trader = ["resources/*.sql", "resources/*.json"]
 
 [tool.ruff]
 target-version = "py313"
+line-length = 120
+indent-width = 4
+src = ["src"]
+extend-exclude = [
+    "output",
+    "release",
+    "docs/history",
+]
+
+[tool.ruff.format]
+quote-style = "single"
+indent-style = "space"
+line-ending = "auto"
+docstring-code-format = false
 
 [tool.ruff.lint]
-# Conservative baseline: bare except and undefined names. Silent except handlers are
-# enforced by scripts/static_gate.py (Standalone core chain, with an approved allowlist);
+# High-value bug-oriented baseline (zero warnings across src/, optional/, scripts/, tools/).
+# Silent except handlers in the Standalone core chain are enforced by scripts/static_gate.py;
 # S110/S112 stay disabled until the remaining repo-wide handlers are audited.
-select = ["E722", "F821", "F822"]
+select = [
+    "E711",  # comparison to None
+    "E712",  # comparison to True/False
+    "E722",  # bare except
+    "E9",    # syntax / IO errors
+    "F821",  # undefined name
+    "F822",  # undefined export in __all__
+    "F823",  # local variable referenced before assignment
+    "F601",  # multi-value repeated dict key literal
+    "F602",  # multi-value repeated dict key variable
+    "F811",  # redefined while unused
+    "B006",  # mutable argument default
+    "B023",  # function definition does not bind loop variable
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Historical loop-closure patterns in tests/qa are audited incrementally;
+# all other selected bug rules (including F601/F821/B006/E722) remain active.
+"tests/**/*.py" = ["B023"]
+"qa/**/*.py" = ["B023"]

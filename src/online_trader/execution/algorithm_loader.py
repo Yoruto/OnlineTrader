@@ -36,13 +36,23 @@ _MAX_PROPOSE_BUDGET_MS = 20.0
 _LOGGER = logging.getLogger(__name__)
 _PROTOCOL_FAULT_REASONS = frozenset({
     'PROPOSAL_TYPE_INVALID',
+    'EXECUTION_CATEGORY_DISALLOWED',
+    'PLAN_REVISION_MISMATCH',
     'INVALID_URGENCY',
     'INVALID_ALGORITHM',
     'INVALID_PRICE_INTENT',
     'INVALID_REASON_CODE',
     'INVALID_RELEASE_QTY',
     'NEGATIVE_RELEASE_QTY',
+    'CANDIDATE_PRICE_INVALID',
 })
+
+
+def _is_protocol_fault_reason(reason_code: str) -> bool:
+    return (
+        reason_code in _PROTOCOL_FAULT_REASONS
+        or reason_code.startswith('ALGO_SCHEDULE_NOT_IMPLEMENTED_')
+    )
 
 
 @dataclass(frozen=True)
@@ -565,7 +575,7 @@ class AlgorithmExecutionSupervisor:
                 urgency=proposal.urgency,
                 reason_code=validated.reason_code,
             )
-            if not validated.accepted and validated.reason_code in _PROTOCOL_FAULT_REASONS:
+            if not validated.accepted and _is_protocol_fault_reason(validated.reason_code):
                 fault_detail = f'{validated.reason_code}: {validated.detail or ""}'.strip(': ')
                 self._faulted_plans[plan_key] = fault_detail
                 self.metrics.mark_faulted(

@@ -1,0 +1,23 @@
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.py]
+max_line_length = 120
+
+[*.{json,yml,yaml,toml}]
+indent_size = 2
+
+# Preserve byte-level SHA-256 fingerprints on specification resources and G0 archive.
+[src/online_trader/resources/*]
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+
+[docs/history/**]
+insert_final_newline = unset
+trim_trailing_whitespace = unset

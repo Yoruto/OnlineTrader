@@ -104,7 +104,10 @@ def _open_quantity_issue(market, lots, *, allow_split=False):
     open_min = max(market.get('min_order_qty', 1), market.get('open_min_order_qty', 1))
     open_max = min(market.get('max_order_qty', 2_147_483_647),
                    market.get('open_max_order_qty', 2_147_483_647))
+    max_target = market.get('max_target_qty')
     if lots < open_min or (not allow_split and lots > open_max):
+        return 'ORDER_QUANTITY_UNSUPPORTED'
+    if max_target is not None and lots > max_target:
         return 'ORDER_QUANTITY_UNSUPPORTED'
     open_limit = market.get('open_limit')
     if open_limit is not None and open_limit > 0:

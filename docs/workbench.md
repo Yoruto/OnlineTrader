@@ -2,6 +2,16 @@
 
 Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Trading Runtime 的唯一图形控制面，定位为**只读投影与本机控制客户端**。
 
+工作台展示组件位于 `desktop/workbench_ui/`，各组件管理自己的控件和局部显示状态。布局负责组装，从同一已接受快照传入所需字段。`SessionHoursPanel` 消费已绑定的交易时段或既有日历预览。`OrdersPanel` 管理当前委托、自有成交和自有历史订单，按当前账户及 boot 提供可见选择中的子单 ID。窗口沿既有命令通道核对并提交撤单。`MarketOverview` 管理行情表的合约选择、策略解释和原生分钟图，并向工作台提供行情告警摘要。迁移顺序、兼容与回退说明见 [工作台组件化方案](plans/workbench-componentization.md)。
+
+`RunLogSource` 按会话解析日志，`DiagnosticsPanel` 管理筛选、显示和刷新。`AccountHistoryPanel` 管理分页查询、历史筛选和延迟刷新。`ManualTradingPanel` 管理表单和当日交易记录的选中身份，Window 负责确认与提交。确认退出后通过外壳入口停止这些组件的定时器。
+
+`ParameterWorkspace` 管理运行配置的显示基线、未保存草稿、模板与偏移预览。Window 负责保存命令、回执和启动配置。`MarketReads` 在 GUI 线程分发共享 Worker 返回的目录、参考行情和偏移数据，账户重置时作废在途结果。`AccountSettingsPanel` 消费 Window 提供的脱敏账户选项及显示状态，负责账户选择和界面偏好。
+
+`ConnectionMonitorPanel` 管理账户状态、柜台资金和品种状态展示。工作台通过命名入口导航到相应明细。`EquityPanel` 消费账户历史的每日权益，管理会话采样、筛选与曲线导出。
+
+`StrategyPositionsPanel` 管理策略持仓的选择、保护详情和近期记录，并向委托组件提供当前会话的关联周期。`HomeAttentionPanel` 按已接受投影和窗口生命周期显示风险提示，由布局协调详情导航。运行态操作的权限查询和提交沿用 Window 与 Runtime Client 的边界。新增界面逻辑由相应功能组件负责。组件通过显式参数、信号或回调交换数据，Qt 控件在 GUI 线程更新，定时器和 Worker 由创建方停止或取消。
+
 ---
 
 ## 1. 入口与单实例行为

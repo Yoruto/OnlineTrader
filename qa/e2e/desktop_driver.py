@@ -133,7 +133,10 @@ def _qt_workbench_main(pipe_name: str, control) -> None:
                             d_int = cmd.get("dialog_int")
                             d_txt = cmd.get("dialog_text")
                             d_acc = bool(cmd.get("message_box_accept", True))
-                            QTimer.singleShot(25, lambda: _handle_modal(d_int, d_txt, d_acc, [0]))
+                            QTimer.singleShot(
+                                25,
+                                lambda d_int=d_int, d_txt=d_txt, d_acc=d_acc: _handle_modal(d_int, d_txt, d_acc, [0]),
+                            )
                         QTimer.singleShot(0, btn.click)
                         control.send({"id": req_id, "ok": True})
                 elif action == "CLOSE_TO_TRAY":

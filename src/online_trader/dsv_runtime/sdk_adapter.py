@@ -2408,11 +2408,16 @@ class DsvSdkAdapter:
                          for row in state['symbols'].values() if row['position']), Decimal(0))
         available = max(Decimal(0), Decimal(value['risk_budget']) - held_risk)
         limit = 0 if per_lot <= 0 else int(available / per_lot)
+        market['max_target_qty'] = min(market.get('max_target_qty', 2_147_483_647), limit)
         market['max_order_qty'] = min(market.get('max_order_qty', 2_147_483_647), value['max_order_quantity'], limit)
         if 'open_max_order_qty' in market:
             market['open_max_order_qty'] = min(market['open_max_order_qty'], market['max_order_qty'])
         effective_min = max(market.get('min_order_qty', 1), market.get('open_min_order_qty', 1))
-        effective_max = min(market['max_order_qty'], market.get('open_max_order_qty', market['max_order_qty']))
+        effective_max = min(
+            market['max_order_qty'],
+            market.get('open_max_order_qty', market['max_order_qty']),
+            market['max_target_qty'],
+        )
         return None if effective_max >= effective_min else 'SCOPE_QUANTITY_LIMIT'
 
     def send(self, effect):

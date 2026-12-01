@@ -984,7 +984,7 @@ class AlgoControllerAndRuntimeIntegrationTests(unittest.TestCase):
             'quantity': 2, 'owned': 0, 'entry_filled': 0, 'entry_notional': '0',
             'entry_slip_checked': False, 'entry_stopped': False, 'children': [],
             'exit_target': None, 'exit_revision': 0, 'mode': 'PASSIVE', 'cap': '4010.0',
-            'context_at': '0', 'theory': '4000.0', 'stop': '20', 'profit': '100',
+            'theory': '4000.0', 'stop': '20', 'profit': '100',
             'peak': '0', 'protected': False, 'half_stage': 0,
             'submitted_at': str(WALL_TS), 'context_at': str(WALL_TS), 'entry_kind': 'NORMAL_ENTRY', 'open_day': DAY, 'fills': [],
         }
@@ -1505,6 +1505,186 @@ class Dev50AlgoSafetyBoundaryTests(unittest.TestCase):
         self.assertEqual(eff2, [])
         self.assertEqual(self.row['position']['execution_reason'], 'ALGO_MARKET_WAIT')
         self.assertFalse(self.row['position']['entry_stopped'])
+
+    def test_grant_risk_budget_max_target_qty_not_bypassed_by_algo_split(self):
+        from types import SimpleNamespace
+        from online_trader.dsv_core.transition import _open_quantity_issue
+        from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
+
+        adapter = DsvSdkAdapter.__new__(DsvSdkAdapter)
+        adapter.grant = SimpleNamespace(
+            value={
+                'risk_budget': '2000',
+                'max_order_quantity': 50,
+                'opening_attempts': 10,
+            },
+            daily_targets_per_contract=None,
+        )
+        adapter.opening_window = lambda trading_day, now: True
+
+        market = dict(
+            self.market,
+            multiplier='10',
+            min_order_qty=1,
+            max_order_qty=50,
+            open_min_order_qty=1,
+            open_max_order_qty=50,
+        )
+        state = {
+            'trading_day': DAY,
+            'sdk_scope_targets': 0,
+            'symbols': {CODE: {'target_count': 0, 'position': None}},
+            'orders': {},
+        }
+        spec = {'stop_offset': '20'}  # per_lot = 20 * 10 = 200 -> budget 2000 allows max 10 lots
+
+        reason = adapter.opening_limit(state, market, spec, now=None)
+        self.assertIsNone(reason)
+        self.assertEqual(market['max_target_qty'], 10)
+        # Algo split MUST NOT bypass risk-budget max_target_qty (20 > 10)
+        self.assertEqual(_open_quantity_issue(market, 20, allow_split=True), 'ORDER_QUANTITY_UNSUPPORTED')
+        self.assertEqual(_open_quantity_issue(market, 20, allow_split=False), 'ORDER_QUANTITY_UNSUPPORTED')
+        # Within budget (10 <= 10) is permitted even if per-order cap is smaller (e.g., 5)
+        market_split_ok = dict(market, max_order_qty=5, open_max_order_qty=5)
+        self.assertIsNone(_open_quantity_issue(market_split_ok, 10, allow_split=True))
+
+    def test_disabled_or_missing_algo_clears_stale_algo_execution_active_flag(self):
+        # Case 1: supervisor absent / uninstalled -> NATIVE clears stale flag
+        self.row['position']['algo_execution_active'] = True
+        ctrl_none = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=None)
+        eff1 = ctrl_none.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(eff1), 1)
+        self.assertFalse(self.row['position']['algo_execution_active'])
+
+        # Case 2: supervisor active globally, but contract override disabled -> NATIVE clears stale flag
+        self.state['orders'].clear()
+        self.row['position']['children'].clear()
+        self.row['position']['algo_execution_active'] = True
+        from online_trader.execution.algorithm_port import AlgorithmContractOverride
+        cfg = AlgorithmExecutionConfig(
+            enabled=True,
+            algorithm='TWAP',
+            contracts={CODE: AlgorithmContractOverride(enabled=False)},
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl_override_off = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+        eff2 = ctrl_override_off.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(eff2), 1)
+        self.assertFalse(self.row['position']['algo_execution_active'])
+
+    def test_protocol_fault_reasons_fault_plan_while_market_errors_remain_wait(self):
+        class _WrongRevisionEngine:
+            api_version = ALGORITHM_API_VERSION
+            package_version = '0.2.0'
+
+            def propose(self, snapshot):
+                return ExecutionProposal(
+                    cumulative_release_qty=5,
+                    candidate_limit_price='5000',
+                    urgency='PATIENT',
+                    algorithm='TWAP',
+                    price_intent='PASSIVE',
+                    reason_code='TWAP_SLICE_1',
+                    plan_revision=snapshot.target_revision + 99,
+                )
+
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=True,
+            twap_duration_seconds=120, twap_slices=4,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_WrongRevisionEngine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+        eff = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(eff, [])
+        self.assertTrue(self.row['position']['entry_stopped'])
+        self.assertFalse(self.row['position']['algo_execution_active'])
+        self.assertEqual(self.row['position']['algo_execution_reason'], 'PLAN_REVISION_MISMATCH')
+        self.assertIsNotNone(sup.is_plan_faulted(self.row['position']['target_id'], 1))
+
+        # Market-side tick_size invalid must still be treated as temporary WAIT, not a plan fault
+        self.row['position'].update(
+            entry_stopped=False, algo_execution_active=True, target_revision=2,
+            execution_reason=None, algo_execution_reason=None,
+        )
+        sup_real = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl_real = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup_real)
+        market_bad_tick = dict(self.market, tick=dict(self.market['tick'], tick_size='0'))
+        eff_wait = ctrl_real.plan_priced_effects(self.state, self.row, market_bad_tick, WALL_TS)
+        self.assertEqual(eff_wait, [])
+        self.assertFalse(self.row['position']['entry_stopped'])
+        self.assertEqual(self.row['position']['algo_execution_reason'], 'ADAPTIVE_TICK_OR_LIMIT_INVALID')
+        self.assertIsNone(sup_real.is_plan_faulted(self.row['position']['target_id'], 2))
+
+    def test_twap_interaction_with_entry_confirm_timeout(self):
+        runtime = DsvSession.__new__(DsvSession)
+        runtime._trade = DsvProfile.from_dsv_json('{"symbols":[]}').to_record()['settings']['trade']
+        runtime._trade.update(
+            entry_confirm_timeout=10,
+            entry_slip_abort=False,
+            protect_80_enabled=False,
+            half_close_enabled=False,
+            stale_force_close_seconds='0',
+            stop_day_on_profit=False,
+        )
+        runtime._sdk_port = None
+        spec = {
+            'open_offset': '60', 'stop_offset': '20', 'profit_offset': '100',
+            'half_close_ratio': '0.4', 'hysteresis_points': '0', 'order_volume': 10,
+        }
+        self.market['session_open'] = DAY + 'T01:00:00Z'
+        self.market['session_close'] = DAY + 'T07:00:00Z'
+        cfg = AlgorithmExecutionConfig(
+            enabled=True, algorithm='TWAP', adaptive_enabled=True,
+            twap_duration_seconds=120, twap_slices=4,
+        )
+        sup = AlgorithmExecutionSupervisor(cfg, engine=_load_real_engine())
+        ctrl = ExplicitOrderController(self.scope, self.journal, _DummyPort(), algo_supervisor=sup)
+
+        # (a) First TWAP slice is working and unfilled; entry_confirm_timeout fires before slice 2
+        eff1 = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS)
+        self.assertEqual(len(eff1), 1)
+        cid1 = eff1[0]['child_order_id']
+        self.state['orders'][cid1].update(send_state='NATIVE_SEEN', native_id='nat-twap-to-1')
+        self.assertTrue(self.row['position']['algo_execution_active'])
+
+        self.row['position']['submitted_at'] = '1776214800.0'  # 2026-04-15T01:00:00Z
+        frame_after_timeout = {'wall_time': DAY + 'T01:00:15Z', 'monotonic_ms': '15000'}
+        events_timeout = runtime._maintain_position(self.row, self.row['position'], self.market, frame_after_timeout, spec)
+        self.assertEqual(events_timeout[0]['reason'], 'ENTRY_CONFIRM_TIMEOUT')
+        self.assertTrue(self.row['position']['entry_stopped'])
+
+        # Maintenance phase cancels the working TWAP child order after entry_stopped=True
+        self.state['monotonic_ms'] = 15_000
+        eff_cancel, _ = ctrl.plan_maintenance(self.state, self.row, self.market, wall_time=WALL_TS + 15.0)
+        self.assertEqual(len(eff_cancel), 1)
+        self.assertEqual(eff_cancel[0]['kind'], 'CANCEL')
+        self.assertEqual(eff_cancel[0]['child_order_id'], cid1)
+
+        # (b) If first slice HAS filled before timeout, entry_confirm_timeout does NOT stop TWAP
+        self.state['orders'].clear()
+        self.row['position'].update(
+            children=[],
+            entry_stopped=False,
+            algo_execution_active=True,
+            owned=3,
+            entry_filled=3,
+            entry_notional='15000',
+            target_revision=2,
+            fills=[{
+                'event_seq': 1, 'contract_id': CODE, 'child_order_id': 'c-fill-1', 'direction': 'LONG',
+                'trade_key': [DAY, 'nat-f1', 'trd-f1'], 'trading_day': DAY, 'quantity': 3,
+                'price': '5000', 'effect': 'OPEN', 'offset_kind': 'OPEN',
+            }],
+        )
+        self.market.update(long_qty=3, long_today=3)
+        events_filled = runtime._maintain_position(self.row, self.row['position'], self.market, frame_after_timeout, spec)
+        self.assertFalse(any(e.get('reason') == 'ENTRY_CONFIRM_TIMEOUT' for e in events_filled))
+        self.assertFalse(self.row['position']['entry_stopped'])
+        self.state['monotonic_ms'] = 45_000
+        eff_next = ctrl.plan_priced_effects(self.state, self.row, self.market, WALL_TS + 45.0)
+        self.assertEqual(len(eff_next), 1)
+        self.assertEqual(eff_next[0]['kind'], 'SEND')
+        self.assertTrue(self.row['position']['algo_execution_active'])
 
 
 class AlgoExecutionPanelTests(unittest.TestCase):

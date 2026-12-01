@@ -1,5 +1,5 @@
 """Trading workbench over the original owner IPC. Closing is local only."""
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import os
@@ -7,9 +7,10 @@ import sys
 import time
 import uuid
 from PySide6.QtCore import QEvent,QEventLoop,QItemSelectionModel,QSettings,QStandardPaths,Qt,QThread,QTimer,Signal
-from PySide6.QtWidgets import (QApplication,QLabel,QLineEdit,QPushButton,QTableWidget,
+from PySide6.QtWidgets import (QApplication,QCheckBox,QLabel,QLineEdit,QPushButton,QTableWidget,
     QTableWidgetItem,QInputDialog,QFileDialog,QMessageBox,QProgressDialog)
 
+from online_trader.accounts import AccountStore
 from online_trader.configuration.dsv import DsvProfile
 from online_trader.contracts.codec import strict_loads
 from online_trader.desktop.app import StatusWindow
@@ -17,8 +18,13 @@ from online_trader.desktop.dingtalk import WorkbenchDingTalk
 from online_trader.desktop.notifications import WorkbenchSounds
 from online_trader.desktop.preferences import workbench_preferences
 from online_trader.desktop.runtime_client.state import OWNER_RECHECK_OPERATIONS
+from online_trader.desktop.settings import SettingsDialog
 from online_trader.desktop.tray import WorkbenchTray
-from online_trader.desktop.workbench_layout import QUOTE_TIME_MESSAGES, WorkbenchLayout, format_reason_text, sorted_orders
+from online_trader.desktop.workbench_layout import QUOTE_TIME_MESSAGES, WorkbenchLayout, format_reason_text
+from online_trader.desktop.workbench_ui.account_settings import AccountPickerState
+from online_trader.desktop.workbench_ui.market_status import ProjectionRecord
+from online_trader.desktop.workbench_ui.order_rows import position_cells
+from online_trader.desktop.workbench_ui.run_log_source import RunLogContext
 from online_trader.errors import TraderError
 from online_trader.runtime.market_monitor import append_latency
 from online_trader.transport.status_client import StatusClient
@@ -145,9 +151,6 @@ TABLES={
              '原始报价时间','应用 UTC 减源时间（毫秒）','报价时间状态','阻挡原因'],
             ['contract_id','name','enabled','last','bid1','ask1','day_high','day_low','trading_day','source_time_utc','fresh','path_complete',
              'source_time_raw','source_age_raw_ns','quote_time_reason','entry_reasons']),
- 'orders':(['合约','子单','柜台单号','柜台日','开平','手数','已成','在途占量','价格','原生开平','发送','柜台','撤单'],
-            ['contract_id','child_order_id','native_order_id','native_trading_day','effect','original_qty','filled_qty','potential_remaining','limit_price','native_offset','send_state','broker_state','cancel_status']),
- 'trades':(['合约','成交身份','方向','开平','手数','价格','交易日'],['contract_id','trade_key','direction','effect','quantity','price','trading_day']),
  'protection':(['合约','周期','模式','质量','第一档','第二档','保本','最高有利变动','剩量','目标','管理权','今昨仓路由核对'],
                ['contract_id','position_cycle_id','mode','quality','phase1_status','phase2_status','break_even_status','max_favorable_move','remaining_quantity','target_remaining_quantity','management_state','close_route_review']),
  'blocks':(['原因','生效','合约'],['reason_code','active','contract_id']),
@@ -256,6 +259,7 @@ class WorkbenchWindow(StatusWindow):
         if paired_launcher is not None:
             self.paired_account_key=paired_launcher.review()['account_key']
         self.view=None;self.receipt_identity=None;self._boot=None
+        self._base_cycle_ids: list[str] = []
         self.snapshot_published_ns = None
         self._publication_after_ns = 0
         self.connection_recovery_source = None
@@ -336,6 +340,8 @@ class WorkbenchWindow(StatusWindow):
             from online_trader.desktop.update_ui import ManagedUpdateController
             self.update_controller = ManagedUpdateController(self, update_root, update_restart)
         self.dashboard=WorkbenchLayout(self, dsv_config=dsv_config, require_reviewed_profile=use_desktop_dsv)
+        # Compatibility for callers that inspect the existing Workbench table registry.
+        self.tables.update(orders=self.dashboard.orders.current_table, trades=self.dashboard.orders.fills_table)
         self._tray.restore_geometry()
         self._tray.sync_icon()
         self.timer=QTimer(self);self.timer.setInterval(2500);self.timer.timeout.connect(self.refresh);self.timer.start()
@@ -589,7 +595,7 @@ class WorkbenchWindow(StatusWindow):
             self.show_home_feedback('Runtime 已重启，正在重新核对当前状态。')
         self._job_result(result)
         self._sync_runtime_pending()
-        self.dashboard.ensure_account_history()
+        self.dashboard.account_history.ensure_account_history()
         self._enable_commands(not self._closing and not self._stale and not self.view['truncated'])
 
     def _runtime_client_state_changed(self, state):
@@ -737,7 +743,7 @@ class WorkbenchWindow(StatusWindow):
                     box.exec()
                     if box.clickedButton() is save_btn:
                         self._persist_next_boot_profile(store, fallback)
-                elif invalid_contract_rejection or self.dashboard.tabs.currentWidget() is self.dashboard.parameter_tab:
+                elif invalid_contract_rejection or self.dashboard.is_parameter_tab_active():
                     QMessageBox.warning(self, '保存参数未生效', f'后台拒绝了本次参数保存：\n{reason}')
         self._sync_runtime_pending()
         self._enable_commands(not self._closing and not self._stale and self.view is not None
@@ -765,11 +771,18 @@ class WorkbenchWindow(StatusWindow):
 
     def _runtime_query_result(self, response):
         if not self._closing and response.get('kind') == 'history':
-            self.dashboard.apply_account_history(response)
+            self.dashboard.account_history.apply_account_history(response)
 
     def _runtime_query_failed(self, response):
         if not self._closing and response.get('kind') == 'history':
-            self.dashboard.fail_account_history(response)
+            self.dashboard.account_history.fail_account_history(response)
+
+    def refresh_history_reports(self) -> None:
+        from online_trader.desktop.reports import StandaloneReportsWindow
+
+        reports = self._reports_window
+        if isinstance(reports, StandaloneReportsWindow) and reports.isVisible():
+            reports.refresh()
 
     def _runtime_observed(self, stamp):
         if self._closing or self.view is None:
@@ -905,7 +918,7 @@ class WorkbenchWindow(StatusWindow):
                 self._pending_focus_contracts = ()
             self.show_home_feedback(f'Runtime 命令未提交 · {error.code} · {error}')
             if operation == 'SAVE_DSV_PARAMETERS':
-                self.dashboard.set_parameter_feedback(f'参数未提交 · {error.code} · {error}', error=True)
+                self.dashboard.parameters.set_parameter_feedback(f'参数未提交 · {error.code} · {error}', error=True)
             if self._diagnostic_sink is not None:
                 self._diagnostic_sink.record(
                     'WORKBENCH_COMMAND_SUBMIT_FAILED', component='COMMAND',
@@ -932,7 +945,7 @@ class WorkbenchWindow(StatusWindow):
             self._pending_parameter_command_ids.add(command_id)
             if hot_add_profile is not None:
                 self._pending_parameter_fallback[command_id] = hot_add_profile
-            self.dashboard.set_parameter_feedback('正在提交参数到运行中的 Runtime…')
+            self.dashboard.parameters.set_parameter_feedback('正在提交参数到运行中的 Runtime…')
         self.receipt_identity = {'command_id': command_id}
         self.show_home_feedback(f'正在提交 Runtime 命令 · {command_id}')
         self._enable_commands(False)
@@ -1013,7 +1026,7 @@ class WorkbenchWindow(StatusWindow):
         self._start_job('recover', (self.store, self.selected_account['account_id'], identity, run))
 
     def _recovery_feedback(self, message):
-        self.dashboard.recovery_status.setText(message)
+        self.dashboard.accounts.set_recovery_status(message)
         self.dashboard.add_activity('强制恢复工作台 · ' + message)
 
     def _recovery_sync_timeout(self, launch):
@@ -1160,21 +1173,14 @@ class WorkbenchWindow(StatusWindow):
 
     def create_sound_settings(self):return self._sounds.settings_panel()
 
-    def _quote_reference_received(self, rows):
-        self.dashboard.reference_quotes_received(rows)
-
-    def _quote_reference_failed(self, code):
-        self.dashboard.reference_quotes_failed(code)
-
-    def _quote_reference_finished(self):
-        self.dashboard.reference_quotes_finished()
+    def market_read_finished(self) -> None:
         if self._closing:
             QTimer.singleShot(0,self.close)
 
     def _notification_log(self, message):
         try:
             self.dashboard.add_activity(message)
-            self.dashboard._schedule_log_update()
+            self.dashboard.schedule_log_update()
         except RuntimeError:
             return  # A pending network result may arrive after the workbench closes.
 
@@ -1289,16 +1295,19 @@ class WorkbenchWindow(StatusWindow):
         if self.view is None:return {}
         return {
             'cycles':(self.cycles,self._base_cycle_ids),
-            'orders':(self.tables['orders'],[row['child_order_id'] for row in sorted_orders(self.view['orders'])]),
             'markets':(self.tables['markets'],[row['contract_id'] for row in self.view['markets']]),
             'external_positions':(self.tables['external_positions'],[(row['contract_id'],row['direction'])
                 for row in self.view.get('external_positions',[])]),
         }
 
     def _selected_identities(self):
-        return {name:{identities[index.row()] for index in table.selectionModel().selectedRows()
+        selected = {name:{identities[index.row()] for index in table.selectionModel().selectedRows()
                 if index.row()<len(identities) and not table.isRowHidden(index.row())}
                 for name,(table,identities) in self._selectable_rows().items()}
+        if self.view is not None:
+            binding = (self.view['account_key'], self.view['kernel_boot_id'])
+            selected['orders'] = set(self.dashboard.orders.selected_order_ids(binding=binding))
+        return selected
 
     def _restore_selection(self,selected):
         for name,(table,identities) in self._selectable_rows().items():
@@ -1379,9 +1388,9 @@ class WorkbenchWindow(StatusWindow):
             self._observe_connection_recovery('owner')
         if self.view is not None:self.dashboard.add_activity('状态刷新失败 · '+error['code'],category='error')
         if self.view is not None:
-            self.dashboard.quote_status.setText('合约行情 · 上次快照已过期')
+            self.dashboard.connection_monitor.set_quote_status('合约行情 · 上次快照已过期')
             self.dashboard.render_strategy_monitor(None)
-            self.dashboard.manual_status.setText('连接或请求失败 · 等待重新同步')
+            self.dashboard.manual.set_connection_status('连接或请求失败 · 等待重新同步')
         if self.paired_launcher is not None and self.view is None and error['code']=='E_TIMEOUT':
             self.connection_label.setText('SimNow 执行器尚未连接')
             self.notice_label.setText('通过「连接 SimNow 模拟盘」核对并启动今晚的范围。')
@@ -1458,16 +1467,13 @@ class WorkbenchWindow(StatusWindow):
             age_sec = market_health.get('max_quote_age_seconds')
             diagnostic_notice += f' · 开仓报价年龄限制({age_sec}秒)' if age_sec else ' · 开仓报价年龄检查已启用'
         self.connection_detail.setText(f"账户连接：{'已连接' if c['broker_connected'] else '未连接'} · 事实同步：{'完整' if c['synchronized'] else '不完整'} · 通道：{'故障' if c['fault'] else '无已知故障'} · 持仓核对：{'待处理' if c['recovery_required'] else '无未决屏障'} · 时钟：{'故障' if c['clock_fault'] else '无已知故障'} · {authority_label}：{v['entry_authority']}" + diagnostic_notice)
-        for name,table in self.tables.items():
-            if name in {'orders', 'trades'}:
-                # WorkbenchLayout owns the user-facing columns for these tables.
-                # Writing the raw projection first made every Runtime refresh repaint them twice.
-                continue
+        for name, (_, fields) in TABLES.items():
+            table = self.tables[name]
             rows = v['cycles'] if name == 'protection' else v.get(name, [])
             resized = table.rowCount() != len(rows)
             table.setRowCount(len(rows))
             for i,row in enumerate(rows):
-                for j,key in enumerate(TABLES[name][1]):
+                for j, key in enumerate(fields):
                     value = row.get(key)
                     label = display_cell(key, value)
                     item = table.item(i, j) if self._runtime_mode else None
@@ -1490,6 +1496,7 @@ class WorkbenchWindow(StatusWindow):
         self.pause_button.setText('停止策略 (F6)')
         self.command_buttons['arm'].setToolTip(v['configuration'].get('strategy_stop_wait') or
             ('等待原停止指令的撤单结果' if v['configuration'].get('stop_cancel_pending') else ''))
+        self._render_position_details(v)
         self.dashboard.render(v)
         if not self._stale:
             self._sounds.observe(v)
@@ -1570,9 +1577,8 @@ class WorkbenchWindow(StatusWindow):
             if config.get('strategy_stop_requested'):
                 self.show_home_feedback(config.get('strategy_stop_wait') or '正在核对原策略的退出条件。')
                 return
-            symbol_dirty = self.dashboard.has_unsaved_symbol_changes()
-            panel = getattr(self.dashboard, 'trade_params_panel', None)
-            param_dirty = panel is not None and panel.has_unsaved_changes()
+            symbol_dirty = self.dashboard.parameters.has_unsaved_symbol_changes()
+            param_dirty = self.dashboard.parameters.has_unsaved_parameter_changes()
             if symbol_dirty or param_dirty:
                 title = '存在未保存的品种草稿' if symbol_dirty and not param_dirty else '存在未保存的策略参数'
                 target_desc = (
@@ -1589,9 +1595,7 @@ class WorkbenchWindow(StatusWindow):
                     QMessageBox.StandardButton.No,
                 )
                 if answer != QMessageBox.StandardButton.Yes:
-                    self.dashboard.show_details(
-                        self.dashboard.symbol_tab if (symbol_dirty and not param_dirty) else self.dashboard.parameter_tab
-                    )
+                    self.dashboard.show_parameters(symbols=symbol_dirty and not param_dirty)
                     return
             self.send('ARM_ENTRIES',{'scope_type':'ACCOUNT','scope_ids':[]},
                 {'authority_policy_id':policy,'rule_set_id':identity[-2],'config_revision':identity[-1]})
@@ -1627,7 +1631,7 @@ class WorkbenchWindow(StatusWindow):
             'execution_policy_id': self.policy('EXECUTION'), 'external_takeover_id': takeover_token,
         }
         if include_price_mode and self.view is not None and 'manual_close_price_mode' in self.view['configuration']:
-            params['price_mode'] = self.dashboard.manual_close_price_mode.currentText()
+            params['price_mode'] = self.dashboard.manual.price_mode()
         return params
 
     def close_selected(self):
@@ -1643,9 +1647,12 @@ class WorkbenchWindow(StatusWindow):
             cid=self._base_cycle_ids[i]
             row=next(r for r in self.view['cycles'] if r['position_cycle_id']==cid)
             if row['remaining_quantity']<=0:raise TraderError('E_SCOPE','所选周期没有可减持仓')
+            binding = self._command_binding()
             params = self._manual_close_params(cid, 1, row, include_price_mode=False)
             qty,ok=QInputDialog.getInt(self,'平选定自有仓',row['contract_id']+' · 平仓手数',1,1,row['remaining_quantity'])
             if ok:
+                if self.view is None or binding != self._command_binding():
+                    raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新选择持仓。')
                 params['quantity'] = qty
                 self.send('MANUAL_CLOSE',{'scope_type':'CYCLE','scope_ids':[cid]},params)
         self._action(action)
@@ -1731,7 +1738,7 @@ class WorkbenchWindow(StatusWindow):
             raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新查询持仓。')
         parameters['quantity'] = qty
         if 'manual_close_price_mode' in self.view['configuration']:
-            parameters['price_mode'] = self.dashboard.manual_close_price_mode.currentText()
+            parameters['price_mode'] = self.dashboard.manual.price_mode()
         self.send('MANUAL_CLOSE', {'scope_type': 'CYCLE', 'scope_ids': [cycle_id]}, parameters)
 
     def _confirm_manual_close_all(self, cycles):
@@ -1747,7 +1754,7 @@ class WorkbenchWindow(StatusWindow):
             key = f'{cid}:rev:{rev}' if target_core and rev is not None else cid
             positions[key] = row['remaining_quantity']
         identity = self._command_binding()
-        mode = self.dashboard.manual_close_price_mode.currentText()
+        mode = self.dashboard.manual.price_mode()
         policy = self.policy('EXECUTION')
         message = f"按{mode}平掉 {len(positions)} 个自有持仓周期，共 {sum(positions.values())} 手？"
         if QMessageBox.question(self, '平所有自有持仓', message) != QMessageBox.Yes:
@@ -1792,11 +1799,25 @@ class WorkbenchWindow(StatusWindow):
                 self.send('FLATTEN_THEN_STOP',{'scope_type':'ACCOUNT','scope_ids':[]},{'execution_policy_id':policy})
         self._action(action)
 
-    def cancel_selected(self):
-        table=self.tables['orders']
-        rows=sorted({index.row() for index in table.selectedIndexes() if not table.isRowHidden(index.row())})
-        ordered = sorted_orders(self.view['orders']) if self.view else []
-        self.cancel_manual_children([ordered[i]['child_order_id'] for i in rows] if rows else [])
+    def cancel_selected(self) -> None:
+        if self.view is None:
+            self.cancel_manual_children([])
+            return
+        binding = (self.view['account_key'], self.view['kernel_boot_id'])
+        selected = self.dashboard.orders.selected_order_ids(binding=binding)
+        if not selected and self._diagnostic_sink is not None:
+            snapshot_id = self.view.get('snapshot_id') or self.view.get('checkpoint_event_seq') or '0'
+            self._diagnostic_sink.record(
+                'WORKBENCH_COMMAND_BLOCKED',
+                component='COMMAND',
+                priority='HIGH',
+                reason_code='NO_VISIBLE_ORDER_SELECTION',
+                runtime_boot_id=self._boot,
+                account_pseudonym=self._diagnostic_account_pseudonym,
+                correlation={'snapshot_id': str(snapshot_id)},
+                payload={'operation': 'CANCEL_SELECTED'},
+            )
+        self.cancel_manual_children(selected)
 
     def cancel_manual_children(self, ids):
         if not ids:
@@ -1814,9 +1835,12 @@ class WorkbenchWindow(StatusWindow):
             review=self.view['configuration'].get('native_cancel_review',{})
             if not review.get('eligible'):
                 raise TraderError('E_FACT_BARRIER','需要完整的柜台委托范围，且全部活动单必须在人工授权合约内')
+            binding = self._command_binding()
             message=f"暂停新增，并撤销账户当前 {review['active_count']} 笔活动委托（含外部单和保护委托）？已有持仓的保护目标继续生效。"
             message+='\n'+'、'.join(f'{code} {count} 笔' for code,count in sorted(review['by_contract'].items()))
             if QMessageBox.question(self,'确认账户全部撤单',message)==QMessageBox.Yes:
+                if self.view is None or binding != self._command_binding():
+                    raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新核对委托。')
                 self.send('CANCEL_NATIVE_ACCOUNT',{'scope_type':'ACCOUNT','scope_ids':[]},{'evidence_hash':review['evidence_hash']})
         self._action(action)
 
@@ -1861,9 +1885,20 @@ class WorkbenchWindow(StatusWindow):
             if path.stat().st_size>65536:raise TraderError('E_SCHEMA','计划文件过大')
             plan=strict_loads(path.read_bytes())
             if plan.get('direction')!=direction or plan.get('account_key')!=self.view['account_key']:raise TraderError('E_SCOPE','计划账户或方向不符')
+            binding = self._command_binding()
             price,ok=QInputDialog.getText(self,'人工限价',f"{plan['contract_id']} · {plan['initial_open_quantity']}手 · 限价")
-            if ok:self.send('MANUAL_OPEN',{'scope_type':'CONTRACT','scope_ids':[plan['contract_id']]},{'contract_id':plan['contract_id'],
-                'direction':direction,'quantity':plan['initial_open_quantity'],'limit_price':price,'order_policy_id':self.policy('EXECUTION'),'protection_plan':plan})
+            if ok:
+                if self.view is None or binding != self._command_binding():
+                    raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新核对人工开仓计划。')
+                self.send(
+                    'MANUAL_OPEN',
+                    {'scope_type': 'CONTRACT', 'scope_ids': [plan['contract_id']]},
+                    {
+                        'contract_id': plan['contract_id'], 'direction': direction,
+                        'quantity': plan['initial_open_quantity'], 'limit_price': price,
+                        'order_policy_id': self.policy('EXECUTION'), 'protection_plan': plan,
+                    },
+                )
         self._action(action)
 
     def submit_manual(self,code,direction,qty,price):
@@ -1882,8 +1917,11 @@ class WorkbenchWindow(StatusWindow):
                     raise TraderError('E_NOT_READY', '所选合约没有新鲜的下单报价')
                 limit = quote[field]
             decimal_value(limit,positive=True)
+            binding = self._command_binding()
             if QMessageBox.question(self,'确认人工开仓',
                     f"{code} · {'开多' if direction=='LONG' else '开空'} {qty} 手 · 限价 {limit}")==QMessageBox.Yes:
+                if self.view is None or binding != self._command_binding():
+                    raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新确认开仓。')
                 self.send('MANUAL_OPEN',{'scope_type':'CONTRACT','scope_ids':[code]},{'contract_id':code,
                     'direction':direction,'quantity':qty,'limit_price':limit,'order_policy_id':self.policy('EXECUTION'),
                     'protection_plan':None})
@@ -1940,13 +1978,13 @@ class WorkbenchWindow(StatusWindow):
 
     def select_account(self):
         if self._runtime_mode:
-            account_id = self.dashboard.account_picker.currentData()
+            account_id = self.dashboard.accounts.selected_account_id()
             if account_id is not None:
                 self.switch_runtime_account(account_id)
             return
         if self.store is None or self.paired_launcher is not None:
             return
-        account_id = self.dashboard.account_picker.currentData()
+        account_id = self.dashboard.accounts.selected_account_id()
         if account_id is None:
             return
         try:
@@ -1954,6 +1992,200 @@ class WorkbenchWindow(StatusWindow):
         except TraderError as error:
             self.notice_label.setText(f'账号未切换 · {error} · {error.code}')
             self.dashboard.reload_accounts()
+
+    @staticmethod
+    def _account_picker_options(rows: list[dict]) -> tuple[tuple[str, str], ...]:
+        options = []
+        for account in sorted(rows, key=lambda item: item['provider'] != 'TQ_SIMNOW'):
+            provider = 'SimNow' if account['provider'] == 'TQ_SIMNOW' else '快期模拟'
+            options.append((f"{provider} · {account['alias']} · {account['masked_login']}", account['account_id']))
+        return tuple(options)
+
+    def account_picker_state(self) -> AccountPickerState:
+        if self._runtime_mode:
+            return self._runtime_account_picker_state()
+        state = self.store.read() if self.store is not None else None
+        rows = state.get('accounts', []) if isinstance(state, dict) else []
+        choices = self._account_picker_options(rows)
+        if not choices:
+            choices = (('SimNow（已绑定）' if self.paired_launcher else '请先添加模拟账号', None),)
+        ready = self.paired_launcher is None and not self._startup_in_progress
+        return AccountPickerState(
+            choices=choices,
+            selected_id=self.selected_account['account_id'] if self.selected_account is not None else None,
+            can_switch=bool(rows) and ready,
+            can_manage=self.store is not None and ready,
+            can_attach=self.store is not None and ready,
+        )
+
+    def _runtime_account_picker_state(self) -> AccountPickerState:
+        root = self._resolve_runtime_root()
+        if root is not None:
+            from online_trader.runtime.portable_config import PortableAccountStore
+
+            try:
+                state = PortableAccountStore(root, self._runtime_account).read()
+                rows = state.get('accounts', [])
+            except (TraderError, OSError, ValueError, TypeError) as error:
+                rows = []
+                if self._diagnostic_sink is not None:
+                    self._diagnostic_sink.record(
+                        'WORKBENCH_ACCOUNT_PICKER_FALLBACK',
+                        component='LIFECYCLE',
+                        severity='WARNING',
+                        runtime_boot_id=self._boot,
+                        payload={'reason': getattr(error, 'code', type(error).__name__)},
+                    )
+            if rows:
+                active_key = self.view.get('account_key') if self.view is not None else None
+                selected = next((item['account_id'] for item in rows if item['account_key'] == active_key), None)
+                busy = self._closing or self._runtime_shutdown_in_progress or self._runtime_bootstrap is not None
+                return AccountPickerState(
+                    choices=self._account_picker_options(rows),
+                    selected_id=selected or state.get('selected_id'),
+                    can_switch=not busy,
+                )
+        display = self.view.get('account_display') if self.view is not None else None
+        if not isinstance(display, Mapping):
+            return AccountPickerState(choices=(('等待 Runtime 账号投影', None),))
+        provider = {'TQ_SIMNOW': 'SimNow', 'TQKQ': '快期模拟'}.get(
+            display.get('provider'), display.get('provider') or '运行时账号'
+        )
+        alias = display.get('alias') or '已绑定'
+        masked = display.get('masked_login') or '未提供'
+        return AccountPickerState(choices=((f'{provider} · {alias} · {masked}', self.view['account_key']),))
+
+    @property
+    def runtime_mode(self) -> bool:
+        return self._runtime_mode
+
+    @property
+    def projection_stale(self) -> bool:
+        return self._stale
+
+    @property
+    def closing(self) -> bool:
+        return self._closing
+
+    @property
+    def projected_account_key(self) -> str | None:
+        return self._account_key
+
+    @property
+    def owner_lifecycle(self) -> ProjectionRecord:
+        return self._owner_lifecycle or {}
+
+    @property
+    def last_account_record(self) -> ProjectionRecord:
+        return getattr(self, '_last_account_record', {})
+
+    @property
+    def pending_focus_contracts(self) -> tuple[str, ...]:
+        return self._pending_focus_contracts
+
+    def clear_pending_focus(self) -> None:
+        self._pending_focus_contracts = ()
+
+    def resolve_runtime_root(self) -> Path | None:
+        return self._resolve_runtime_root()
+
+    def runtime_operation_allowed(self, operation: str) -> bool:
+        if self._runtime_command_bus is None:
+            return True
+        store = self._runtime_client_store
+        return store is not None and store.capability(operation)[0]
+
+    def market_account_source(self) -> tuple[AccountStore | None, str | None]:
+        if self.selected_account is not None:
+            return self.store, self.selected_account['account_id']
+        if self._runtime_mode:
+            return self._portable_store_and_account()
+        return self.store, None
+
+    def market_account_id(self) -> str | None:
+        return self.market_account_source()[1]
+
+    def tray_preference(self) -> QCheckBox:
+        return self._tray.preference_checkbox()
+
+    def save_window_geometry(self) -> None:
+        self._tray.save_geometry()
+
+    def run_ui_action(self, callback: Callable[[], None]) -> None:
+        self._action(callback)
+
+    def workbench_diagnostic_directory(self) -> Path | None:
+        runtime_root = self._runtime_root
+        if isinstance(runtime_root, Path):
+            diag_dir = runtime_root / 'diagnostics'
+            if diag_dir.is_dir():
+                return diag_dir
+            if runtime_root.is_dir():
+                return runtime_root
+        store_dir = getattr(self.store, 'directory', None)
+        if isinstance(store_dir, Path) and store_dir.is_dir():
+            return store_dir
+        return None
+
+    def workbench_log_context(self) -> RunLogContext | None:
+        selected = self.selected_account
+        view = self.view
+        if view is not None and selected is not None and view['account_key'] != selected['account_key']:
+            return None
+        candidates = []
+        for launcher in (self._strategy_starter, self._session_dialog):
+            if launcher is not None and launcher.run_directory is not None and (
+                    (selected is not None and launcher.account_id == selected['account_id'])
+                    or (self.paired_launcher is not None and launcher is self._session_dialog)):
+                candidates.append(Path(launcher.run_directory).resolve())
+        finished = self._finished_run
+        account = selected['account_key'] if selected else self.paired_account_key
+        if (view is not None or finished is None or finished[0] != account
+                or (candidates and candidates[0] != finished[2])):
+            finished = None
+        directory = getattr(self.store, 'directory', None)
+        account_root = directory / 'desktop-starts' if selected and isinstance(directory, Path) else None
+        paired_root = self.paired_launcher.packet / 'runs' if self.paired_launcher is not None else None
+        return RunLogContext(
+            view=view,
+            account_id=selected['account_id'] if selected else None,
+            candidates=tuple(candidates),
+            account_root=account_root,
+            paired_root=paired_root,
+            finished=finished,
+        )
+
+    def open_legacy_daily_report(self) -> None:
+        self.open_reports()
+        reports = self._reports_window
+        if reports is None or reports.is_busy():
+            return
+        binding = None
+        if self.paired_launcher is not None:
+            binding = self.paired_launcher.packet/'ledger.db', self.paired_account_key
+        elif self.store is not None and self.selected_account is not None:
+            account = self.selected_account
+            binding = self.store.ledger_path(account), account['account_key']
+        if binding is not None:
+            reports.bind_source(*binding)
+        reports.request_daily_export(allow_offline=binding is not None)
+
+    def _render_position_details(self, view: ProjectionRecord) -> None:
+        positions = {item['position_cycle_id']:item for item in view['cycles']}
+        grid = self.cycles
+        for row,cycle_id in enumerate(self._base_cycle_ids):
+            item = positions.get(cycle_id)
+            visible = bool(item and item['remaining_quantity'])
+            grid.setRowHidden(row,not visible)
+            if visible:
+                for column,value in enumerate(position_cells(item)):
+                    cell = grid.item(row,column)
+                    if cell is None:
+                        cell = QTableWidgetItem(value)
+                        cell.setTextAlignment(Qt.AlignCenter)
+                        grid.setItem(row,column,cell)
+                    elif cell.text() != value:
+                        cell.setText(value)
 
     def _inspect_runtime_for_maintenance(self):
         from online_trader.runtime.instance import runtime_owner_exists
@@ -2045,7 +2277,7 @@ class WorkbenchWindow(StatusWindow):
         if self._reports_window is not None:
             self._reports_window.close()
             self._reports_window = None
-        for grid in (*self.tables.values(), self.cycles, *self.dashboard.manual_tables.values()):
+        for grid in (*(self.tables[name] for name in TABLES), self.cycles):
             grid.setRowCount(0)
         self.funds_label.setText('资金未知 · 等待所选账号同步')
         self.connection_label.setText('等待所选账户同步')
@@ -2159,10 +2391,9 @@ class WorkbenchWindow(StatusWindow):
         self.home_feedback = self.home_issue = ''
         self._last_account_record = {}
         self._base_cycle_ids = []
-        self.dashboard.rendered_view = None
         self.monitor_diagnostics = None
         self._diagnostic_write_failed = False
-        for grid in (*self.tables.values(), self.cycles, *self.dashboard.manual_tables.values()):
+        for grid in (*(self.tables[name] for name in TABLES), self.cycles):
             grid.setRowCount(0)
         self.account_label.setText('账户 · ' + self.display_account()[1])
         self.funds_label.setText('资金未知 · 等待所选账号同步')
@@ -2184,13 +2415,13 @@ class WorkbenchWindow(StatusWindow):
             super().open_reports()
             return
         from online_trader.desktop.reports import StandaloneReportsWindow
-        self.dashboard.ensure_account_history()
+        self.dashboard.account_history.ensure_account_history()
         if self._reports_window is None or not isinstance(self._reports_window, StandaloneReportsWindow):
             if self._reports_window is not None:
                 self._reports_window.close()
             self._reports_window = StandaloneReportsWindow(
-                self.dashboard.standalone_report_data,
-                refresh_history=lambda: self.dashboard.request_account_history(force=True),
+                self.dashboard.account_history.standalone_report_data,
+                refresh_history=lambda: self.dashboard.account_history.request_account_history(force=True),
             )
         else:
             self._reports_window.refresh()
@@ -2230,7 +2461,7 @@ class WorkbenchWindow(StatusWindow):
             self._scheduled_start = {'account_id':self.selected_account['account_id'],
                                      'profile_hash':profile.content_hash, 'ends':None, 'on_launch':on_launch}
             self._schedule_clock = CalibratedClock(lazy=True)
-            self.dashboard.timed_start_button.setText('取消定时启动')
+            self.dashboard.parameters.set_timed_start_scheduled(True)
             self.pause_button.setEnabled(True)
             self.show_home_feedback('已安排本次定时启动。')
             self.schedule_timer.start()
@@ -2242,7 +2473,7 @@ class WorkbenchWindow(StatusWindow):
             self._scheduled_start = None
             self._schedule_clock = None
             self.schedule_timer.stop()
-            self.dashboard.timed_start_button.setText('安排定时启动')
+            self.dashboard.parameters.set_timed_start_scheduled(False)
             self.show_home_feedback(message)
             if self.view is None:
                 self.pause_button.setEnabled(False)
@@ -2313,12 +2544,25 @@ class WorkbenchWindow(StatusWindow):
             from online_trader.desktop.startup import StrategyStarter
             if self._strategy_starter is None:
                 self._strategy_starter = StrategyStarter(self.store, self.selected_account['account_id'],
-                                                        self.dashboard.profile, self)
+                                                        self.dashboard.parameters.profile, self)
             self._strategy_starter.start(timed_trigger=timed_trigger, now=now)
         self._action(start_current)
 
+    def open_settings(self) -> None:
+        self.dashboard.parameters.open_parameters()
+
+    def register_parameter_dialog(self, dialog: SettingsDialog) -> None:
+        # Keep the StatusWindow inspection reference to the Workbench's dialog.
+        self._settings_dialog = dialog
+
+    def restore_startup_parameters(self, profile: DsvProfile) -> None:
+        store, _ = self._portable_store_and_account()
+        if store is None:
+            raise TraderError('E_RUNTIME_CONFIG', '当前未挂载可写配置存储。')
+        store.save_profile(profile)
+
     def current_start_profile(self):
-        return self.dashboard.checked_start_profile()
+        return self.dashboard.parameters.checked_start_profile()
 
     def _result(self,result):super()._result(result)
 
@@ -2435,19 +2679,19 @@ class WorkbenchWindow(StatusWindow):
         symbols = settings['symbols']
         if not 1 <= len(symbols) <= 11:
             message = '监控合约数量必须在 1 到 11 个之间，请调整后再保存。'
-            self.dashboard.set_parameter_feedback(message, error=True)
+            self.dashboard.parameters.set_parameter_feedback(message, error=True)
             QMessageBox.warning(self, '保存策略参数', message)
             return False
         if settings['trade']['max_volume'] <= 0 or not 0 < settings['trade']['max_daily_orders'] <= 2147483647:
             message = '请在交易参数中设置有效的最大手数和每品种最大报单数。'
-            self.dashboard.set_parameter_feedback(message, error=True)
+            self.dashboard.parameters.set_parameter_feedback(message, error=True)
             QMessageBox.warning(self, '保存策略参数', message)
             return False
         from online_trader.configuration.rollover import is_contract_expired
         expired_codes = [row['code'] for row in symbols if is_contract_expired(row['code'])]
         if expired_codes:
             message = f'以下合约已过期或到期月份不合法：{"、".join(expired_codes)}。请修改或移除后再保存。'
-            self.dashboard.set_parameter_feedback(message, error=True)
+            self.dashboard.parameters.set_parameter_feedback(message, error=True)
             QMessageBox.warning(self, '保存策略参数', message)
             return False
 
@@ -2457,7 +2701,7 @@ class WorkbenchWindow(StatusWindow):
             and self._runtime_coordinator is None
             and not runtime_owner_exists()
         )
-        current_profile = self.dashboard.profile
+        current_profile = self.dashboard.parameters.profile
         current_settings = current_profile.to_record()['settings']
         new_codes = [row['code'] for row in symbols]
         old_codes = [row['code'] for row in current_settings['symbols']]
@@ -2471,7 +2715,7 @@ class WorkbenchWindow(StatusWindow):
 
         if not added and not removed and not startup_only_changed and not runtime_not_running:
             if candidate_profile.content_hash == current_profile.content_hash:
-                if self.dashboard._saved_next_boot_hash is not None:
+                if self.dashboard.parameters.has_saved_next_boot_profile:
                     try:
                         store, _ = self._portable_store_and_account()
                         if store is None:
@@ -2479,13 +2723,13 @@ class WorkbenchWindow(StatusWindow):
                         store.save_profile(candidate_profile)
                     except (TraderError, OSError) as error:
                         message = f'未能恢复启动配置：{error}'
-                        self.dashboard.set_parameter_feedback(message, error=True)
+                        self.dashboard.parameters.set_parameter_feedback(message, error=True)
                         QMessageBox.critical(self, '保存配置失败', message)
                         return False
-                    self.dashboard.clear_next_boot_saved(candidate_profile)
-                    self.dashboard.set_parameter_feedback('已将启动配置恢复为当前运行配置。')
+                    self.dashboard.parameters.clear_next_boot_saved(candidate_profile)
+                    self.dashboard.parameters.set_parameter_feedback('已将启动配置恢复为当前运行配置。')
                     return True
-                self.dashboard.set_parameter_feedback('当前参数与运行中一致，无需重复保存。')
+                self.dashboard.parameters.set_parameter_feedback('当前参数与运行中一致，无需重复保存。')
                 return True
             self.send('SAVE_DSV_PARAMETERS', {'scope_type': 'ACCOUNT', 'scope_ids': []},
                       {'profile': candidate_profile.to_record()})
@@ -2508,12 +2752,12 @@ class WorkbenchWindow(StatusWindow):
             store, _ = self._portable_store_and_account()
         except (TraderError, OSError) as error:
             message = f'无法读取 Runtime 配置存储：{error}'
-            self.dashboard.set_parameter_feedback(message, error=True)
+            self.dashboard.parameters.set_parameter_feedback(message, error=True)
             QMessageBox.critical(self, '保存配置失败', message)
             return False
         if store is None:
             message = '当前连接未绑定可写 Runtime 配置目录，无法保存新增合约。\n请通过带 runtime 目录的正常入口启动工作台。'
-            self.dashboard.set_parameter_feedback('未绑定可写 Runtime 目录，无法持久化启动配置。', error=True)
+            self.dashboard.parameters.set_parameter_feedback('未绑定可写 Runtime 目录，无法持久化启动配置。', error=True)
             QMessageBox.warning(self, '保存策略参数', message)
             return False
 
@@ -2603,10 +2847,10 @@ class WorkbenchWindow(StatusWindow):
             store.save_profile(candidate_profile)
         except (TraderError, OSError) as error:
             message = f'未能保存启动配置：{error}'
-            self.dashboard.set_parameter_feedback(message, error=True)
+            self.dashboard.parameters.set_parameter_feedback(message, error=True)
             QMessageBox.critical(self, '保存配置失败', message)
             return False
-        self.dashboard.mark_next_boot_saved(candidate_profile)
+        self.dashboard.parameters.mark_next_boot_saved(candidate_profile)
         self.show_home_feedback('已保存新合约到启动配置（OnlineTrader-overrides.json），重启后台服务后生效。')
         return True
 
@@ -2662,7 +2906,7 @@ class WorkbenchWindow(StatusWindow):
         self._base_cycle_ids = []
         self._pending_focus_contracts = tuple(focus_contracts)
         self.dashboard.reset_account_view(preserve_logs=True)
-        self.dashboard.set_parameter_feedback('配置已保存，正在重启后台服务并同步最新合约…')
+        self.dashboard.parameters.set_parameter_feedback('配置已保存，正在重启后台服务并同步最新合约…')
         self.show_home_feedback('正在重启后台交易服务并初始化新合约订阅…')
 
         controller = BootstrapController(store.directory, account=self._runtime_account, parent=self)
@@ -2679,7 +2923,7 @@ class WorkbenchWindow(StatusWindow):
                 return
             self.home_issue = ''
             self._attach_runtime_pipe(new_pipe)
-            self.dashboard.set_parameter_feedback('后台服务已重启，新合约已同步到监控面板。')
+            self.dashboard.parameters.set_parameter_feedback('后台服务已重启，新合约已同步到监控面板。')
             self.show_home_feedback('新合约配置已生效，正在获取最新行情。')
 
         def on_failed(error):
@@ -2689,12 +2933,12 @@ class WorkbenchWindow(StatusWindow):
             message = text if f'错误码：{code}' in text else f'{text}\n\n错误代码：{code}'
             self.home_issue = message
             self.dashboard.render_home()
-            self.dashboard.set_parameter_feedback('后台重启失败，请核对合约代码或网络后重试。', error=True)
+            self.dashboard.parameters.set_parameter_feedback('后台重启失败，请核对合约代码或网络后重试。', error=True)
             QMessageBox.critical(self, '重启交易服务失败', message)
 
         def on_cancelled():
             cleanup()
-            self.dashboard.set_parameter_feedback('已取消等待后台重启；新配置已保存，下次启动生效。')
+            self.dashboard.parameters.set_parameter_feedback('已取消等待后台重启；新配置已保存，下次启动生效。')
             self.show_home_feedback('已取消等待重启；新合约配置已保存，下次启动时生效。')
 
         controller.ready.connect(on_ready)
@@ -2703,13 +2947,22 @@ class WorkbenchWindow(StatusWindow):
         controller.start()
         return True
 
+    def _stop_window_timers(self) -> None:
+        if self._session_dialog is not None:
+            self._session_dialog.clear_scheduled_start()
+        if self._strategy_starter is not None:
+            self._strategy_starter.status_timer.stop()
+        if self.update_controller is not None:
+            self.update_controller.timer.stop()
+        self.cancel_timed_start()
+        self.monitor_timer.stop()
+        self.connection_retry_timer.stop()
+        self.timer.stop()
+
     def closeEvent(self,event):
         if self._runtime_shutdown_in_progress:
             event.ignore()
             return
-        if self._runtime_bootstrap is not None:
-            self._runtime_bootstrap.shutdown()
-            self._runtime_bootstrap = None
         if self._strategy_starter is not None and self._strategy_starter.is_preparing():
             self._closing = True
             self.hide()
@@ -2729,33 +2982,24 @@ class WorkbenchWindow(StatusWindow):
             self._tray.cancel_exit()
             event.ignore()
             return
+        if self._runtime_bootstrap is not None:
+            self._runtime_bootstrap.shutdown()
+            self._runtime_bootstrap = None
         if self._runtime_coordinator is not None:
             self._runtime_coordinator.close()
-        if self.monitor_worker is not None and self.monitor_worker.isRunning():
-            self._closing = True
-            self.hide()
+        self._stop_window_timers()
+        self.dashboard.stop_ui_services()
+        monitor_running = self.monitor_worker is not None and self.monitor_worker.isRunning()
+        if monitor_running:
             self.monitor_worker.requestInterruption()
-            event.ignore()
-            return
-        if self.dashboard.quote_worker is not None and self.dashboard.quote_worker.isRunning():
+        market_read_running = self.dashboard.cancel_background_work()
+        if monitor_running or market_read_running:
             self._closing = True
             self.hide()
-            self.dashboard.quote_worker.requestInterruption()
             event.ignore()
             return
-        if self._session_dialog is not None:
-            self._session_dialog.clear_scheduled_start()
-        if self._strategy_starter is not None:
-            self._strategy_starter.status_timer.stop()
-        self.cancel_timed_start()
-        self.monitor_timer.stop()
-        self.connection_retry_timer.stop()
-        self.dashboard.log_timer.stop()
-        if hasattr(self.dashboard, 'hang_monitor'):
-            self.dashboard.hang_monitor.stop()
         if self._reports_window is not None:
             self._reports_window.close()
-        self.timer.stop()
         self._finalize_diagnostic_sink(clean_shutdown=True)
         super().closeEvent(event)
 

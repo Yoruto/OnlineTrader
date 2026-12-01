@@ -1,20 +1,24 @@
-"""Lightweight static gate for OnlineTrader (zero external dependencies, no tests run).
+"""Lightweight static gate for OnlineTrader (read-only, no tests run, no broker connections).
 
 Checks:
-1. Bytecode compilation of ``src``, ``tests``, and ``qa`` (``compileall``).
-2. AST import boundaries:
+1. Bytecode compilation of ``src``, ``tests``, ``qa``, and ``optional/algo_execution/src``.
+2. AST import boundaries (shared single source of truth with ``qa/check.py``):
    - Prohibited legacy/test/unsafe imports in ``src/online_trader``.
    - ``dsv_core`` pure-logic dependency boundary.
    - Zero static imports of ``optional/algo_execution`` from core ``src/online_trader``.
+   - Workbench features access the shell and runtime control through injected interfaces.
 3. AST exception hygiene:
    - Zero bare ``except:`` across ``src/online_trader``.
    - Zero unapproved silent ``except Exception: pass/continue/return`` in the
      Standalone core execution chain.
-4. Optional ``ruff check`` if ``ruff`` is available in the current environment.
+4. Read-only ``ruff check --no-fix`` on ``src``, ``optional``, ``scripts``, ``tools``:
+   - Reports explicit ``PASS`` / ``FAIL`` / ``SKIP`` status.
+   - Fails closed when ``--require-ruff`` is passed (formal gate mode).
 """
 
 from __future__ import annotations
 
+import argparse
 import ast
 import compileall
 import importlib.util
@@ -29,7 +33,16 @@ PKG_ROOT = SRC_ROOT / "online_trader"
 DSV_CORE_ROOT = PKG_ROOT / "dsv_core"
 OPTIONAL_ROOT = PKG_ROOT / "optional"
 
+COMPILE_TARGETS: tuple[str, ...] = ("src", "tests", "qa", "optional/algo_execution/src")
+RUFF_TARGETS: tuple[str, ...] = ("src", "optional", "scripts", "tools")
+
 PROHIBITED_TOP_LEVEL = {"v7_trader", "vnpy", "wt9_v7", "tqsdk", "qa", "tests", "pickle"}
+WORKBENCH_SHELL_MODULES = (
+    'online_trader.desktop.workbench',
+    'online_trader.desktop.workbench_layout',
+    'online_trader.desktop.runtime_client',
+    'online_trader.desktop.runtime_bootstrap',
+)
 
 STANDALONE_CORE_CHAIN = (
     "src/online_trader/dsv_runtime/sdk_adapter.py",
@@ -129,19 +142,25 @@ def _is_silent_body(stmts: list[ast.stmt]) -> bool:
     return False
 
 
-def check_ast_boundaries() -> list[str]:
+def check_ast_boundaries(root: Path = ROOT) -> list[str]:
+    src_root = root / "src"
+    pkg_root = src_root / "online_trader"
+    dsv_core_root = pkg_root / "dsv_core"
+    optional_root = pkg_root / "optional"
+    workbench_ui_root = pkg_root / 'desktop' / 'workbench_ui'
     violations: list[str] = []
-    for path in sorted(SRC_ROOT.rglob("*.py")):
-        rel_posix = path.relative_to(ROOT).as_posix()
+    for path in sorted(src_root.rglob("*.py")):
+        rel_posix = path.relative_to(root).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel_posix)
         parents: dict[ast.AST, ast.AST] = {}
         for parent in ast.walk(tree):
             for child in ast.iter_child_nodes(parent):
                 parents[child] = parent
 
-        in_optional = path.is_relative_to(OPTIONAL_ROOT)
-        in_dsv_core = path.is_relative_to(DSV_CORE_ROOT)
+        in_optional = path.is_relative_to(optional_root)
+        in_dsv_core = path.is_relative_to(dsv_core_root)
         in_standalone_chain = rel_posix in STANDALONE_CORE_CHAIN
+        in_workbench_ui = path.is_relative_to(workbench_ui_root)
 
         for node in ast.walk(tree):
             # 1. Import boundary checks
@@ -151,6 +170,17 @@ def check_ast_boundaries() -> list[str]:
                     if isinstance(node, ast.Import)
                     else [node.module or ""]
                 )
+                if in_workbench_ui:
+                    ui_modules = modules
+                    if isinstance(node, ast.ImportFrom):
+                        parent_module = node.module or ''
+                        if node.level:
+                            package = path.relative_to(src_root).parts[:-node.level]
+                            parent_module = '.'.join((*package, parent_module)).rstrip('.')
+                        ui_modules = [parent_module, *(f'{parent_module}.{alias.name}' for alias in node.names)]
+                    for module in ui_modules:
+                        if any(module == shell or module.startswith(f'{shell}.') for shell in WORKBENCH_SHELL_MODULES):
+                            violations.append(f'workbench-ui-dependency:{rel_posix}:L{node.lineno}:{module}')
                 for module in modules:
                     if not module:
                         continue
@@ -169,6 +199,7 @@ def check_ast_boundaries() -> list[str]:
                         module == "online_trader.optional"
                         or module.startswith("online_trader.optional.")
                         or top == "optional"
+                        or top == "online_trader_algo_execution"
                     ):
                         violations.append(f"optional-static-import:{rel_posix}:L{node.lineno}:{module}")
 
@@ -187,32 +218,50 @@ def check_ast_boundaries() -> list[str]:
     return violations
 
 
-def check_compile() -> bool:
+def check_compile(root: Path = ROOT) -> bool:
     return all(
-        compileall.compile_dir(str(ROOT / folder), quiet=1)
-        for folder in ("src", "tests", "qa")
-        if (ROOT / folder).exists()
+        compileall.compile_dir(str(root / folder), quiet=1)
+        for folder in COMPILE_TARGETS
+        if (root / folder).exists()
     )
 
 
-def run_optional_ruff() -> tuple[str, int]:
+def run_ruff_check(
+    *,
+    require_ruff: bool = False,
+    targets: tuple[str, ...] = RUFF_TARGETS,
+    root: Path = ROOT,
+) -> tuple[str, int]:
     if importlib.util.find_spec("ruff") is None:
-        return "skipped (ruff not installed in current Python environment)", 0
+        if require_ruff:
+            return "FAIL (ruff not installed; required in formal gate)", 1
+        return "SKIP (ruff not installed in current Python environment)", 0
+    existing = [target for target in targets if (root / target).exists()]
+    if not existing:
+        return "SKIP (no target directories found)", 0
     proc = subprocess.run(
-        [sys.executable, "-m", "ruff", "check", "src/online_trader"],
-        cwd=str(ROOT),
+        [sys.executable, "-m", "ruff", "check", "--no-fix", *existing],
+        cwd=str(root),
         check=False,
     )
-    return ("passed" if proc.returncode == 0 else "failed"), proc.returncode
+    return ("PASS" if proc.returncode == 0 else "FAIL"), proc.returncode
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="OnlineTrader read-only static gate")
+    parser.add_argument(
+        "--require-ruff",
+        action="store_true",
+        help="Fail closed if ruff is not installed (formal gate mode).",
+    )
+    args = parser.parse_args(argv)
+
     compiled = check_compile()
     violations = check_ast_boundaries()
-    ruff_status, ruff_code = run_optional_ruff()
+    ruff_status, ruff_code = run_ruff_check(require_ruff=args.require_ruff)
 
-    print(f"compileall: {'passed' if compiled else 'failed'}")
-    print(f"ast-boundaries: {'passed' if not violations else f'failed ({len(violations)} violations)'}")
+    print(f"compileall: {'PASS' if compiled else 'FAIL'}")
+    print(f"ast-boundaries: {'PASS' if not violations else f'FAIL ({len(violations)} violations)'}")
     for item in violations:
         print(f"  - {item}")
     print(f"ruff: {ruff_status}")

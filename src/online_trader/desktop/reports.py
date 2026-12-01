@@ -313,6 +313,9 @@ class ReportsWindow(QMainWindow):
             self.path_edit.setText(path)
             self._source_changed()
 
+    def is_busy(self) -> bool:
+        return self._worker is not None
+
     def _start(self, worker):
         if self._worker is not None or self._closing:return
         self._enabled(False)

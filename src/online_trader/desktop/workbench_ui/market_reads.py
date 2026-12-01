@@ -1,0 +1,108 @@
+"""Own one Workbench market-data read and deliver its result on the GUI thread."""
+
+from collections.abc import Callable, Sequence
+from typing import Literal
+
+from PySide6.QtCore import QObject, Slot
+
+from online_trader.accounts import AccountStore
+from online_trader.configuration.dsv import DsvProfile
+from online_trader.desktop.startup import QuoteReferenceWorker
+from online_trader.errors import TraderError
+
+ReadKind = Literal['reference', 'catalog', 'offset']
+OffsetQuery = tuple[DsvProfile, str, str]
+
+
+class MarketReads(QObject):
+    def __init__(
+        self,
+        parent: QObject,
+        *,
+        current_account_id: Callable[[], str | None],
+        is_closing: Callable[[], bool],
+        on_busy: Callable[[bool], None],
+        on_result: Callable[[ReadKind, object], None],
+        on_error: Callable[[ReadKind, str], None],
+        on_finished: Callable[[], None],
+    ) -> None:
+        super().__init__(parent)
+        self._current_account_id = current_account_id
+        self._is_closing = is_closing
+        self._on_busy = on_busy
+        self._on_result = on_result
+        self._on_error = on_error
+        self._on_finished = on_finished
+        self._worker: QuoteReferenceWorker | None = None
+        self._kind: ReadKind = 'reference'
+        self._accept_result = False
+
+    @property
+    def worker(self) -> QuoteReferenceWorker | None:
+        """Compatibility handle for desktop tools observing an existing read."""
+        return self._worker
+
+    @property
+    def busy(self) -> bool:
+        return self._worker is not None
+
+    def start(
+        self,
+        *,
+        store: AccountStore,
+        account_id: str,
+        codes: Sequence[str] = (),
+        catalog: bool = False,
+        offset_query: OffsetQuery | None = None,
+    ) -> None:
+        if self._worker is not None or self._is_closing():
+            raise TraderError('E_BUSY', '当前行情读取尚未结束')
+        self._kind = 'offset' if offset_query is not None else 'catalog' if catalog else 'reference'
+        worker = QuoteReferenceWorker(store, account_id, codes, self, catalog=catalog, offset_query=offset_query)
+        self._worker = worker
+        self._accept_result = True
+        self._on_busy(True)
+        worker.received.connect(self._received)
+        worker.failed.connect(self._failed)
+        worker.finished.connect(self._finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def cancel(self) -> bool:
+        self._accept_result = False
+        worker = self._worker
+        if worker is None or not worker.isRunning():
+            return False
+        worker.requestInterruption()
+        return True
+
+    def cancel_for_account_reset(self) -> bool:
+        was_offset_read = self.busy and self._kind == 'offset'
+        self.cancel()
+        return was_offset_read
+
+    def _can_deliver(self) -> bool:
+        worker = self._worker
+        return (
+            worker is not None
+            and self._accept_result
+            and not self._is_closing()
+            and worker.account_id == self._current_account_id()
+        )
+
+    @Slot(object)
+    def _received(self, result: object) -> None:
+        if self._can_deliver():
+            self._on_result(self._kind, result)
+
+    @Slot(str)
+    def _failed(self, code: str) -> None:
+        if self._can_deliver():
+            self._on_error(self._kind, code)
+
+    @Slot()
+    def _finished(self) -> None:
+        self._worker = None
+        self._accept_result = False
+        self._on_busy(False)
+        self._on_finished()

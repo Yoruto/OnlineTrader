@@ -54,6 +54,7 @@ class MonthRuntimeTests(unittest.TestCase):
         runtime._owner = get_ident()
         runtime._closed = runtime._failed = runtime._busy = False
         runtime._sdk_port = None
+        runtime._algo_supervisor = None
         runtime._scope = self.scope
         runtime._symbols = {CODE: {'stop_offset': '20'}}
         runtime._trade = {'month_stop_days': 4, 'max_net_loss_stops': 2,

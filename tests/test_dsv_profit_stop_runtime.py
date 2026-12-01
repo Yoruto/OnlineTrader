@@ -26,6 +26,7 @@ class ProfitStopRuntimeTests(unittest.TestCase):
                                    stale_force_close_seconds='0', stop_day_on_trailing=False,
                                    no_open_after_open=False, continuation_entry=False)
         self.runtime._sdk_port = None
+        self.runtime._algo_supervisor = None
         self.state = initial_state(DAY, [CODE])
         self.state['running'] = True
         self.row = self.state['symbols'][CODE]

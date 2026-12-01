@@ -38,12 +38,15 @@ _ALGO_FAULT_REASONS = frozenset({
     'ALGO_INVALID_RETURN_TYPE',
     'ALGO_PLAN_FAULTED',
     'PROPOSAL_TYPE_INVALID',
+    'EXECUTION_CATEGORY_DISALLOWED',
+    'PLAN_REVISION_MISMATCH',
     'INVALID_URGENCY',
     'INVALID_ALGORITHM',
     'INVALID_PRICE_INTENT',
     'INVALID_REASON_CODE',
     'INVALID_RELEASE_QTY',
     'NEGATIVE_RELEASE_QTY',
+    'CANDIDATE_PRICE_INVALID',
 })
 
 
@@ -1290,6 +1293,7 @@ class ExplicitOrderController:
         """
         supervisor = getattr(self, '_algo_supervisor', None)
         if supervisor is None or not supervisor.active:
+            position['algo_execution_active'] = False
             return _AlgoOpenDecision('NATIVE')
         if position.get('exit_target') is not None or position.get('entry_stopped'):
             position['algo_execution_active'] = False
@@ -1300,6 +1304,7 @@ class ExplicitOrderController:
         contract_id = market['contract_id']
         resolved_cfg = supervisor.config.resolve_for_contract(contract_id)
         if not resolved_cfg.enabled:
+            position['algo_execution_active'] = False
             return _AlgoOpenDecision('NATIVE')
         is_slicing_plan = bool(resolved_cfg.algorithm == 'TWAP' or resolved_cfg.max_child_qty is not None)
         min_order_qty = max(int(market.get('min_order_qty', 1)), int(market.get('open_min_order_qty', 1)))
@@ -1478,6 +1483,7 @@ class ExplicitOrderController:
             return _AlgoOpenDecision('STOP_REMAINING', reason=reason_code, detail=validated.detail)
         if (
             reason_code in _ALGO_FAULT_REASONS
+            or reason_code.startswith('ALGO_SCHEDULE_NOT_IMPLEMENTED_')
             or supervisor.is_plan_faulted(target_id, target_revision) is not None
         ):
             position['algo_execution_active'] = False

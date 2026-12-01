@@ -1,0 +1,3 @@
+# Exact dev/lint tool versions validated for CPython 3.13.15 Windows x64
+# Dev-only: never bundle into customer packages or runtime environments.
+ruff==0.17.6

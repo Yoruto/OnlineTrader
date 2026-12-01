@@ -2,10 +2,11 @@
 
 ## 1. 日常开发检查（默认唯一允许）
 
-日常修改源码后，**仅运行全仓字节码编译检查**（除非当前任务已获明确测试授权）：
+日常修改源码后，默认**仅运行字节码编译检查**（必要时可运行只读静态门禁，不连柜台、不运行测试、不自动修改源码；除非当前任务已获明确测试授权）：
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m compileall -q src tests qa
+.\.venv\Scripts\python.exe -X utf8 scripts\static_gate.py
 ```
 
 ---
@@ -45,7 +46,8 @@ $env:PYTHONPATH = 'src'
 ## 4. 测试注册表与静态架构守卫
 
 - 新增、重命名或删除 `unittest` 用例时，必须同步更新 [qa/test_manifest.json](file:///e:/online-trader/qa/test_manifest.json)（可运行 `.\.venv\Scripts\python.exe -X utf8 qa\test_registry.py --refresh` 增量同步用例与新增模块），并运行 `.\.venv\Scripts\python.exe -X utf8 qa\test_registry.py` 校验一致性。
-- [qa/check.py](file:///e:/online-trader/qa/check.py) 负责检查禁止导入边界（禁用 `v7_trader`/`vnpy`/`wt9_v7`/`pickle`/`qa`/`tests` 及受控白名单外的 `tqsdk`）、`dsv_core` 纯净性以及 [spec-source.json](file:///e:/online-trader/docs/spec-source.json) / `docs/spec-extension-*.json` 与 `src/online_trader/resources/` 之间的 SHA-256 一致性。注：[docs/dependencies.json](file:///e:/online-trader/docs/dependencies.json) 为第三方 Python 包版本与许可证清单，不参与 `qa/check.py` 架构规则校验。
+- [scripts/static_gate.py](file:///e:/online-trader/scripts/static_gate.py) 为只读静态检查唯一规则来源，涵盖字节码编译、禁止导入边界（禁用 `v7_trader`/`vnpy`/`wt9_v7`/`pickle`/`qa`/`tests`、受控白名单外的 `tqsdk` 及核心对 `optional`/`online_trader_algo_execution` 的静态导入）、`dsv_core` 纯净性、Standalone 核心链异常吞噬检查及只读 `ruff check --no-fix`（规则见 [pyproject.toml](file:///e:/online-trader/pyproject.toml)，开发工具版本锁定在 [requirements-dev.lock](file:///e:/online-trader/requirements-dev.lock)）；传入 `--require-ruff` 时缺失 `ruff` 将 fail-closed 失败。
+- [qa/check.py](file:///e:/online-trader/qa/check.py) 复用 [scripts/static_gate.py](file:///e:/online-trader/scripts/static_gate.py) 的全部静态检查并强制要求 `ruff` 可用，同时负责核验 [spec-source.json](file:///e:/online-trader/docs/spec-source.json) / `docs/spec-extension-*.json` 与 `src/online_trader/resources/` 之间的 SHA-256 一致性及完整离线 `unittest` 证据。注：[docs/dependencies.json](file:///e:/online-trader/docs/dependencies.json) 为第三方 Python 包版本与许可证清单，不参与 `qa/check.py` 架构规则校验。
 
 ---
 
