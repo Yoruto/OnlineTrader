@@ -1220,5 +1220,112 @@ class OpenCtpMdDriverOfflineTests(unittest.TestCase):
         self.assertFalse(flow_dir_path.exists())
 
 
+class DualStreamFakeDataParityTests(unittest.TestCase):
+    def test_equidistant_tolerance_tie_is_ambiguous_without_float_timestamp_drift(self):
+        clock_ns = [10_000_000_000]
+        aux = InMemoryAuxMarketFeedClient()
+        mgr = DualMarketFeedManager(
+            MarketDataConfig(mode='DUAL_OBSERVE', compare_tolerance_ms=500, ctp=CtpFeedConfig(enabled=True)),
+            boot_id='boot-tie', aux_client=aux, clock_mono_ns=lambda: clock_ns[0],
+        )
+        mgr.start([CODE])
+        # Two TQ ticks 500ms apart; CTP tick lands at exact 250ms midpoint -> must be AMBIGUOUS_TOLERANCE_TIE
+        for ts_utc, px, offset_ns in (
+            ('2026-11-30T01:08:10.000000Z', '5001', 0),
+            ('2026-11-30T01:08:10.500000Z', '5002', 500_000_000),
+        ):
+            mgr.observe_tq_tick(
+                CODE,
+                {'last': px, 'tick_size': '1', 'native_time': ts_utc, 'native_quote_stamp': ts_utc},
+                observation={'age_quality': 'VALID', 'source_time_utc': ts_utc, 'source_time_raw': ts_utc},
+                source_epoch=1,
+                received_mono_ns=clock_ns[0] + offset_ns,
+                trading_day=DAY,
+                session_id='DAY',
+            )
+        aux.inject_ctp_raw(
+            CODE,
+            {'ActionDay': '20261130', 'TradingDay': '20261130', 'UpdateTime': '09:08:10',
+             'UpdateMillisec': 250, 'LastPrice': 5001},
+            tick_size='1',
+            session_id='DAY',
+            source_time_utc='2026-11-30T01:08:10.250000Z',
+            received_mono_ns=clock_ns[0] + 250_000_000,
+        )
+        mgr.drain_auxiliary()
+        clock_ns[0] += 1_500_000_000
+        mgr.drain_auxiliary()
+
+        comp = mgr.projection_summary()['contracts'][CODE]['comparison']
+        self.assertEqual(comp['matched_count'], 0)
+        self.assertEqual(comp['ambiguous_count'], 1)
+        self.assertEqual(comp['last_match_status'], 'AMBIGUOUS_TOLERANCE_TIE')
+        mgr.close()
+
+    def test_mixed_lead_lag_asymmetric_loss_and_price_divergence_streaks(self):
+        clock_ns = [10_000_000_000]
+        aux = InMemoryAuxMarketFeedClient()
+        mgr = DualMarketFeedManager(
+            MarketDataConfig(mode='DUAL_OBSERVE', compare_tolerance_ms=500, ctp=CtpFeedConfig(enabled=True)),
+            boot_id='boot-mixed', aux_client=aux, clock_mono_ns=lambda: clock_ns[0],
+        )
+        mgr.start([CODE])
+        # 10 ticks: 2 TQ-only, 2 CTP-only, 6 matched (3 CTP lead, 3 TQ lead; 3 consecutive price diffs -> 1 alert)
+        plan = [
+            ('BOTH', -30, 1),
+            ('BOTH', +20, 2),
+            ('BOTH', -10, -3),
+            ('TQ_ONLY', 0, 0),
+            ('CTP_ONLY', 0, 0),
+            ('BOTH', +40, 0),
+            ('BOTH', -20, 0),
+            ('TQ_ONLY', 0, 0),
+            ('CTP_ONLY', 0, 0),
+            ('BOTH', +10, 0),
+        ]
+        for idx, (mode, delta_ms, px_diff) in enumerate(plan):
+            clock_ns[0] += 1_000_000_000
+            ts_utc = f'2026-11-30T01:09:{idx:02d}.000000Z'
+            bj_hms = f'09:09:{idx:02d}'
+            if mode == 'BOTH' and delta_ms < 0:
+                ctp_ns = clock_ns[0]
+                aux.inject_ctp_raw(
+                    CODE, {'UpdateTime': bj_hms, 'UpdateMillisec': 0, 'LastPrice': 5000 + px_diff},
+                    tick_size='1', trading_day=DAY, session_id='DAY', source_time_utc=ts_utc, received_mono_ns=ctp_ns,
+                )
+                mgr.drain_auxiliary()
+                clock_ns[0] += abs(delta_ms) * 1_000_000
+                mgr.observe_tq_tick(
+                    CODE, {'last': '5000', 'tick_size': '1', 'native_time': ts_utc, 'native_quote_stamp': ts_utc},
+                    observation={'age_quality': 'VALID', 'source_time_utc': ts_utc, 'source_time_raw': ts_utc},
+                    source_epoch=1, received_mono_ns=clock_ns[0], trading_day=DAY, session_id='DAY',
+                )
+            else:
+                if mode in {'BOTH', 'TQ_ONLY'}:
+                    mgr.observe_tq_tick(
+                        CODE, {'last': '5000', 'tick_size': '1', 'native_time': ts_utc, 'native_quote_stamp': ts_utc},
+                        observation={'age_quality': 'VALID', 'source_time_utc': ts_utc, 'source_time_raw': ts_utc},
+                        source_epoch=1, received_mono_ns=clock_ns[0], trading_day=DAY, session_id='DAY',
+                    )
+                if mode in {'BOTH', 'CTP_ONLY'}:
+                    clock_ns[0] += max(0, delta_ms) * 1_000_000
+                    aux.inject_ctp_raw(
+                        CODE, {'UpdateTime': bj_hms, 'UpdateMillisec': 0, 'LastPrice': 5000 + px_diff},
+                        tick_size='1', trading_day=DAY, session_id='DAY', source_time_utc=ts_utc, received_mono_ns=clock_ns[0],
+                    )
+                mgr.drain_auxiliary()
+        clock_ns[0] += 3_000_000_000
+        mgr.drain_auxiliary()
+
+        comp = mgr.projection_summary()['contracts'][CODE]['comparison']
+        self.assertEqual(comp['matched_count'], 6)
+        self.assertEqual(comp['unmatched_count'], 2)
+        self.assertEqual(comp['tq_unmatched_count'], 2)
+        self.assertEqual(comp['ctp_lead_rate'], '0.5')
+        self.assertEqual(comp['max_abs_price_diff_ticks'], '3')
+        self.assertEqual(comp['price_divergence_alerts'], 1)
+        mgr.close()
+
+
 if __name__ == '__main__':
     unittest.main()

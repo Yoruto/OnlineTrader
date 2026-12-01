@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 import math
 from pathlib import Path
@@ -44,6 +44,7 @@ _WINDOW_SIZE = 32
 _LATENCY_SAMPLE_CAPACITY = 512
 _DIVERGENCE_ALERT_STREAK = 3
 _AUX_INACTIVE_STATES = frozenset({'DISCONNECTED', 'RECONNECTING', 'DEGRADED', 'STOPPED'})
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def _parse_utc_ns(text: str | None) -> int | None:
@@ -53,7 +54,10 @@ def _parse_utc_ns(text: str | None) -> int | None:
         dt = datetime.fromisoformat(text.replace('Z', '+00:00'))
     except ValueError:
         return None
-    return int(dt.timestamp() * 1_000_000_000)
+    if dt.tzinfo is None:
+        return None
+    delta = dt.astimezone(timezone.utc) - _EPOCH_UTC
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1_000
 
 
 def _fmt_dec(value: Decimal | None, *, places: int = 3) -> str | None:

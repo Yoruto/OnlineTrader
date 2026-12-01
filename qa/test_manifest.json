@@ -2687,6 +2687,8 @@
         "DualFeedFaultIsolationAndParityTests.test_symmetric_arrival_ctp_before_tq_matches_without_direction_bias",
         "DualFeedManagerAndComparisonTests.test_p2_matching_quantiles_ambiguity_stale_epoch_and_ipc_schema",
         "DualFeedManagerAndComparisonTests.test_tq_only_never_starts_aux_or_alters_gates",
+        "DualStreamFakeDataParityTests.test_equidistant_tolerance_tie_is_ambiguous_without_float_timestamp_drift",
+        "DualStreamFakeDataParityTests.test_mixed_lead_lag_asymmetric_loss_and_price_divergence_streaks",
         "MarketDataNormalizationAndConfigTests.test_clean_decimal_price_filters_ctp_sentinels_and_preserves_precision",
         "MarketDataNormalizationAndConfigTests.test_config_loading_defaults_and_fail_closed_fallback",
         "MarketDataNormalizationAndConfigTests.test_normalize_ctp_depth_valid_and_invalid_cases",
