@@ -182,3 +182,16 @@ def evaluate_market_health(
         'fresh_count': len(fresh_codes),
         'observed_at_utc': _utc_now(),
     }
+
+
+def attach_auxiliary_feed_health(base_health: dict, feed_summary: dict | None) -> dict:
+    """Attach read-only auxiliary feed telemetry without altering core entry gates."""
+    if not isinstance(base_health, dict) or not isinstance(feed_summary, dict):
+        return base_health
+    enriched = dict(base_health)
+    enriched['selected_source'] = feed_summary.get('selected_source', 'TQ')
+    enriched['effective_mode'] = feed_summary.get('effective_mode', 'TQ_ONLY')
+    enriched['auxiliary_feeds'] = {
+        'ctp': dict(feed_summary.get('auxiliary') or {}),
+    }
+    return enriched

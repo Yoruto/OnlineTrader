@@ -64,6 +64,7 @@ class ConnectionMonitorPanel:
         external: QWidget,
         blocks: QWidget,
         close_buttons: Sequence[QPushButton],
+        market_feed: QWidget | None = None,
     ) -> None:
         account = group('账户实时信息', layout)
         funds_label.hide()
@@ -126,6 +127,8 @@ class ConnectionMonitorPanel:
         self._details.addTab(protection, '保护明细')
         self._details.addTab(external, '柜台持仓差异')
         self._details.addTab(blocks, '阻挡详情')
+        if market_feed is not None:
+            self._details.addTab(market_feed, '双行情源对照')
         positions_group = group('实时持仓', layout, stretch=3)
         positions_group.addWidget(self._details)
         positions_group.addLayout(row(*close_buttons))

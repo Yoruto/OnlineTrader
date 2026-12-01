@@ -146,6 +146,9 @@ class StandaloneDsvOwner:
         algo_supervisor = getattr(self.session, '_algo_supervisor', None)
         if algo_supervisor is not None:
             state['algorithm_execution'] = algo_supervisor.status_summary()
+        market_feed_manager = getattr(self.adapter, '_market_feed_manager', None)
+        if market_feed_manager is not None:
+            state['market_feed'] = market_feed_manager.projection_summary()
         state['responsibility_summary'] = evaluate_responsibility(
             state,
             strategy_intent=self.strategy_intent,
@@ -647,6 +650,9 @@ class StandaloneDsvOwner:
             return
         try:
             self.contexts.revoke_all(reason='RUNTIME_OWNER_CLOSED')
+            market_feed_manager = getattr(self.adapter, '_market_feed_manager', None)
+            if market_feed_manager is not None:
+                market_feed_manager.close()
             self.session.close()
         finally:
             self.connection.close()
@@ -660,7 +666,7 @@ class StandaloneDsvOwner:
 
 
 def create_standalone_owner(database, *, binding, connection, profile, calendar, clock,
-                            configuration_revision, algo_supervisor=None):
+                            configuration_revision, algo_supervisor=None, market_feed_manager=None):
     binding.validate()
     grant = getattr(connection, 'grant', None)
     schema = None if grant is None else grant.value.get('schema_version')
@@ -681,7 +687,8 @@ def create_standalone_owner(database, *, binding, connection, profile, calendar,
     adapter = DsvSdkAdapter(
         connection.api, connection.account, account_key=binding.account_key,
         profile=profile, calendar=calendar, sdk_version=installed,
-        _connection=connection, clock=clock, owner_mode='STANDALONE')
+        _connection=connection, clock=clock, owner_mode='STANDALONE',
+        market_feed_manager=market_feed_manager)
     session = DsvSession(
         database, profile=profile, port=adapter, _execution_lock=binding.account_lock,
         _owner_binding=binding, account_key=binding.account_key, provider=binding.provider,

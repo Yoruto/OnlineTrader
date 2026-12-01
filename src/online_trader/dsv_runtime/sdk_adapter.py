@@ -74,7 +74,8 @@ class DsvSdkAdapter:
     """
 
     def __init__(self, api, account, *, account_key, profile, calendar, sdk_version, clock=None, _connection=None,
-                 _legacy_native_orders=None, continuity=None, reference=None, owner_mode='REPLACEMENT'):
+                 _legacy_native_orders=None, continuity=None, reference=None, owner_mode='REPLACEMENT',
+                 market_feed_manager=None):
         if sdk_version != SDK_VERSION or not isinstance(profile, DsvProfile) or not isinstance(calendar, TradingCalendar):
             raise TraderError('E_DSV_SDK_SCOPE', 'Expected the pinned SDK, normalized profile and explicit calendar')
         identifier(account_key)
@@ -112,6 +113,7 @@ class DsvSdkAdapter:
         self._reference = reference
         self._health = None
         self.market_health = None
+        self._market_feed_manager = market_feed_manager
         self._sdk_activity = 0
         self._last_pump_ns = None
         self.metrics = {}
@@ -847,6 +849,7 @@ class DsvSdkAdapter:
                 max_quote_age_seconds=max_age_sec,
                 allow_single_contract_stall=(self.connection is not None),
             )
+            self._observe_auxiliary_market_feed(market, sample, trading_day)
             self._last_committed_round_mono_ns = sample.monotonic
             self._last_committed_ref_status = (self._health or {}).get('reference_status')
             self._last_idle_signature = self._idle_state_signature(state, trading_day)
@@ -2286,6 +2289,37 @@ class DsvSdkAdapter:
         self._minute_chart_cache = format_minute_chart_bars(raw)
         return self._minute_chart_cache
 
+    def _observe_auxiliary_market_feed(self, market, sample, trading_day):
+        """P1 shadow-only observation: never alters strategy ticks or entry gates."""
+        manager = getattr(self, '_market_feed_manager', None)
+        if manager is None or not manager.observe_active:
+            return
+        all_codes = tuple(self.dispatch_market.keys()) or self.contracts
+        manager.update_subscriptions(all_codes)
+        source_epoch = self._current_source_epoch() or 1
+        try:
+            epoch_int = int(source_epoch)
+        except (TypeError, ValueError):
+            epoch_int = 1
+        for code, entry in (market or {}).items():
+            ticks = entry.get('ticks') or ()
+            if not ticks:
+                continue
+            manager.observe_tq_tick(
+                code,
+                ticks[-1],
+                observation=entry.get('quote_observation'),
+                source_epoch=epoch_int,
+                received_mono_ns=sample.monotonic,
+                trading_day=trading_day,
+                session_id=entry.get('calendar_session_id'),
+                quote_obj=self.quotes.get(code),
+            )
+        manager.drain_auxiliary()
+        if isinstance(self.market_health, dict):
+            from online_trader.dsv_runtime.market_health import attach_auxiliary_feed_health
+            self.market_health = attach_auxiliary_feed_health(self.market_health, manager.projection_summary())
+
     def projection_market_snapshot(self, contracts, trading_day, symbols_state):
         """Capture pure-data projection inputs on the Owner thread for off-thread rendering."""
         import copy as _copy
@@ -2345,6 +2379,11 @@ class DsvSdkAdapter:
             'unconfigured_dispatch_market': unconfigured_dispatch,
             'market_details': details_copy,
             'minute_raw': self.minute_chart_raw_snapshot(),
+            'market_feed': (
+                self._market_feed_manager.projection_summary()
+                if getattr(self, '_market_feed_manager', None) is not None
+                else None
+            ),
         }
 
     def display_market_details(self, code, trading_day=None, *, fresh=False):

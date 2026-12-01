@@ -618,6 +618,115 @@
                           }
                         }
                       }
+                    },
+                    "market_feed": {
+                      "type": ["object", "null"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "configured_mode": {"enum": ["TQ_ONLY", "DUAL_OBSERVE", "DUAL_SELECTED"]},
+                        "effective_mode": {"enum": ["TQ_ONLY", "DUAL_OBSERVE", "DUAL_SELECTED"]},
+                        "selected_source": {"enum": ["TQ", "CTP"]},
+                        "config_source": {"type": "string", "maxLength": 64},
+                        "config_status": {"type": "string", "maxLength": 64},
+                        "compare_tolerance_ms": {"type": "integer", "minimum": 0},
+                        "ctp_binding": {
+                          "type": ["object", "null"],
+                          "additionalProperties": false,
+                          "properties": {
+                            "available": {"type": "boolean"},
+                            "module_name": {"type": ["string", "null"], "maxLength": 64},
+                            "python_version": {"type": "string", "maxLength": 32},
+                            "reason_code": {"type": "string", "maxLength": 128}
+                          }
+                        },
+                        "auxiliary": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "source": {"type": "string", "maxLength": 32},
+                            "source_instance": {"type": ["string", "null"], "maxLength": 128},
+                            "isolation_mode": {"type": ["string", "null"], "maxLength": 64},
+                            "state": {"type": "string", "maxLength": 64},
+                            "reason": {"type": ["string", "null"], "maxLength": 256},
+                            "source_epoch": {"type": ["integer", "null"], "minimum": 0},
+                            "worker_alive": {"type": ["boolean", "null"]},
+                            "subscribed_contracts": {
+                              "type": "array",
+                              "maxItems": 256,
+                              "items": {"type": "string", "maxLength": 128}
+                            },
+                            "dropped_ipc_lines": {"type": "integer", "minimum": 0},
+                            "mailbox": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "pending_slots": {"type": "integer", "minimum": 0},
+                                "received_count": {"type": "integer", "minimum": 0},
+                                "coalesced_count": {"type": "integer", "minimum": 0},
+                                "dropped_overflow_count": {"type": "integer", "minimum": 0}
+                              }
+                            }
+                          }
+                        },
+                        "recording": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "enabled": {"type": "boolean"},
+                            "state": {"type": "string", "maxLength": 64},
+                            "reason": {"type": ["string", "null"], "maxLength": 256},
+                            "directory": {"type": ["string", "null"], "maxLength": 512},
+                            "enqueued_count": {"type": "integer", "minimum": 0},
+                            "written_count": {"type": "integer", "minimum": 0},
+                            "dropped_count": {"type": "integer", "minimum": 0},
+                            "bytes_written": {"type": "integer", "minimum": 0},
+                            "max_total_bytes": {"type": "integer", "minimum": 0},
+                            "file_count": {"type": "integer", "minimum": 0}
+                          }
+                        },
+                        "contracts": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "selected_source": {"enum": ["TQ", "CTP"]},
+                              "tq_last": {"type": ["string", "null"], "maxLength": 64},
+                              "tq_source_time_utc": {"type": ["string", "null"], "maxLength": 64},
+                              "aux_last": {"type": ["string", "null"], "maxLength": 64},
+                              "aux_source_time_raw": {"type": ["string", "null"], "maxLength": 128},
+                              "aux_source_time_utc": {"type": ["string", "null"], "maxLength": 64},
+                              "aux_quality": {"type": ["string", "null"], "maxLength": 64},
+                              "comparison": {
+                                "type": ["object", "null"],
+                                "additionalProperties": false,
+                                "properties": {
+                                  "matched_count": {"type": "integer", "minimum": 0},
+                                  "unmatched_count": {"type": "integer", "minimum": 0},
+                                  "ambiguous_count": {"type": "integer", "minimum": 0},
+                                  "not_comparable_count": {"type": "integer", "minimum": 0},
+                                  "invalid_aux_count": {"type": "integer", "minimum": 0},
+                                  "stale_epoch_ignored": {"type": "integer", "minimum": 0},
+                                  "match_rate": {"type": ["string", "null"], "maxLength": 32},
+                                  "ctp_lead_rate": {"type": ["string", "null"], "maxLength": 32},
+                                  "sample_window_size": {"type": "integer", "minimum": 0},
+                                  "recv_delta_p50_ms": {"type": ["string", "null"], "maxLength": 32},
+                                  "recv_delta_p95_ms": {"type": ["string", "null"], "maxLength": 32},
+                                  "recv_delta_p99_ms": {"type": ["string", "null"], "maxLength": 32},
+                                  "last_recv_delta_ms": {"type": ["string", "null"], "maxLength": 32},
+                                  "last_price_diff_ticks": {"type": ["string", "null"], "maxLength": 64},
+                                  "max_abs_price_diff_ticks": {"type": ["string", "null"], "maxLength": 64},
+                                  "consecutive_price_diff": {"type": "integer", "minimum": 0},
+                                  "price_divergence_alerts": {"type": "integer", "minimum": 0},
+                                  "last_match_status": {"type": "string", "maxLength": 128}
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "last_drain_ns": {"type": ["integer", "null"], "minimum": 0},
+                        "drain_count": {"type": "integer", "minimum": 0}
+                      }
                     }
                   },
                   "required": [

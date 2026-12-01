@@ -35,7 +35,7 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 
 ## 3. 交易业务与安全红线
 
-1. **单 Owner / 单 Sender / 单 SQLite 写者**：同一台 Windows 主机最多一个 Runtime；不同主机不互斥（允许同账户多机按柜台规则运行）。每次启动创建进程所有的临时执行库，退出即删除，不跨 boot 交接。严禁把 SDK/下单/撤单/保护逻辑移出当前 Owner。
+1. **单 Owner / 单 Sender / 单 SQLite 写者**：同一台 Windows 主机最多一个 Runtime；不同主机不互斥（允许同账户多机按柜台规则运行）。每次启动创建进程所有的临时执行库，退出即删除，不跨 boot 交接。严禁把交易 SDK/下单/撤单/保护逻辑移出当前 Owner。**限定例外（已批准）**：允许仅含 CTP `MdApi` 的**只读行情接收器**运行在独立只读子进程中以隔离原生 DLL 崩溃与阻塞释放；该子进程严禁创建 `TraderApi`、严禁访问交易控制管道或临时执行库、无任何账户事实写权限与下单权。
 2. **期货账户权威与 `DISARMED` 安全**：柜台为持仓、委托、成交、资金的最终权威。`DISARMED` 期间只同步事实、推算目标并预览，严禁自动发单或撤单。
 3. **`commit-before-send` 与 `UNKNOWN` 占量**：每次发单/撤单前必须先写入临时 Journal；调用结果未知（`SEND_POSSIBLE` / `UNKNOWN`）时必须保留最大剩余占量并等待核对。所有退出路径共享同一剩余目标；撤单请求未终态前不释放占量，GUI/策略生命周期不得删除保护。
 4. **控制通道隔离**：交易控制仅通过同一 Windows 交互用户的 Workbench 通道提交；CLI、公开 API、委托工具仅只读。旧 `runtime-control.json`、`private/operators.json`、watchdog 与 handoff 文件一律忽略。

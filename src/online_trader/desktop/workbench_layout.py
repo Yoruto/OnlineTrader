@@ -20,6 +20,7 @@ from online_trader.configuration.symbol_csv import PRODUCT_NAMES
 from online_trader.contracts.codec import strict_loads
 from online_trader.desktop.algo_execution_panel import AlgoExecutionPanel
 from online_trader.desktop.calculator import OffsetCalculatorDialog
+from online_trader.desktop.market_feed_panel import MarketFeedMonitorPanel
 from online_trader.desktop.settings import SettingsDialog
 from online_trader.desktop.trade_parameters_panel import TradeParametersPanel
 from online_trader.desktop.preferences import workbench_preferences
@@ -1076,6 +1077,7 @@ class WorkbenchLayout:
         self.add_activity(message,category='error')
 
     def monitor_page(self, layout: QVBoxLayout) -> None:
+        self.market_feed_panel = MarketFeedMonitorPanel(parent=self.window)
         self.connection_monitor.build(
             layout,
             funds_label=self.window.funds_label,
@@ -1085,6 +1087,7 @@ class WorkbenchLayout:
             external=self.external_panel(),
             blocks=self.tables['blocks'],
             close_buttons=(self.buttons['close'], self.buttons['flatten']),
+            market_feed=self.market_feed_panel,
         )
 
     # Compatibility access for desktop inspection callers.
@@ -1464,6 +1467,9 @@ class WorkbenchLayout:
         algo_panel = self.parameters.algo_execution_panel
         if algo_panel is not None:
             algo_panel.apply_runtime_status(view.get('algorithm_execution'), contracts=codes)
+        mf_panel = getattr(self, 'market_feed_panel', None)
+        if mf_panel is not None:
+            mf_panel.apply_view(view)
         self.home_updated_at = datetime.now(BEIJING).strftime('%H:%M:%S')
         self.render_home()
         self.equity_display.record_balance(account, view)

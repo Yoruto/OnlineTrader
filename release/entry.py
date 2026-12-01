@@ -20,6 +20,9 @@ def console_main(argv):
     if argv[:1] == ['--strategy-worker']:
         from online_trader.strategy.worker import main
         return main(argv[1:])
+    if argv[:1] == ['--ctp-md-worker']:
+        from online_trader.gateway.ctp_worker import main
+        return main()
     from online_trader.cli import main
     return main(argv)
 
