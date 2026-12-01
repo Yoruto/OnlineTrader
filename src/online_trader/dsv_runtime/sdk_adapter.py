@@ -141,8 +141,11 @@ class DsvSdkAdapter:
         self._local_order_first_seen = {}
         self._local_probe_lock = Lock()
         self._local_probe_in_flight = False
+        self._local_probe_active_gen = None
+        self._local_probe_generation = 0
         self._local_probe_last_started_ns = None
         self._local_probe_result = None
+        self._probe_found_on_broker = set()
         self._idle_wait_seconds = 0.1
         self._last_committed_round_mono_ns = None
         self._last_committed_ref_status = None
@@ -274,6 +277,17 @@ class DsvSdkAdapter:
             max_quote_age_seconds=self.profile.to_record()['settings']['trade']['max_quote_age_seconds'],
         )
         self._local_returns.clear()
+        if hasattr(self, '_local_order_first_seen'):
+            self._local_order_first_seen.clear()
+        self._local_probe_last_started_ns = None
+        probe_lock = getattr(self, '_local_probe_lock', None)
+        if probe_lock is not None:
+            with probe_lock:
+                self._local_probe_generation = int(getattr(self, '_local_probe_generation', 0)) + 1
+                self._local_probe_result = None
+        else:
+            self._local_probe_generation = int(getattr(self, '_local_probe_generation', 0)) + 1
+            self._local_probe_result = None
         self.epoch = uuid4().hex
         session.disconnect('SDK_DISCONNECTED')
 
@@ -692,8 +706,20 @@ class DsvSdkAdapter:
                 if self.connection is not None else True
             )
             try:
-                self.step(session, trading_day=state['trading_day'], complete=complete_fn)
+                self.step(session, trading_day=state['trading_day'], complete=complete_fn, force_full_round=True)
                 state = session.snapshot()
+                if state.get('sync_pending_by_contract') and getattr(self, 'owner_mode', None) == 'STANDALONE':
+                    verified_absent = self._verify_reconcile_absent_orders(
+                        state, day=state['trading_day'], complete_fn=complete_fn)
+                    if verified_absent:
+                        self.step(
+                            session,
+                            trading_day=state['trading_day'],
+                            complete=complete_fn,
+                            force_full_round=True,
+                            _reconcile_absent=frozenset(verified_absent),
+                        )
+                        state = session.snapshot()
             except TraderError as error:
                 session.set_owner_fault_detail(str(error))
                 raise TraderError(error.code, f'重新核对失败（{error.code}）：{error}') from error
@@ -734,7 +760,7 @@ class DsvSdkAdapter:
         finally:
             self.enabled = False
 
-    def step(self, session, *, trading_day, complete, force_full_round=False):
+    def step(self, session, *, trading_day, complete, force_full_round=False, _reconcile_absent=None):
         state = self._bind(session)
         self.enabled = False
         try:
@@ -821,7 +847,8 @@ class DsvSdkAdapter:
                 self.pump_auxiliary_market_feed()
                 return None
             facts_started = time.monotonic_ns()
-            frame, market = self._frame(state, sample, trading_day, day_held=day_held)
+            frame, market = self._frame(
+                state, sample, trading_day, day_held=day_held, explicit_absent=_reconcile_absent)
             self.metrics['native_facts_ns'] = str(time.monotonic_ns() - facts_started)
             gap_raw = self.metrics.get('sdk_pump_gap_ns')
             gap_ns = None if gap_raw is None else int(gap_raw)
@@ -1016,7 +1043,7 @@ class DsvSdkAdapter:
             self._clock_resume_day = None
             return
 
-    def _frame(self, state, sample, day, *, day_held=False):
+    def _frame(self, state, sample, day, *, day_held=False, explicit_absent=None):
         if day not in self.trading_days or day < state['trading_day']:
             raise TraderError('E_DSV_SDK_SCOPE', 'Cabinet day is outside of the selected calendar')
         windows = {code: _phase_query(self.calendar, code, sample.now_utc) for code in self.contracts}
@@ -1035,21 +1062,31 @@ class DsvSdkAdapter:
             trades, bindings, day, accepted, needs_recovery=bool(state['orders']), day_held=day_held)
         self.metrics['native_fill_waiting_day_contracts'] = len(deferred)
         has_sync_isolation = bool(state.get('sync_pending_by_contract'))
-        reconcile = (not state['synchronized'] or has_sync_isolation or day != state['trading_day']
-                     or state.get('clock_recovery_required') or self._health.get('reason'))
-        self._record_unknown_snapshots(state)
+        self._record_unknown_snapshots(state, trading_day=day)
         snapshot_complete = (bool(self.connection.broker_connected and self.connection.complete())
                              if self.connection is not None else True)
+        stale_local_orders = self._observe_stale_local_orders(
+            state, orders, trades, native, day=day, day_held=day_held, snapshot_complete=snapshot_complete)
+        reconcile = bool(
+            not state['synchronized'] or has_sync_isolation or day != state['trading_day']
+            or state.get('clock_recovery_required') or self._health.get('reason')
+            or stale_local_orders or explicit_absent
+        )
         absent_orders = self._absent_unknown_orders(
-            state, orders, trades, native, reconcile=bool(reconcile), snapshot_complete=snapshot_complete)
-        probe_absent = self._reconcile_stale_local_orders(
-            state, native, snapshot_complete=snapshot_complete)
-        if probe_absent:
-            probe_set = set(probe_absent)
-            native = [fact for fact in native if fact['child_order_id'] not in probe_set]
-            for cid in probe_absent:
-                if cid not in absent_orders:
-                    absent_orders.append(cid)
+            state, orders, trades, native,
+            reconcile=reconcile,
+            snapshot_complete=snapshot_complete,
+            trading_day=day,
+            day_held=day_held,
+            explicit_absent=explicit_absent,
+        )
+        if absent_orders:
+            absent_set = set(absent_orders)
+            native = [
+                fact for fact in native
+                if not (fact.get('kind') == 'LOCAL_ORDER' and fact['child_order_id'] in absent_set)
+            ]
+            stale_local_orders = [cid for cid in stale_local_orders if cid not in absent_set]
         coverage = [fact['child_order_id'] for fact in native if fact['kind'] == 'ORDER']
         if not reconcile:
             coverage = []
@@ -1080,9 +1117,11 @@ class DsvSdkAdapter:
                  'trading_days': self.trading_days, 'calendar_hash': self.calendar.content_hash,
                  'synchronized': True, 'market': markets,
                  'sync_orders': coverage,
-                 'broker_order_snapshot_complete': bool((reconcile or probe_absent) and snapshot_complete),
+                 'broker_order_snapshot_complete': bool(reconcile and snapshot_complete and not day_held),
                  'absent_orders': absent_orders,
                  'native': changes}
+        if stale_local_orders:
+            frame['sync_required_orders'] = stale_local_orders
         if getattr(self, 'owner_mode', None) == 'STANDALONE':
             non_strategy = self._collect_non_strategy_orders(orders, bindings)
             frame['non_strategy_orders'] = non_strategy
@@ -1629,72 +1668,303 @@ class DsvSdkAdapter:
             return None
         return getattr(self.connection, 'source_epoch', None)
 
-    def _record_unknown_snapshots(self, state):
+    def _current_trade_epoch(self):
+        conn = getattr(self, 'connection', None)
+        if conn is None:
+            return None
+        td_epoch = getattr(conn, 'td_source_epoch', None)
+        if td_epoch is not None:
+            return td_epoch
+        return getattr(conn, 'source_epoch', None)
+
+    def _probe_found_set(self) -> set[str]:
+        found = getattr(self, '_probe_found_on_broker', None)
+        if found is None:
+            found = set()
+            self._probe_found_on_broker = found
+        return found
+
+    @staticmethod
+    def _is_synthetic_local_order(order) -> bool:
+        if order is None:
+            return False
+        status = getattr(order, 'status', None)
+        stamp = getattr(order, 'insert_date_time', None)
+        try:
+            vol_orig = getattr(order, 'volume_orign', None)
+            vol_left = getattr(order, 'volume_left', None)
+            filled = 0 if vol_orig is None or vol_left is None else int(vol_orig) - int(vol_left)
+        except (TypeError, ValueError):
+            filled = -1
+        return (
+            status == 'ALIVE'
+            and filled == 0
+            and (stamp is None or (type(stamp) is int and stamp == 0))
+            and getattr(order, '_this_session', False) is True
+            and not getattr(order, 'exchange_order_id', None)
+            and getattr(order, 'is_error', None) is not True
+        )
+
+    def _record_unknown_snapshots(self, state, *, trading_day=None):
         cache = self._unknown_cache()
-        current_epoch = self._current_source_epoch()
+        current_epoch = self._current_trade_epoch()
         adapter_epoch = getattr(self, 'epoch', None)
         active_unknown = set()
         for child_id, order in state.get('orders', {}).items():
             if order.get('send_state') == 'UNKNOWN' and not terminal(order):
                 active_unknown.add(child_id)
-                cache.setdefault(child_id, {'source_epoch': current_epoch, 'adapter_epoch': adapter_epoch})
+                cache.setdefault(child_id, {
+                    'source_epoch': current_epoch,
+                    'adapter_epoch': adapter_epoch,
+                    'trading_day': order.get('native_trading_day') or trading_day or state.get('trading_day'),
+                })
         for child_id in list(cache):
             if child_id not in active_unknown:
                 cache.pop(child_id, None)
 
-    def _absent_unknown_orders(self, state, orders, trades, native, *, reconcile, snapshot_complete):
-        if not reconcile or not snapshot_complete:
+    def _absent_unknown_orders(
+        self,
+        state,
+        orders,
+        trades,
+        native,
+        *,
+        reconcile,
+        snapshot_complete,
+        trading_day=None,
+        day_held=False,
+        explicit_absent=None,
+    ):
+        if not reconcile or not snapshot_complete or day_held:
             return []
         cache = self._unknown_cache()
-        current_epoch = self._current_source_epoch()
+        current_epoch = self._current_trade_epoch()
         adapter_epoch = getattr(self, 'epoch', None)
-        seen_children = {fact['child_order_id'] for fact in native}
-        trade_orders = {getattr(trade, 'order_id', None) for trade in trades.values()}
+        current_day = trading_day or state.get('trading_day')
+        seen_children = {
+            fact['child_order_id'] for fact in native if fact.get('kind') in {'ORDER', 'TRADE'}
+        }
+        trade_orders = {
+            str(getattr(trade, 'order_id', ''))
+            for trade in (trades or {}).values()
+            if getattr(trade, 'order_id', None)
+        }
+        raw_orders = orders or {}
+        raw_real_orders = {
+            str(oid) for oid, obj in raw_orders.items() if not self._is_synthetic_local_order(obj)
+        }
+        found_on_broker = self._probe_found_set()
         absent = []
         for child_id, order in state.get('orders', {}).items():
             if (order.get('send_state') != 'UNKNOWN' or terminal(order)
-                    or order.get('native_id') is not None or order.get('filled_qty')):
+                    or order.get('native_id') is not None or order.get('filled_qty')
+                    or order.get('broker_state') not in {None, 'NOT_SEEN'}):
+                continue
+            if child_id in found_on_broker or child_id in seen_children:
                 continue
             recorded = cache.get(child_id)
             if recorded is None:
+                continue
+            order_day = order.get('native_trading_day')
+            if current_day is None or order_day != current_day:
+                continue
+            if recorded.get('trading_day') is not None and recorded.get('trading_day') != current_day:
                 continue
             if getattr(self, 'connection', None) is not None and recorded.get('source_epoch') is not None:
                 fresh_snapshot = current_epoch is not None and current_epoch > recorded['source_epoch']
             else:
                 fresh_snapshot = adapter_epoch is not None and adapter_epoch != recorded.get('adapter_epoch')
-            if not fresh_snapshot or child_id in seen_children:
+            if not fresh_snapshot:
                 continue
             native_id = self.order_id(child_id)
-            if native_id not in orders and native_id not in trade_orders:
+            if native_id in trade_orders:
+                found_on_broker.add(child_id)
+                continue
+            if native_id not in raw_orders and native_id not in trade_orders:
                 absent.append(child_id)
+        if explicit_absent:
+            for child_id in sorted(explicit_absent):
+                if child_id in absent or child_id in found_on_broker or child_id in seen_children:
+                    continue
+                order = state.get('orders', {}).get(child_id)
+                if order is None:
+                    continue
+                if (order.get('send_state') not in {'UNKNOWN', 'CALL_RETURNED'}
+                        or terminal(order)
+                        or order.get('native_id') is not None
+                        or order.get('filled_qty')
+                        or order.get('broker_state') not in {None, 'NOT_SEEN'}):
+                    continue
+                if current_day is None or order.get('native_trading_day') != current_day:
+                    continue
+                native_id = self.order_id(child_id)
+                if native_id in trade_orders or native_id in raw_real_orders:
+                    found_on_broker.add(child_id)
+                    continue
+                if order.get('send_state') == 'UNKNOWN' and native_id in raw_orders:
+                    continue
+                absent.append(child_id)
+                self._local_returns.discard(child_id)
+                first_seen = getattr(self, '_local_order_first_seen', None)
+                if isinstance(first_seen, dict):
+                    first_seen.pop(child_id, None)
         return absent
 
-    def _run_local_order_probe(self) -> None:
-        probe = self._broker_snapshot_probe
-        result = {'completed_ns': None, 'order_ids': None, 'trade_order_ids': None, 'error': None}
-        try:
-            order_ids, trade_order_ids = probe()
+    def _normalize_probe_result(
+        self,
+        raw,
+        *,
+        started_ns: int,
+        source_epoch,
+        adapter_epoch,
+        generation: int,
+        expected_day: str | None,
+        target_child_ids: frozenset[str],
+    ) -> dict:
+        result = {
+            'started_ns': started_ns,
+            'captured_ns': None,
+            'completed_ns': None,
+            'source_epoch': source_epoch,
+            'adapter_epoch': adapter_epoch,
+            'generation': generation,
+            'expected_day': expected_day,
+            'trading_day': None,
+            'account_key': None,
+            'complete': False,
+            'target_child_ids': target_child_ids,
+            'order_ids': None,
+            'trade_order_ids': None,
+            'error': None,
+        }
+        if isinstance(raw, dict):
+            order_ids = raw.get('order_ids')
+            trade_order_ids = raw.get('trade_order_ids')
+            if order_ids is None or trade_order_ids is None:
+                result['error'] = 'E_PROBE_SCHEMA: probe snapshot missing order_ids or trade_order_ids'
+                return result
             result['order_ids'] = frozenset(str(oid) for oid in order_ids)
             result['trade_order_ids'] = frozenset(str(oid) for oid in trade_order_ids)
+            result['trading_day'] = raw.get('trading_day')
+            result['account_key'] = raw.get('account_key')
+            result['complete'] = raw.get('complete') is True
+            captured_ns = raw.get('captured_ns')
+            result['captured_ns'] = captured_ns if type(captured_ns) is int else None
+            return result
+        if isinstance(raw, tuple) and len(raw) == 2:
+            # Legacy 2-tuple probes can report FOUND_ON_BROKER diagnostics but lack
+            # trading_day / completeness / capture timestamp proof for absence.
+            order_ids, trade_order_ids = raw
+            result['order_ids'] = frozenset(str(oid) for oid in order_ids)
+            result['trade_order_ids'] = frozenset(str(oid) for oid in trade_order_ids)
+            return result
+        result['error'] = f'E_PROBE_SCHEMA: unsupported probe return type {type(raw).__name__}'
+        return result
+
+    def _probe_evidence_sufficient(self, probe_result: dict, *, expected_day: str | None) -> bool:
+        if probe_result.get('error') is not None:
+            return False
+        if probe_result.get('complete') is not True:
+            return False
+        if probe_result.get('order_ids') is None or probe_result.get('trade_order_ids') is None:
+            return False
+        if probe_result.get('account_key') != self.account_key:
+            return False
+        if expected_day is None or probe_result.get('trading_day') != expected_day:
+            return False
+        started_ns = probe_result.get('started_ns')
+        captured_ns = probe_result.get('captured_ns')
+        if type(started_ns) is not int or type(captured_ns) is not int or captured_ns < started_ns:
+            return False
+        return True
+
+    def _run_local_order_probe(
+        self,
+        probe,
+        *,
+        started_ns: int,
+        source_epoch,
+        adapter_epoch,
+        generation: int,
+        expected_day: str | None,
+        target_child_ids: frozenset[str],
+    ) -> None:
+        try:
+            raw = probe()
+            result = self._normalize_probe_result(
+                raw,
+                started_ns=started_ns,
+                source_epoch=source_epoch,
+                adapter_epoch=adapter_epoch,
+                generation=generation,
+                expected_day=expected_day,
+                target_child_ids=target_child_ids,
+            )
         except Exception as error:
-            result['error'] = f'{getattr(error, "code", type(error).__name__)}: {error}'[:240]
+            result = {
+                'started_ns': started_ns,
+                'captured_ns': None,
+                'completed_ns': None,
+                'source_epoch': source_epoch,
+                'adapter_epoch': adapter_epoch,
+                'generation': generation,
+                'expected_day': expected_day,
+                'trading_day': None,
+                'account_key': None,
+                'complete': False,
+                'target_child_ids': target_child_ids,
+                'order_ids': None,
+                'trade_order_ids': None,
+                'error': f'{getattr(error, "code", type(error).__name__)}: {error}'[:240],
+            }
         finally:
             result['completed_ns'] = time.monotonic_ns()
-            with self._local_probe_lock:
-                self._local_probe_result = result
-                self._local_probe_in_flight = False
+            probe_lock = getattr(self, '_local_probe_lock', None)
+            if probe_lock is not None:
+                with probe_lock:
+                    if int(getattr(self, '_local_probe_generation', 0)) == generation:
+                        self._local_probe_result = result
+                    if getattr(self, '_local_probe_active_gen', None) == generation:
+                        self._local_probe_in_flight = False
+                        self._local_probe_active_gen = None
 
-    def _reconcile_stale_local_orders(self, state, native, *, snapshot_complete: bool) -> list[str]:
-        """Probe broker orders read-only when a CALL_RETURNED order stays unconfirmed too long."""
+    def _observe_stale_local_orders(
+        self,
+        state,
+        orders,
+        trades,
+        native,
+        *,
+        day: str,
+        day_held: bool,
+        snapshot_complete: bool,
+    ) -> list[str]:
+        """Isolate stale unconfirmed CALL_RETURNED orders per contract and run diagnostic probes.
+
+        Background read-only probes NEVER terminate orders or release risk reservations.
+        """
         if getattr(self, 'owner_mode', None) != 'STANDALONE':
             return []
         first_seen = getattr(self, '_local_order_first_seen', None)
         if first_seen is None:
             first_seen = {}
             self._local_order_first_seen = first_seen
-        real_seen = {fact['child_order_id'] for fact in native if fact.get('kind') == 'ORDER'}
+        real_seen = {fact['child_order_id'] for fact in native if fact.get('kind') in {'ORDER', 'TRADE'}}
+        main_trade_orders = {
+            str(getattr(trade, 'order_id', ''))
+            for trade in (trades or {}).values()
+            if getattr(trade, 'order_id', None)
+        }
+        main_real_orders = {
+            str(oid) for oid, obj in (orders or {}).items() if not self._is_synthetic_local_order(obj)
+        }
+        found_on_broker = self._probe_found_set()
+        current_td_epoch = self._current_trade_epoch()
+        adapter_epoch = getattr(self, 'epoch', None)
+        current_gen = int(getattr(self, '_local_probe_generation', 0))
         now_ns = time.monotonic_ns()
         pending_local = []
+        main_evidence_children = set()
         for child_id, order in state.get('orders', {}).items():
             if (
                 child_id in real_seen
@@ -1705,14 +1975,51 @@ class DsvSdkAdapter:
                 or terminal(order)
             ):
                 continue
+            native_id = self.order_id(child_id)
+            if native_id in main_trade_orders or native_id in main_real_orders:
+                found_on_broker.add(child_id)
+                main_evidence_children.add(child_id)
+                self._emit_throttled_diag(
+                    ('local_order_main_evidence', child_id),
+                    'LOCAL_ORDER_MAIN_EVIDENCE_SEEN',
+                    contract_id=order['contract_id'],
+                    child_order_id=child_id,
+                    native_order_id=native_id,
+                    reason='MAIN_CONNECTION_TRADE_OR_ORDER_EVIDENCE_PRESENT',
+                )
             pending_local.append(child_id)
-            first_seen.setdefault(child_id, now_ns)
+            entry = first_seen.get(child_id)
+            if isinstance(entry, int):
+                first_seen[child_id] = {
+                    'first_seen_ns': entry,
+                    'source_epoch': current_td_epoch,
+                    'adapter_epoch': adapter_epoch,
+                    'trading_day': order.get('native_trading_day') or day,
+                }
+            elif entry is None:
+                first_seen[child_id] = {
+                    'first_seen_ns': now_ns,
+                    'source_epoch': current_td_epoch,
+                    'adapter_epoch': adapter_epoch,
+                    'trading_day': order.get('native_trading_day') or day,
+                }
         pending_set = set(pending_local)
         for child_id in list(first_seen):
             if child_id not in pending_set:
                 first_seen.pop(child_id, None)
         stale_ns = int(self._LOCAL_ORDER_STALE_SECONDS * NS_PER_SECOND)
-        timed_out = [cid for cid in pending_local if now_ns - first_seen[cid] >= stale_ns]
+        timed_out = [
+            cid for cid in pending_local
+            if now_ns - first_seen[cid]['first_seen_ns'] >= stale_ns
+        ]
+        probe_candidates = [
+            cid for cid in timed_out
+            if (
+                cid not in main_evidence_children
+                and cid not in found_on_broker
+                and state['orders'][cid].get('native_trading_day') == day
+            )
+        ]
 
         probe_lock = getattr(self, '_local_probe_lock', None)
         if probe_lock is None:
@@ -1724,39 +2031,40 @@ class DsvSdkAdapter:
                 probe_result = self._local_probe_result
                 self._local_probe_result = None
 
-        absent = []
         if probe_result is not None:
-            if probe_result.get('error'):
+            stale_epoch = (
+                probe_result.get('generation') != current_gen
+                or probe_result.get('source_epoch') != current_td_epoch
+                or probe_result.get('adapter_epoch') != adapter_epoch
+            )
+            if stale_epoch:
+                self._emit_throttled_diag(
+                    ('local_order_probe', 'stale_epoch'),
+                    'LOCAL_ORDER_PROBE_DISCARDED_STALE_EPOCH',
+                    reason='CONNECTION_EPOCH_CHANGED',
+                )
+            elif probe_result.get('error'):
                 self._emit_throttled_diag(
                     ('local_order_probe', 'failed'),
                     'LOCAL_ORDER_PROBE_FAILED',
                     stage='broker_snapshot_probe',
                     reason=probe_result['error'],
                 )
-            elif snapshot_complete and timed_out:
-                order_ids = probe_result['order_ids']
-                trade_order_ids = probe_result['trade_order_ids']
-                completed_ns = probe_result['completed_ns']
+            elif timed_out:
+                order_ids = probe_result.get('order_ids') or frozenset()
+                trade_order_ids = probe_result.get('trade_order_ids') or frozenset()
+                targets = probe_result.get('target_child_ids') or frozenset()
+                started_ns = probe_result.get('started_ns')
+                sufficient = (
+                    snapshot_complete
+                    and not day_held
+                    and self._probe_evidence_sufficient(probe_result, expected_day=day)
+                )
                 for cid in timed_out:
-                    if completed_ns is None or completed_ns <= first_seen[cid]:
-                        continue
+                    order = state['orders'][cid]
                     native_id = self.order_id(cid)
-                    if native_id not in order_ids and native_id not in trade_order_ids:
-                        absent.append(cid)
-                        self._local_returns.discard(cid)
-                        first_seen.pop(cid, None)
-                        order = state['orders'][cid]
-                        self._diag().emit(
-                            'LOCAL_ORDER_PROBE_ABSENT',
-                            level=logging.WARNING,
-                            contract_id=order['contract_id'],
-                            position_id=order.get('position_id'),
-                            child_order_id=cid,
-                            native_order_id=native_id,
-                            reason='BROKER_SNAPSHOT_PROBE_ABSENT',
-                        )
-                    else:
-                        order = state['orders'][cid]
+                    if native_id in order_ids or native_id in trade_order_ids:
+                        found_on_broker.add(cid)
                         self._emit_throttled_diag(
                             ('local_order_probe', 'found', cid),
                             'LOCAL_ORDER_PROBE_FOUND_ON_BROKER',
@@ -1765,10 +2073,30 @@ class DsvSdkAdapter:
                             native_order_id=native_id,
                             reason='ORDER_EXISTS_ON_BROKER_AWAITING_PUSH',
                         )
+                        continue
+                    if (
+                        sufficient
+                        and cid in targets
+                        and cid not in found_on_broker
+                        and cid not in main_evidence_children
+                        and order.get('native_trading_day') == day
+                        and type(started_ns) is int
+                        and started_ns >= first_seen[cid]['first_seen_ns']
+                    ):
+                        self._emit_throttled_diag(
+                            ('local_order_probe', 'absent_evidence', cid),
+                            'LOCAL_ORDER_PROBE_ABSENT_EVIDENCE',
+                            level=logging.WARNING,
+                            contract_id=order['contract_id'],
+                            position_id=order.get('position_id'),
+                            child_order_id=cid,
+                            native_order_id=native_id,
+                            authority_effect='NONE',
+                            reason='CONTRACT_ISOLATED_AWAITING_RECONCILE',
+                        )
 
-        still_timed_out = [cid for cid in timed_out if cid not in absent]
         probe_fn = getattr(self, '_broker_snapshot_probe', None)
-        if still_timed_out and callable(probe_fn):
+        if probe_candidates and callable(probe_fn) and snapshot_complete and not day_held:
             cooldown_ns = int(self._LOCAL_ORDER_PROBE_COOLDOWN_SECONDS * NS_PER_SECOND)
             should_start = False
             with probe_lock:
@@ -1776,22 +2104,156 @@ class DsvSdkAdapter:
                 last_started = getattr(self, '_local_probe_last_started_ns', None)
                 if not in_flight and (last_started is None or now_ns - last_started >= cooldown_ns):
                     self._local_probe_in_flight = True
+                    self._local_probe_active_gen = current_gen
                     self._local_probe_last_started_ns = now_ns
                     should_start = True
             if should_start:
                 self._diag().emit(
                     'LOCAL_ORDER_PROBE_STARTED',
                     level=logging.INFO,
-                    count=len(still_timed_out),
-                    child_order_ids=still_timed_out[:5],
+                    count=len(probe_candidates),
+                    child_order_ids=probe_candidates[:5],
                     reason='STALE_LOCAL_ORDER_TIMEOUT',
                 )
                 Thread(
                     target=self._run_local_order_probe,
+                    args=(probe_fn,),
+                    kwargs={
+                        'started_ns': now_ns,
+                        'source_epoch': current_td_epoch,
+                        'adapter_epoch': adapter_epoch,
+                        'generation': current_gen,
+                        'expected_day': day,
+                        'target_child_ids': frozenset(probe_candidates),
+                    },
                     name='OnlineTrader-BrokerOrderProbe',
                     daemon=True,
                 ).start()
-        return absent
+        return timed_out
+
+    def _verify_reconcile_absent_orders(self, state, *, day: str, complete_fn) -> set[str]:
+        """Run a fresh synchronous read-only broker snapshot during explicit operator RECONCILE."""
+        probe_fn = getattr(self, '_broker_snapshot_probe', None)
+        if not callable(probe_fn):
+            return set()
+        if not self._protection_clock_ready() or bool((self._health or {}).get('reason')):
+            return set()
+        is_complete = complete_fn() if callable(complete_fn) else bool(complete_fn)
+        if not is_complete:
+            return set()
+        pending_map = state.get('sync_pending_by_contract') or {}
+        found_on_broker = self._probe_found_set()
+        candidates = []
+        for children in pending_map.values():
+            for child_id in children:
+                order = state.get('orders', {}).get(child_id)
+                if order is None or child_id in found_on_broker:
+                    continue
+                if (
+                    order.get('send_state') not in {'UNKNOWN', 'CALL_RETURNED'}
+                    or order.get('native_id') is not None
+                    or order.get('broker_state') not in {None, 'NOT_SEEN'}
+                    or order.get('filled_qty')
+                    or terminal(order)
+                    or order.get('native_trading_day') != day
+                ):
+                    continue
+                candidates.append(child_id)
+        if not candidates:
+            return set()
+        orders_before = self.api.get_order(account=self.account) or {}
+        trades_before = self.api.get_trade(account=self.account) or {}
+        trade_orders_before = {
+            str(getattr(t, 'order_id', '')) for t in trades_before.values() if getattr(t, 'order_id', None)
+        }
+        real_orders_before = {
+            str(oid) for oid, obj in orders_before.items() if not self._is_synthetic_local_order(obj)
+        }
+        eligible = []
+        for child_id in candidates:
+            order = state['orders'][child_id]
+            native_id = self.order_id(child_id)
+            if native_id in trade_orders_before or native_id in real_orders_before:
+                found_on_broker.add(child_id)
+                continue
+            if order.get('send_state') == 'UNKNOWN' and native_id in orders_before:
+                continue
+            eligible.append(child_id)
+        if not eligible:
+            return set()
+        gen_before = int(getattr(self, '_local_probe_generation', 0))
+        td_epoch_before = self._current_trade_epoch()
+        adapter_epoch_before = getattr(self, 'epoch', None)
+        started_ns = time.monotonic_ns()
+        try:
+            raw = probe_fn()
+        except Exception as error:
+            self._emit_throttled_diag(
+                ('local_order_probe', 'reconcile_failed'),
+                'LOCAL_ORDER_PROBE_FAILED',
+                stage='operator_reconcile_probe',
+                reason=f'{getattr(error, "code", type(error).__name__)}: {error}'[:240],
+            )
+            return set()
+        probe_result = self._normalize_probe_result(
+            raw,
+            started_ns=started_ns,
+            source_epoch=td_epoch_before,
+            adapter_epoch=adapter_epoch_before,
+            generation=gen_before,
+            expected_day=day,
+            target_child_ids=frozenset(eligible),
+        )
+        if (
+            int(getattr(self, '_local_probe_generation', 0)) != gen_before
+            or self._current_trade_epoch() != td_epoch_before
+            or getattr(self, 'epoch', None) != adapter_epoch_before
+        ):
+            return set()
+        if not (complete_fn() if callable(complete_fn) else bool(complete_fn)):
+            return set()
+        order_ids = probe_result.get('order_ids') or frozenset()
+        trade_order_ids = probe_result.get('trade_order_ids') or frozenset()
+        for child_id in eligible:
+            native_id = self.order_id(child_id)
+            if native_id in order_ids or native_id in trade_order_ids:
+                found_on_broker.add(child_id)
+                order = state['orders'][child_id]
+                self._emit_throttled_diag(
+                    ('local_order_probe', 'found', child_id),
+                    'LOCAL_ORDER_PROBE_FOUND_ON_BROKER',
+                    contract_id=order['contract_id'],
+                    child_order_id=child_id,
+                    native_order_id=native_id,
+                    reason='ORDER_EXISTS_ON_BROKER_AWAITING_PUSH',
+                )
+        if not self._probe_evidence_sufficient(probe_result, expected_day=day):
+            return set()
+        orders_after = self.api.get_order(account=self.account) or {}
+        trades_after = self.api.get_trade(account=self.account) or {}
+        trade_orders_after = {
+            str(getattr(t, 'order_id', '')) for t in trades_after.values() if getattr(t, 'order_id', None)
+        }
+        real_orders_after = {
+            str(oid) for oid, obj in orders_after.items() if not self._is_synthetic_local_order(obj)
+        }
+        first_seen = getattr(self, '_local_order_first_seen', None) or {}
+        verified = set()
+        for child_id in eligible:
+            if child_id in found_on_broker:
+                continue
+            seen_entry = first_seen.get(child_id)
+            if isinstance(seen_entry, dict) and started_ns < seen_entry.get('first_seen_ns', 0):
+                continue
+            order = state['orders'][child_id]
+            native_id = self.order_id(child_id)
+            if native_id in trade_orders_after or native_id in real_orders_after:
+                found_on_broker.add(child_id)
+                continue
+            if order.get('send_state') == 'UNKNOWN' and native_id in orders_after:
+                continue
+            verified.add(child_id)
+        return verified
 
     def _idle_state_signature(self, state, trading_day):
         quotes_sig = tuple(
@@ -1865,6 +2327,8 @@ class DsvSdkAdapter:
         if any(row.get('position') is not None for row in state.get('symbols', {}).values()):
             return False
         if any(not terminal(order) for order in state.get('orders', {}).values()):
+            return False
+        if state.get('sync_pending_by_contract'):
             return False
         if self._idle_state_signature(state, trading_day) != getattr(self, '_last_idle_signature', None):
             return False

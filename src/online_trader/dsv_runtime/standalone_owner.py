@@ -18,6 +18,7 @@ from online_trader.contracts.codec import content_hash, payload_hash
 from online_trader.contracts.context import ContextRegistry
 from online_trader.contracts.validation import validate_message
 from online_trader.domain.values import identifier
+from online_trader.dsv_runtime.controller import terminal
 from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
 from online_trader.dsv_runtime.runner import DsvSession
 from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
@@ -38,6 +39,156 @@ def _utc_now():
 
 def _parameters_saved(receipt):
     return any(item.get('reason') == 'DSV_PARAMETERS_SAVED' for item in receipt.get('decisions', ()))
+
+
+def _classify_cancel_outcome(decision: dict, effect: dict | None, order: dict | None) -> tuple[str, str | None]:
+    reason = decision.get('reason')
+    if reason == 'USER_CANCEL' and effect is not None:
+        effect_id = effect.get('id')
+        cancel_seq = effect.get('cancel_seq')
+        dispatch = (order or {}).get('last_cancel_dispatch')
+        matched = (
+            isinstance(dispatch, dict)
+            and dispatch.get('effect_id') == effect_id
+            and (cancel_seq is None or dispatch.get('cancel_seq') == cancel_seq)
+        )
+        if matched:
+            result = dispatch.get('result')
+            error_code = dispatch.get('error_code')
+            detail = dispatch.get('detail')
+        else:
+            rejection = (order or {}).get('local_cancel_rejection')
+            if (
+                isinstance(rejection, dict)
+                and rejection.get('effect_id') == effect_id
+                and (cancel_seq is None or rejection.get('cancel_seq') in {None, cancel_seq})
+            ):
+                result = 'DEFINITELY_NOT_SENT'
+                error_code = rejection.get('error_code')
+                detail = (rejection.get('exception') or {}).get('message')
+            else:
+                status = (order or {}).get('cancel_status')
+                result = status if status in {'CALL_RETURNED', 'UNKNOWN'} else 'CALL_RETURNED'
+                error_code = None
+                detail = None
+        if result == 'CALL_RETURNED':
+            return 'SUBMITTED', None
+        if result == 'UNKNOWN':
+            return 'UNKNOWN', None
+        if error_code == 'E_DSV_MARKET_PHASE':
+            return 'MARKET_PHASE', detail
+        if error_code == 'E_DSV_SDK_CANCEL_RISK':
+            return 'RISK_REFUSED', detail
+        if error_code == 'E_DSV_SDK_SCOPE' and (
+            (order is not None and terminal(order))
+            or (
+                isinstance(detail, str)
+                and ('already terminal' in detail.lower() or 'already absent' in detail.lower())
+            )
+        ):
+            return 'ALREADY_TERMINAL', None
+        return 'NOT_SENT', detail or error_code
+    if reason == 'CANCEL_AWAITING_NATIVE_RESULT':
+        return 'IN_FLIGHT', None
+    if reason == 'CANCEL_RETRY_COOLDOWN':
+        return 'COOLDOWN', None
+    if order is not None and terminal(order):
+        return 'ALREADY_TERMINAL', None
+    return 'UNAVAILABLE', None
+
+
+def _summarize_cancel_command_reason(decisions, effects, state: dict) -> str:
+    items = [item for item in decisions if isinstance(item, dict)]
+    if not items or all(item.get('reason') == 'NO_OWNED_ORDERS' for item in items):
+        return '当前没有可撤销的活动委托。'
+    effects_by_id = {
+        eff['id']: eff for eff in (effects or ())
+        if isinstance(eff, dict) and eff.get('kind') == 'CANCEL' and eff.get('id')
+    }
+    effects_by_child = {
+        eff['child_order_id']: eff for eff in (effects or ())
+        if isinstance(eff, dict) and eff.get('kind') == 'CANCEL' and eff.get('child_order_id')
+    }
+    orders = state.get('orders') or {}
+    outcomes: list[tuple[str, str | None]] = []
+    for item in items:
+        if item.get('reason') == 'NO_OWNED_ORDERS':
+            continue
+        cid = item.get('child_order_id')
+        eff_id = item.get('cancel_effect_id')
+        effect = effects_by_id.get(eff_id) if eff_id else effects_by_child.get(cid)
+        order = orders.get(cid) if cid else None
+        outcomes.append(_classify_cancel_outcome(item, effect, order))
+    if not outcomes:
+        return '当前没有可撤销的活动委托。'
+    if len(outcomes) == 1:
+        cat, detail = outcomes[0]
+        if cat == 'SUBMITTED':
+            return '撤单请求已提交，等待柜台回报。'
+        if cat == 'UNKNOWN':
+            return '撤单请求结果未知，待柜台核对。'
+        if cat == 'MARKET_PHASE':
+            return '撤单未发送：当前交易阶段不允许撤单。'
+        if cat == 'RISK_REFUSED':
+            return f'撤单未发送：柜台/SDK风控拒绝（{detail}）。' if detail else '撤单未发送：柜台/SDK风控拒绝。'
+        if cat == 'ALREADY_TERMINAL':
+            return '委托已结束，无需撤单。'
+        if cat == 'IN_FLIGHT':
+            return '已有撤单请求在途，正等待原撤单回报。'
+        if cat == 'COOLDOWN':
+            return '撤单发送间隔未满，请稍后再试。'
+        if cat == 'NOT_SENT':
+            return f'撤单未发送：{detail}。' if detail else '撤单未发送：前置校验未通过。'
+        return '当前委托状态不支持撤单。'
+
+    counts: dict[str, int] = {}
+    for cat, _detail in outcomes:
+        counts[cat] = counts.get(cat, 0) + 1
+    total = len(outcomes)
+    if len(counts) == 1:
+        cat = next(iter(counts))
+        if cat == 'SUBMITTED':
+            return f'撤单请求已提交（共 {total} 笔），等待柜台回报。'
+        if cat == 'UNKNOWN':
+            return f'撤单结果待核对（共 {total} 笔）。'
+        if cat == 'MARKET_PHASE':
+            return f'撤单未发送：当前交易阶段不允许撤单（共 {total} 笔）。'
+        if cat == 'RISK_REFUSED':
+            return f'撤单未发送：柜台/SDK风控拒绝（共 {total} 笔）。'
+        if cat == 'ALREADY_TERMINAL':
+            return f'所选 {total} 笔委托均已结束，无需撤单。'
+        if cat == 'IN_FLIGHT':
+            return f'所选 {total} 笔委托已有撤单请求在途，正等待原撤单回报。'
+        if cat == 'COOLDOWN':
+            return f'所选 {total} 笔委托撤单间隔未满，请稍后再试。'
+        if cat == 'NOT_SENT':
+            return f'撤单未发送：前置校验未通过（共 {total} 笔）。'
+        return f'所选 {total} 笔委托当前均不可撤单。'
+
+    parts: list[str] = []
+    if counts.get('SUBMITTED'):
+        parts.append(f'已提交 {counts["SUBMITTED"]} 笔')
+    if counts.get('UNKNOWN'):
+        parts.append(f'结果待核对 {counts["UNKNOWN"]} 笔')
+    if counts.get('IN_FLIGHT'):
+        parts.append(f'已在途 {counts["IN_FLIGHT"]} 笔')
+    if counts.get('COOLDOWN'):
+        parts.append(f'间隔未满 {counts["COOLDOWN"]} 笔')
+    if counts.get('ALREADY_TERMINAL'):
+        parts.append(f'已结束无需撤单 {counts["ALREADY_TERMINAL"]} 笔')
+    failed_sub: list[str] = []
+    if counts.get('MARKET_PHASE'):
+        failed_sub.append(f'交易阶段不允许 {counts["MARKET_PHASE"]} 笔')
+    if counts.get('RISK_REFUSED'):
+        failed_sub.append(f'风控拒绝 {counts["RISK_REFUSED"]} 笔')
+    if counts.get('NOT_SENT'):
+        failed_sub.append(f'校验未通过 {counts["NOT_SENT"]} 笔')
+    if counts.get('UNAVAILABLE'):
+        failed_sub.append(f'不可撤单 {counts["UNAVAILABLE"]} 笔')
+    failed_total = sum(counts.get(k, 0) for k in ('MARKET_PHASE', 'RISK_REFUSED', 'NOT_SENT', 'UNAVAILABLE'))
+    if failed_total:
+        parts.append(f'未发送 {failed_total} 笔（{"、".join(failed_sub)}）')
+    return '批量撤单结果：' + '，'.join(parts) + '。'
 
 
 class StandaloneDsvOwner:
@@ -630,13 +781,8 @@ class StandaloneDsvOwner:
         elif body['operation'] == 'SAVE_DSV_PARAMETERS':
             receipt_reason = '参数已保存并生效，下一笔新鲜行情使用新参数。'
         elif body['operation'] in {'CANCEL_SELECTED', 'CANCEL_OWNED'}:
-            decision_reasons = {item.get('reason') for item in decisions if isinstance(item, dict)}
-            if 'USER_CANCEL' in decision_reasons:
-                receipt_reason = '撤单请求已提交，等待柜台回报。'
-            elif 'CANCEL_AWAITING_NATIVE_RESULT' in decision_reasons:
-                receipt_reason = '撤单请求已在途，正等待柜台回报（无需重复点击）。'
-            else:
-                receipt_reason = '当前没有可撤销的活动委托。'
+            receipt_reason = _summarize_cancel_command_reason(
+                decisions, dsv_receipt.get('effects', ()), state)
         else:
             receipt_reason = 'Target execution command committed'
         result = {'command_id': command_id, 'payload_hash': digest, 'status': 'SUCCEEDED',

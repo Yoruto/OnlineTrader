@@ -604,7 +604,8 @@ class DsvSession:
                 prior = self._journal.receipt(kind, identity, digest)
                 if prior is not None:
                     return prior
-                before = self._state_digest if self._state_digest is not None else content_hash(state)
+                cached_digest = getattr(self, '_state_digest', None)
+                before = cached_digest if cached_digest is not None else content_hash(state)
                 timing = None
                 if kind == 'ROUND' and source.get('time_semantics_version') == TIME_SEMANTICS:
                     timing = RoundTimers(ClockSample.from_paired_record(source['time_sample']), identity,
@@ -681,6 +682,12 @@ class DsvSession:
             if absent and not (frame.get('synchronized') is True
                                and frame.get('broker_order_snapshot_complete') is True):
                 raise TraderError('E_DSV_ROUND', 'Negative reconciliation requires a complete broker order snapshot')
+        if 'sync_required_orders' in frame:
+            sync_req = frame['sync_required_orders']
+            if type(sync_req) is not list or len(set(sync_req)) != len(sync_req):
+                raise TraderError('E_DSV_ROUND', 'Expected an ordered unique list of contract-isolated child IDs')
+            for child_id in sync_req:
+                identifier(child_id)
         mono = frame['monotonic_ms']
         if type(mono) not in (str, int) or not str(mono).isascii() or not str(mono).isdecimal() or len(str(mono)) > 19:
             raise TraderError('E_DSV_ROUND', 'A round needs explicit nonnegative monotonic milliseconds')
@@ -834,6 +841,11 @@ class DsvSession:
         needs_sync = not state['synchronized']
         pending_map = state.get('sync_pending_by_contract') or {}
         has_sync_isolation = bool(pending_map)
+        sync_required = {
+            child
+            for child in frame.get('sync_required_orders', ())
+            if child in state['orders'] and not terminal(state['orders'][child])
+        }
         pending = (
             {child for child, order in state['orders'].items() if not terminal(order)}
             if needs_sync else {
@@ -841,7 +853,7 @@ class DsvSession:
                 for children in pending_map.values()
                 for child in children
                 if child in state['orders'] and not terminal(state['orders'][child])
-            }
+            } | sync_required
         )
         self._controller.accept_native(state, frame['native'])
         if frame.get('absent_orders'):
@@ -853,12 +865,15 @@ class DsvSession:
         if frame.get('synchronized') is False:
             self._mark_unsynchronized(state)
             self._reset_algo_velocity_baselines()
-        if (needs_sync or has_sync_isolation) and frame.get('synchronized') is True:
+        if (needs_sync or has_sync_isolation or sync_required) and frame.get('synchronized') is True:
             self._synchronize(state, frame, pending)
             if needs_sync:
                 self._reset_algo_velocity_baselines()
             else:
-                for cid in pending_map:
+                isolated_contracts = set(pending_map) | {
+                    state['orders'][cid]['contract_id'] for cid in sync_required if cid in state['orders']
+                }
+                for cid in isolated_contracts:
                     self._reset_algo_velocity_baselines(cid)
         if getattr(self, '_standalone_convergence', False) and state['synchronized']:
             if not state.get('startup_inferred'):
@@ -866,6 +881,7 @@ class DsvSession:
             elif not state['running']:
                 self._sync_disarmed_inferred_positions(state, frame)
         state.update(sequence=frame['sequence'], monotonic_ms=mono, session_id=frame['session_id'])
+        self._last_round_wall_time = _utc(frame['wall_time']).timestamp()
         if timing:
             self._observe_clock(state, frame, timing)
             if state.get('clock_recovery_required'):
@@ -2313,29 +2329,48 @@ class DsvSession:
         return {'reason': 'SCHEDULED_CLOSE' if first else 'SCHEDULED_CLOSE_PENDING',
                 'remaining': 0, 'price_mode': position['close_mode'], 'rule_ids': ['D06', 'D11']}
 
+    def _command_wall_time(self, state):
+        if state.get('time_sample') and state['time_sample'].get('now_utc'):
+            return _utc(state['time_sample']['now_utc']).timestamp()
+        return getattr(self, '_last_round_wall_time', None)
+
     def _manual_cancel_order(self, order, *, wall_time=None):
+        if terminal(order) or order.get('terminal_conflict'):
+            return None, 'CANCEL_UNAVAILABLE'
+        min_interval = self._controller._CANCEL_RETRY_INTERVAL_SECONDS
+        requested_at = order.get('cancel_requested_at')
+        if (
+            order.get('cancel_status') is None
+            and order.get('local_cancel_rejection', {}).get('error_code') == 'E_DSV_SDK_CANCEL_RISK'
+            and requested_at is not None
+        ):
+            if wall_time is None or float(wall_time) - float(requested_at) < min_interval:
+                return None, 'CANCEL_RETRY_COOLDOWN'
         request = self._controller.cancel(order, 'USER_CANCEL', retry_risk_refusal=True, wall_time=wall_time)
         if request is not None:
-            return request
-        if (
-            terminal(order)
-            or order.get('terminal_conflict')
-            or order.get('broker_state') != 'ALIVE'
-            or order.get('cancel_status') not in {'CALL_RETURNED', 'UNKNOWN'}
-        ):
-            return None
-        requested_at = order.get('cancel_requested_at')
-        if wall_time is not None and requested_at is not None:
-            if float(wall_time) - float(requested_at) < self._controller._CANCEL_RETRY_INTERVAL_SECONDS:
-                return None
-        prior_status = order['cancel_status']
-        order['prior_cancel_status'] = prior_status
-        order['cancel_status'] = None
-        retry = self._controller.cancel(order, 'USER_CANCEL', retry_risk_refusal=True, wall_time=wall_time)
-        if retry is None:
-            order.pop('prior_cancel_status', None)
-            order['cancel_status'] = prior_status
-        return retry
+            return request, 'USER_CANCEL'
+        if order.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}:
+            if (
+                order.get('broker_state') != 'ALIVE'
+                or order.get('cancel_status') not in {'CALL_RETURNED', 'UNKNOWN'}
+            ):
+                return None, 'CANCEL_AWAITING_NATIVE_RESULT'
+            if requested_at is None:
+                if wall_time is not None:
+                    order['cancel_requested_at'] = str(float(wall_time))
+                return None, 'CANCEL_AWAITING_NATIVE_RESULT'
+            if wall_time is None or float(wall_time) - float(requested_at) < min_interval:
+                return None, 'CANCEL_AWAITING_NATIVE_RESULT'
+            prior_status = order['cancel_status']
+            order['prior_cancel_status'] = prior_status
+            order['cancel_status'] = None
+            retry = self._controller.cancel(order, 'USER_CANCEL', retry_risk_refusal=True, wall_time=wall_time)
+            if retry is None:
+                order.pop('prior_cancel_status', None)
+                order['cancel_status'] = prior_status
+                return None, 'CANCEL_AWAITING_NATIVE_RESULT'
+            return retry, 'USER_CANCEL'
+        return None, 'CANCEL_UNAVAILABLE'
 
     def _operate(self, state, command, *, defer_cancels=False):
         action = command['action']
@@ -2368,13 +2403,15 @@ class DsvSession:
                         row['position']['activated_in_boot'] = True
             effects = []
             if action == 'STOP':
+                stop_now = self._command_wall_time(state)
                 for row in state['symbols'].values():
                     if row['position'] is not None:
                         row['position']['entry_stopped'] = True
                         row['position']['preserve_open_on_stop'] = not self._trade['cancel_on_stop']
                         if not defer_cancels and state['synchronized'] and not row['position']['preserve_open_on_stop']:
                             for order in self._controller.child_orders(state, row['position'], 'OPEN'):
-                                request = self._controller.cancel(order, 'USER_STOP', retry_risk_refusal=True)
+                                request = self._controller.cancel(
+                                    order, 'USER_STOP', retry_risk_refusal=True, wall_time=stop_now)
                                 if request:
                                     effects.append(request)
             return [{'reason': action, 'rule_ids': ['D14']}], effects
@@ -2384,14 +2421,15 @@ class DsvSession:
             order = state['orders'].get(command['child_order_id'])
             if order is None:
                 raise TraderError('E_DSV_NATIVE_ID', 'Manual cancellation requires an owned child')
-            now = (_utc(state['time_sample']['now_utc']).timestamp()
-                   if state.get('time_sample') and state['time_sample'].get('now_utc') else None)
-            request = self._manual_cancel_order(order, wall_time=now)
-            reason = 'USER_CANCEL' if request else 'CANCEL_UNAVAILABLE'
-            if request is None and order['cancel_status'] in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'} and not terminal(order):
-                reason = 'CANCEL_AWAITING_NATIVE_RESULT'
-            return [{'reason': reason, 'cancel_status': order['cancel_status'],
-                     'cancel_effect_id': order.get('cancel_effect_id'), 'rule_ids': ['I01', 'I02']}], [request] if request else []
+            now = self._command_wall_time(state)
+            request, reason = self._manual_cancel_order(order, wall_time=now)
+            decision = {'reason': reason, 'child_order_id': command['child_order_id'],
+                        'cancel_status': order['cancel_status'],
+                        'cancel_effect_id': request['id'] if request else order.get('cancel_effect_id'),
+                        'rule_ids': ['I01', 'I02']}
+            if request is not None:
+                decision['cancel_seq'] = request.get('cancel_seq')
+            return [decision], [request] if request else []
         if action == 'CANCEL_MANY':
             if not state['synchronized']:
                 raise TraderError('E_DSV_SYNC', 'Wait for a synchronized order and position snapshot before cancelling')
@@ -2400,22 +2438,22 @@ class DsvSession:
                 raise TraderError('E_DSV_COMMAND', 'Batch cancellation requires unique owned child identities')
             if not children:
                 return [{'reason': 'NO_OWNED_ORDERS', 'rule_ids': ['I01', 'I02']}], []
-            now = (_utc(state['time_sample']['now_utc']).timestamp()
-                   if state.get('time_sample') and state['time_sample'].get('now_utc') else None)
+            now = self._command_wall_time(state)
             effects, decisions = [], []
             for child_id in children:
                 order = state['orders'].get(identifier(child_id))
                 if order is None:
                     raise TraderError('E_DSV_NATIVE_ID', 'Batch cancellation contains an unowned child')
-                request = self._manual_cancel_order(order, wall_time=now)
+                request, reason = self._manual_cancel_order(order, wall_time=now)
                 if request:
                     effects.append(request)
-                reason = 'USER_CANCEL' if request else 'CANCEL_UNAVAILABLE'
-                if request is None and order['cancel_status'] in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'} and not terminal(order):
-                    reason = 'CANCEL_AWAITING_NATIVE_RESULT'
-                decisions.append({'reason': reason,
-                                  'child_order_id': child_id, 'cancel_status': order['cancel_status'],
-                                  'rule_ids': ['I01', 'I02']})
+                decision = {'reason': reason,
+                            'child_order_id': child_id, 'cancel_status': order['cancel_status'],
+                            'rule_ids': ['I01', 'I02']}
+                if request is not None:
+                    decision['cancel_effect_id'] = request['id']
+                    decision['cancel_seq'] = request.get('cancel_seq')
+                decisions.append(decision)
             return decisions, effects
         if action == 'REDUCE':
             row = state['symbols'].get(command['contract_id'])
@@ -2496,8 +2534,10 @@ class DsvSession:
                         position['manual_close_started_at'] = started_stamp
                 position.setdefault('rollback_exit', {
                     'reason': 'MANUAL_EXIT', 'at': None, 'price': None, 'slip': None})
+                flatten_now = self._command_wall_time(state)
                 for order in self._controller.child_orders(state, position, 'OPEN'):
-                    if request := self._controller.cancel(order, 'TARGET_REDUCED', retry_risk_refusal=True):
+                    if request := self._controller.cancel(
+                            order, 'TARGET_REDUCED', retry_risk_refusal=True, wall_time=flatten_now):
                         effects.append(request)
                 decisions.append({'reason': 'USER_FLATTEN', 'position_id': position_id,
                                   'remaining': 0, 'rule_ids': ['I01', 'I02']})

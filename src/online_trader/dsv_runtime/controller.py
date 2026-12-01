@@ -197,6 +197,11 @@ class ExplicitOrderController:
         order = state['orders'].get(child_id)
         if order is None:
             raise TraderError('E_DSV_NATIVE_ID', 'Negative reconciliation references an unknown child')
+        if frame.get('broker_order_snapshot_complete') is not True:
+            raise TraderError('E_DSV_ROUND', 'Negative reconciliation requires a complete broker order snapshot')
+        frame_day = frame.get('trading_day', state['trading_day'])
+        if frame_day != order['native_trading_day']:
+            raise TraderError('E_DSV_SCOPE', 'Negative reconciliation requires a broker snapshot on the original order day')
         if (order['send_state'] not in {'UNKNOWN', 'CALL_RETURNED'}
                 or order.get('native_id') is not None
                 or order['filled_qty'] or order['terminal_confirmed']
@@ -2819,7 +2824,11 @@ class ExplicitOrderController:
                 if result == 'DEFINITELY_NOT_SENT':
                     prior_cancel = order.pop('prior_cancel_status', None)
                     order['cancel_status'] = prior_cancel
-                    order['local_cancel_rejection'] = {'effect_id': effect['id'], **details}
+                    order['local_cancel_rejection'] = {
+                        'effect_id': effect['id'],
+                        'cancel_seq': effect.get('cancel_seq'),
+                        **details,
+                    }
                     if prior_cancel is None:
                         order['cancel_attempt'] = max(0, int(order.get('cancel_attempt') or 1) - 1)
                     if details.get('error_code') != 'E_DSV_MARKET_PHASE' and is_ext_cancel:
@@ -2827,6 +2836,15 @@ class ExplicitOrderController:
                 else:
                     order.pop('prior_cancel_status', None)
                     order['cancel_status'] = result
+                if not is_ext_cancel:
+                    exc_msg = (details.get('exception') or {}).get('message')
+                    order['last_cancel_dispatch'] = {
+                        'effect_id': effect['id'],
+                        'cancel_seq': effect.get('cancel_seq'),
+                        'result': result,
+                        'error_code': details.get('error_code'),
+                        'detail': exc_msg[:160] if isinstance(exc_msg, str) and exc_msg else None,
+                    }
                 if is_ext_cancel and effect['kind'] == 'CANCEL':
                     order['native_order_id'] = effect['native_order_id']
             details['returned_monotonic_ns'] = str(time.monotonic_ns())
