@@ -480,11 +480,26 @@ class SubprocessCtpMarketClient:
                 if len(line) > _MAX_IPC_LINE_BYTES:
                     with self._lock:
                         self._dropped_ipc_lines += 1
+                    while not line.endswith('\n'):
+                        chunk = stdout.readline(_MAX_IPC_LINE_BYTES + 1)
+                        if not chunk:
+                            break
+                        line = chunk
                     continue
                 self._handle_worker_line(line, epoch)
         except Exception as exc:
             _LOGGER.warning('CTP read-only worker reader terminated: %s', exc)
         finally:
+            try:
+                stdout.close()
+            except OSError:
+                pass
+            exit_code = proc.poll()
+            if exit_code is None:
+                try:
+                    exit_code = proc.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    exit_code = proc.poll()
             with self._lock:
                 if (
                     epoch == self._worker_epoch
@@ -495,7 +510,7 @@ class SubprocessCtpMarketClient:
                     delay_s = backoff[min(self._reconnect_attempts, len(backoff) - 1)]
                     self._reconnect_attempts += 1
                     self._state = 'RECONNECTING'
-                    self._reason = f'WORKER_EXITED:{proc.poll()}'
+                    self._reason = f'WORKER_EXITED:{exit_code}'
                     self._next_reconnect_mono_ns = self._clock_mono_ns() + int(delay_s * 1_000_000_000)
 
     def _handle_worker_line(self, line: str, epoch: int) -> None:
@@ -609,19 +624,20 @@ class SubprocessCtpMarketClient:
                 })
             self._enqueue_control_locked(None)
             self._ctrl_queue = None
-        if proc is not None and proc.poll() is None:
-            grace = min(0.25, max(0.05, (deadline - time.monotonic()) * 0.5))
-            try:
-                proc.wait(timeout=grace)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                if proc.stdout is not None:
-                    try:
-                        proc.stdout.close()
-                    except OSError:
-                        pass
-                remaining = max(0.05, deadline - time.monotonic())
+        if proc is not None:
+            if proc.poll() is None:
+                grace = min(0.25, max(0.05, (deadline - time.monotonic()) * 0.5))
                 try:
-                    proc.wait(timeout=remaining)
+                    proc.wait(timeout=grace)
                 except subprocess.TimeoutExpired:
+                    proc.kill()
+                    remaining = max(0.05, deadline - time.monotonic())
+                    try:
+                        proc.wait(timeout=remaining)
+                    except subprocess.TimeoutExpired:
+                        pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
                     pass

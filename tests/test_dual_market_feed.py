@@ -1326,6 +1326,93 @@ class DualStreamFakeDataParityTests(unittest.TestCase):
         self.assertEqual(comp['price_divergence_alerts'], 1)
         mgr.close()
 
+    def test_oversized_ipc_line_discards_tail_and_worker_crash_auto_reconnects_with_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Oversized (>16KB) line with valid JSON QUOTE tucked in its tail must be completely discarded
+            oversized_worker = Path(tmp) / 'oversized_worker.py'
+            oversized_worker.write_text(
+                'import json, sys, time\n'
+                'for line in sys.stdin:\n'
+                '    msg = json.loads(line)\n'
+                '    if msg.get("kind") == "INIT":\n'
+                '        boot_id, epoch = msg["boot_id"], msg["worker_epoch"]\n'
+                '        sys.stdout.write(json.dumps({"protocol": "CTP_MD_WORKER/1", "kind": "STATE", "boot_id": boot_id, "worker_epoch": epoch, "state": "WAITING_FIRST_QUOTE", "reason": None}) + "\\n")\n'
+                '        tail_q = json.dumps({"protocol": "CTP_MD_WORKER/1", "kind": "QUOTE", "boot_id": boot_id, "worker_epoch": epoch, "contract_id": "SHFE.ag2701", "received_mono_ns": time.monotonic_ns(), "source_time_utc": "2026-11-30T01:13:00Z", "raw": {"UpdateTime": "09:13:00", "LastPrice": 9999}})\n'
+                '        sys.stdout.write(("X" * 16385) + tail_q + "\\n")\n'
+                '        good_q = json.dumps({"protocol": "CTP_MD_WORKER/1", "kind": "QUOTE", "boot_id": boot_id, "worker_epoch": epoch, "contract_id": "DCE.p2701", "received_mono_ns": time.monotonic_ns(), "source_time_utc": "2026-11-30T01:13:01Z", "raw": {"UpdateTime": "09:13:01", "LastPrice": 5555}})\n'
+                '        sys.stdout.write(good_q + "\\n")\n'
+                '        sys.stdout.flush()\n'
+                '    elif msg.get("kind") == "STOP":\n'
+                '        break\n',
+                encoding='utf-8',
+            )
+            sub = SubprocessCtpMarketClient(
+                CtpFeedConfig(enabled=True),
+                boot_id='boot-oversize',
+                worker_command_override=[sys.executable, str(oversized_worker)],
+            )
+            sub.start([CODE, 'DCE.p2701'])
+            seen = []
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                seen.extend(sub.drain_snapshots())
+                if any(s.last == '5555' for s in seen):
+                    break
+                time.sleep(0.02)
+            st = sub.status()
+            sub.close(timeout_seconds=1.0)
+            self.assertFalse(any(s.last == '9999' for s in seen))
+            self.assertTrue(any(s.last == '5555' for s in seen))
+            self.assertEqual(st['dropped_ipc_lines'], 1)
+
+            # 2. Worker crash captures exact exit code and auto-respawns into epoch 2 after backoff
+            crash_worker = Path(tmp) / 'crash_once.py'
+            crash_worker.write_text(
+                'import json, sys, time\n'
+                'for line in sys.stdin:\n'
+                '    msg = json.loads(line)\n'
+                '    if msg.get("kind") == "INIT":\n'
+                '        boot_id, epoch = msg["boot_id"], msg["worker_epoch"]\n'
+                '        sys.stdout.write(json.dumps({"protocol": "CTP_MD_WORKER/1", "kind": "STATE", "boot_id": boot_id, "worker_epoch": epoch, "state": "WAITING_FIRST_QUOTE", "reason": None}) + "\\n")\n'
+                '        q = {"protocol": "CTP_MD_WORKER/1", "kind": "QUOTE", "boot_id": boot_id, "worker_epoch": epoch, "contract_id": "SHFE.ag2701", "received_mono_ns": time.monotonic_ns(), "trading_day": "2026-11-30", "source_time_utc": f"2026-11-30T01:12:0{epoch}Z", "raw": {"ActionDay": "20261130", "TradingDay": "20261130", "UpdateTime": f"09:12:0{epoch}", "UpdateMillisec": 0, "LastPrice": 5000 + epoch}}\n'
+                '        sys.stdout.write(json.dumps(q) + "\\n")\n'
+                '        sys.stdout.flush()\n'
+                '        if epoch == 1:\n'
+                '            time.sleep(0.05)\n'
+                '            sys.exit(1)\n'
+                '    elif msg.get("kind") == "STOP":\n'
+                '        break\n',
+                encoding='utf-8',
+            )
+            fake_now = [100_000_000_000]
+            sub2 = SubprocessCtpMarketClient(
+                CtpFeedConfig(enabled=True, reconnect_backoff_seconds=(1, 2)),
+                boot_id='boot-crash',
+                worker_command_override=[sys.executable, str(crash_worker)],
+                clock_mono_ns=lambda: fake_now[0],
+            )
+            mgr2 = DualMarketFeedManager(
+                MarketDataConfig(mode='DUAL_OBSERVE', ctp=CtpFeedConfig(enabled=True)),
+                boot_id='boot-crash', aux_client=sub2, clock_mono_ns=lambda: fake_now[0],
+            )
+            mgr2.start([CODE])
+            deadline = time.monotonic() + 3.0
+            while sub2.status()['state'] != 'RECONNECTING' and time.monotonic() < deadline:
+                mgr2.drain_auxiliary()
+                time.sleep(0.02)
+            self.assertEqual(sub2.status()['reason'], 'WORKER_EXITED:1')
+            self.assertEqual(sub2.status()['reconnect_attempts'], 1)
+            fake_now[0] += 2_000_000_000
+            deadline = time.monotonic() + 3.0
+            while (sub2.status()['source_epoch'] < 2 or sub2.status()['state'] != 'READY') and time.monotonic() < deadline:
+                mgr2.drain_auxiliary()
+                time.sleep(0.02)
+            mgr2.drain_auxiliary()
+            self.assertEqual(sub2.status()['source_epoch'], 2)
+            self.assertEqual(sub2.status()['reconnect_attempts'], 0)
+            self.assertEqual(mgr2.projection_summary()['contracts'][CODE]['aux_last'], '5002')
+            mgr2.close(timeout_seconds=1.0)
+
 
 if __name__ == '__main__':
     unittest.main()
