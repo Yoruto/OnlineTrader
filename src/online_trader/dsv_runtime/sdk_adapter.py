@@ -298,16 +298,30 @@ class DsvSdkAdapter:
                 quotes[code] = self.api.get_quote(code)
             except TraderError:
                 raise
-            except (TimeoutError, ConnectionError, OSError):
+            except (TimeoutError, ConnectionError, OSError) as error:
+                self._emit_throttled_diag(
+                    ('added_contract_quote_conn', code),
+                    'SDK_ADDED_CONTRACT_QUOTE_FAILED',
+                    contract_id=code,
+                    error_code='E_STARTUP_METADATA',
+                    reason=type(error).__name__,
+                )
                 raise TraderError(
                     'E_STARTUP_METADATA',
                     f'读取合约 {code} 行情资料时连接异常，请检查行情网络后重试。',
-                ) from None
-            except Exception:
+                ) from error
+            except Exception as error:
+                self._emit_throttled_diag(
+                    ('added_contract_quote_invalid', code),
+                    'SDK_ADDED_CONTRACT_QUOTE_FAILED',
+                    contract_id=code,
+                    error_code='E_INVALID_CONTRACT',
+                    reason=type(error).__name__,
+                )
                 raise TraderError(
                     'E_INVALID_CONTRACT',
                     f'合约 {code} 不存在或无法识别，请检查合约代码是否有效。',
-                ) from None
+                ) from error
         if not require_schedule and self.grant is None:
             return quotes, {}, {}
         deadline = time.monotonic() + timeout_seconds
@@ -895,25 +909,49 @@ class DsvSdkAdapter:
         if self.connection is not None:
             try:
                 self.connection.poll_updates(0.05)
-            except Exception:
+            except Exception as error:
+                self._emit_throttled_diag(
+                    ('poll_fault_hold', 'poll_updates'),
+                    'SDK_FAULT_HOLD_POLL_FAILED',
+                    stage='poll_updates',
+                    reason=type(error).__name__,
+                )
                 return
         else:
             try:
                 self.api.wait_update(deadline=sdk_deadline(0.05))
-            except Exception:
+            except Exception as error:
+                self._emit_throttled_diag(
+                    ('poll_fault_hold', 'wait_update'),
+                    'SDK_FAULT_HOLD_POLL_FAILED',
+                    stage='wait_update',
+                    reason=type(error).__name__,
+                )
                 return
         sample = self._clock_sample()
         for code in self.contracts:
             try:
                 quote = self.api.get_quote(code)
-            except Exception:
+            except Exception as error:
+                self._emit_throttled_diag(
+                    ('poll_fault_hold', 'quote', code),
+                    'SDK_FAULT_HOLD_QUOTE_FAILED',
+                    contract_id=code,
+                    reason=type(error).__name__,
+                )
                 quote = None
             if quote is not None:
                 self.quotes[code] = quote
             if getattr(self, 'owner_mode', None) == 'STANDALONE':
                 try:
                     pos = self.api.get_position(code, account=self.account)
-                except Exception:
+                except Exception as error:
+                    self._emit_throttled_diag(
+                        ('poll_fault_hold', 'position', code),
+                        'SDK_FAULT_HOLD_POSITION_FAILED',
+                        contract_id=code,
+                        reason=type(error).__name__,
+                    )
                     pos = None
                 cur = dict(self.dispatch_market.get(code) or {})
                 if pos is not None:
@@ -1037,7 +1075,12 @@ class DsvSdkAdapter:
         except TypeError:
             # Older mock / single-contract get_position(code) signature without zero-arg support.
             return {}, True
-        except Exception:
+        except Exception as error:
+            self._emit_throttled_diag(
+                ('read_all_positions',),
+                'SDK_READ_ALL_POSITIONS_FAILED',
+                reason=type(error).__name__,
+            )
             return {}, False
         if not hasattr(positions, 'items'):
             return {}, False
@@ -1336,7 +1379,13 @@ class DsvSdkAdapter:
                     pos = self.api.get_position(code, account=self.account)
                     if pos is not None:
                         position_known = True
-                except Exception:
+                except Exception as error:
+                    self._emit_throttled_diag(
+                        ('unconfigured_position', code),
+                        'SDK_UNCONFIGURED_POSITION_FAILED',
+                        contract_id=code,
+                        reason=type(error).__name__,
+                    )
                     pos = None
                     position_known = False
             quote = self.quotes.get(code)
@@ -1345,7 +1394,13 @@ class DsvSdkAdapter:
                     quote = self.api.get_quote(code)
                     if quote is not None:
                         self.quotes[code] = quote
-                except Exception:
+                except Exception as error:
+                    self._emit_throttled_diag(
+                        ('unconfigured_quote', code),
+                        'SDK_UNCONFIGURED_QUOTE_FAILED',
+                        contract_id=code,
+                        reason=type(error).__name__,
+                    )
                     quote = None
             cal = self._unconfigured_calendar_for(code, quote, sample, day)
             window = None
@@ -1522,6 +1577,22 @@ class DsvSdkAdapter:
             tracker = OrderDiagnosticTracker(account_key=getattr(self, 'account_key', None))
             self._diagnostics = tracker
         return tracker
+
+    def _emit_throttled_diag(self, key, event_type, *, interval_seconds=30.0, **fields):
+        """Emit a rate-limited diagnostic event without disrupting the caller."""
+        try:
+            cache = getattr(self, '_throttled_diag_mono', None)
+            if cache is None:
+                cache = {}
+                self._throttled_diag_mono = cache
+            now = time.monotonic()
+            last = cache.get(key)
+            if last is not None and now - last < interval_seconds:
+                return
+            cache[key] = now
+            self._diag().emit(event_type, component='SDK', **fields)
+        except Exception:
+            pass
 
     def _unknown_cache(self):
         cache = getattr(self, '_unknown_snapshots', None)

@@ -10,6 +10,7 @@ from concurrent.futures import Future
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 import inspect
+import logging
 from threading import Event
 
 from online_trader.configuration.dsv import DsvProfile
@@ -27,6 +28,8 @@ from online_trader.dsv_runtime.standalone_projection import (
 from online_trader.errors import TraderError
 from online_trader.runtime.maintenance_policy import evaluate_responsibility
 from online_trader.runtime.startup_metadata import SDK_VERSION
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _utc_now():
@@ -523,8 +526,13 @@ class StandaloneDsvOwner:
                 }
                 try:
                     self.session.record_maintenance_event('MAINTENANCE_STOP_COMPLETED', self.maintenance_completion)
-                except Exception:
-                    pass
+                except Exception as error:
+                    _LOGGER.warning(
+                        'Failed to persist MAINTENANCE_STOP_COMPLETED for command %s: %s: %s',
+                        completed['command_id'],
+                        type(error).__name__,
+                        str(error)[:240],
+                    )
                 self.stop_event.set()
             else:
                 aborted = {
@@ -541,8 +549,13 @@ class StandaloneDsvOwner:
                 self.maintenance_completion = aborted
                 try:
                     self.session.record_maintenance_event('MAINTENANCE_STOP_ABORTED', aborted)
-                except Exception:
-                    pass
+                except Exception as error:
+                    _LOGGER.warning(
+                        'Failed to persist MAINTENANCE_STOP_ABORTED for command %s: %s: %s',
+                        aborted['command_id'],
+                        type(error).__name__,
+                        str(error)[:240],
+                    )
                 self._projection_seq += 1
                 if self._track_commit_views:
                     self._commit_views.append(self.snapshot())

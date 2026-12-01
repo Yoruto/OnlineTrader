@@ -25,3 +25,12 @@ include = ["online_trader*"]
 
 [tool.setuptools.package-data]
 online_trader = ["resources/*.sql", "resources/*.json"]
+
+[tool.ruff]
+target-version = "py313"
+
+[tool.ruff.lint]
+# Conservative baseline: bare except and undefined names. Silent except handlers are
+# enforced by scripts/static_gate.py (Standalone core chain, with an approved allowlist);
+# S110/S112 stay disabled until the remaining repo-wide handlers are audited.
+select = ["E722", "F821", "F822"]

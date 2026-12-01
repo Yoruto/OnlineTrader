@@ -209,7 +209,21 @@ def execute_owner_tick(
     ):
         try:
             pumper(trading_day=current_trading_day, complete=is_complete)
-        except Exception:
+        except Exception as error:
+            if now_mono >= loop_state.get("last_fault_hold_pump_log", 0.0) + 30.0:
+                loop_state["last_fault_hold_pump_log"] = now_mono
+                _record_diag_event(
+                    diagnostic_sink,
+                    "OWNER_FAULT_HOLD_PUMP_FAILED",
+                    component="OWNER",
+                    severity="WARNING",
+                    priority="LOW",
+                    error_code=getattr(error, "code", None),
+                    payload={
+                        "authority_effect": "NONE",
+                        "exception_type": type(error).__name__,
+                    },
+                )
             sleep_fn(0.05)
         return
     try:

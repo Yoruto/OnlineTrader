@@ -30,6 +30,7 @@ def main():
     validation_before={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in validation_files}
     prohibited={"v7_trader","vnpy","wt9_v7","tqsdk","qa","tests","pickle"}
     dsv_core = ROOT / "src/online_trader/dsv_core"
+    optional_root = ROOT / "src/online_trader/optional"
     violations=[]
     for path in (ROOT/"src").rglob("*.py"):
         tree=ast.parse(path.read_text(encoding="utf-8"))
@@ -48,12 +49,17 @@ def main():
                              and node.level==0 and {a.name for a in node.names}<={'TqAccount','TqApi','TqAuth','TqKq'}
                              and any(isinstance(parent,(ast.FunctionDef,ast.AsyncFunctionDef)) and parent.name=='_connect_read_only' and node in ast.walk(parent) for parent in ast.walk(tree)))
                          or (rel_posix=='src/online_trader/dsv_runtime/sdk_adapter.py'
-                             and node.level==0 and module in {'tqsdk.api','tqsdk.exceptions','tqsdk.risk_manager'}
+                             and node.level==0 and module in {'tqsdk.api','tqsdk.auth','tqsdk.exceptions','tqsdk.risk_manager'}
                              and any(isinstance(parent,(ast.FunctionDef,ast.AsyncFunctionDef)) and node in ast.walk(parent) for parent in ast.walk(tree)))))
                 if module.split(".")[0] in prohibited and not optional_sdk:violations.append(str(path.relative_to(ROOT))+":"+module)
                 if (path.is_relative_to(dsv_core) and module.startswith("online_trader.")
                         and not module.startswith(("online_trader.dsv_core.", "online_trader.domain."))):
                     violations.append("dsv-core-dependency:" + str(path.relative_to(ROOT)) + ":" + module)
+                if (not path.is_relative_to(optional_root)
+                        and (module == "online_trader.optional"
+                             or module.startswith("online_trader.optional.")
+                             or module.split(".")[0] == "optional")):
+                    violations.append("optional-static-import:" + str(path.relative_to(ROOT)) + ":" + module)
     def _matches_digest(path, digest):
         raw = path.read_bytes()
         return hashlib.sha256(raw).hexdigest() == digest or hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == digest
