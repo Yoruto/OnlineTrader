@@ -65,6 +65,7 @@ class SymbolEditorDialog(QDialog):
 
         def field(key, label, value, form, placeholder=''):
             edit = QLineEdit(str(value)); edit.setObjectName('symbol_' + key); edit.setAccessibleName(label)
+            edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             edit.setPlaceholderText(placeholder); self.fields[key] = edit; form.addRow(label, edit)
             return edit
 
@@ -91,21 +92,25 @@ class SymbolEditorDialog(QDialog):
         field('name', '品种名称 *', source['name'], identity, '自动补全后也可以自行修改')
         content.addLayout(identity)
         parameters = QGroupBox('交易参数'); form = QFormLayout(parameters); form.setVerticalSpacing(9)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         for key, label in (('open_offset', '开仓（点）'), ('stop_offset', '止损（点）'), ('profit_offset', '止盈（点）')):
             field(key, label, source[key], form)
         defaults = QLabel('偏移填 0 时启动将沿用默认值：开仓 100、止损 15、止盈 60（开启自动偏移时按日线重算）。')
-        defaults.setWordWrap(True); defaults.setStyleSheet('color: #63738a;'); form.addRow(defaults)
+        defaults.setWordWrap(True); defaults.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        defaults.setStyleSheet('color: #63738a;'); form.addRow(defaults)
         volume = QWidget(); volume_row = QHBoxLayout(volume); volume_row.setContentsMargins(0, 0, 0, 0)
         self.volume_mode = QComboBox(); self.volume_mode.setAccessibleName('下单方式')
         self.volume_mode.addItems(['自动计算手数', '固定手数'])
         self.volume_input = QLineEdit('1' if source['order_volume'] == '自动' else source['order_volume'])
         self.volume_input.setAccessibleName('固定手数'); self.volume_input.setObjectName('symbol_order_volume')
+        self.volume_input.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.fields['order_volume'] = self.volume_input
         volume_row.addWidget(self.volume_mode); volume_row.addWidget(self.volume_input); volume_row.addWidget(QLabel('手'))
         form.addRow('下单手数', volume); content.addWidget(parameters)
         self.more_button = QPushButton('更多设置 ▸'); self.more_button.setCheckable(True); self.more_button.setAutoDefault(False)
         content.addWidget(self.more_button, alignment=Qt.AlignLeft)
         self.more_body = QWidget(); advanced = QFormLayout(self.more_body); advanced.setContentsMargins(0, 0, 0, 0)
+        advanced.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         field('half_close_ratio', '半仓比例（%）', decimal_text(Decimal(source['half_close_ratio']) * 100), advanced)
         field('hysteresis_points', '滞回点', source['hysteresis_points'], advanced)
         field('code_new', '候选换月合约', source.get('code_new', ''), advanced, '选填，例如 cu2702')
@@ -116,10 +121,12 @@ class SymbolEditorDialog(QDialog):
         self.volume_input.setEnabled(self.volume_mode.currentIndex() == 1)
         self.scroll.setWidget(body); layout.addWidget(self.scroll, 1)
         self.error_label = QLabel(); self.error_label.setTextFormat(Qt.PlainText); self.error_label.setWordWrap(True)
+        self.error_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.error_label.setStyleSheet('color: #b42318;'); self.error_label.hide(); layout.addWidget(self.error_label)
         footer = QWidget(); footer.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         actions = QHBoxLayout(footer); actions.setContentsMargins(0, 5, 0, 0)
         note = QLabel('确认后更新列表；取消不保留修改。'); note.setWordWrap(True)
+        note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         actions.addWidget(note, 1)
         self.cancel_button = QPushButton('取消'); self.cancel_button.setAutoDefault(False)
         self.confirm_button = QPushButton('确认添加' if self.adding else '保存修改'); self.confirm_button.setDefault(True)
@@ -243,17 +250,25 @@ class SymbolEditorDialog(QDialog):
         try: self.fields['code'].setText(resolve_contract(self.fields['code'].text().strip()))
         except TraderError: pass
 
+    @staticmethod
+    def _set_invalid(widget, invalid):
+        if bool(widget.property('invalid')) == invalid:
+            return
+        widget.setProperty('invalid', invalid)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
     def _failure(self, key, message):
         self.error_label.setText(message); self.error_label.show()
         if key in {'half_close_ratio', 'hysteresis_points', 'code_new'}: self.more_button.setChecked(True)
         widget = self.fields.get(key, self.fields['code'])
-        widget.setProperty('invalid', True); widget.style().unpolish(widget); widget.style().polish(widget)
+        self._set_invalid(widget, True)
         widget.setFocus(); widget.selectAll(); self.scroll.ensureWidgetVisible(widget)
         return False
 
     def validate_symbol(self):
         for widget in self.fields.values():
-            widget.setProperty('invalid', False); widget.style().unpolish(widget); widget.style().polish(widget)
+            self._set_invalid(widget, False)
         self.error_label.hide()
         if self.adding and len(self.base_profile.to_settings()['symbols']) >= self.max_symbols:
             return self._failure('code', f'最多监控 {self.max_symbols} 个品种，请先移除不需要的品种。')

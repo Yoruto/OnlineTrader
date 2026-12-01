@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from online_trader.configuration.baseline import default_preview_profile
 from online_trader.configuration.dsv import DsvProfile
 from online_trader.configuration.files import load_profile
-from online_trader.configuration.instrument_rules import ProductRule
+from online_trader.configuration.instrument_rules import ProductRule, product_code
 from online_trader.configuration.rollover import expiry_date, expiry_warning, preview_rollover
 from online_trader.contracts.codec import strict_loads
 from online_trader.desktop.algo_execution_panel import AlgoExecutionPanel
@@ -144,6 +144,7 @@ class ParameterWorkspace:
         self.names = {item['code']: item['name'] for item in self.symbols}
         self.parameter_save_buttons = []
         self._runtime_synced_hash = None
+        self._runtime_synced_raw = None
         self._saved_next_boot_hash = None
         self._saved_next_boot_profile = None
         self._preserving_trade_panel_widgets = False
@@ -404,6 +405,12 @@ class ParameterWorkspace:
         raw = (view or {}).get('configuration', {}).get('strategy_profile')
         if not isinstance(raw, Mapping):
             return
+        if (
+            self._runtime_synced_raw is not None
+            and raw == self._runtime_synced_raw
+            and self._runtime_synced_hash == self.profile.content_hash
+        ):
+            return
 
         def _unfreeze(value):
             if isinstance(value, Mapping):
@@ -417,10 +424,12 @@ class ParameterWorkspace:
         except TraderError:
             return
         if remote.content_hash == self._runtime_synced_hash and remote.content_hash == self.profile.content_hash:
+            self._runtime_synced_raw = raw
             return
         old_active_hash = self.profile.content_hash
         remote_changed = remote.content_hash != old_active_hash
         self._runtime_synced_hash = remote.content_hash
+        self._runtime_synced_raw = raw
         self.profile_source = '当前 Runtime 运行配置'
         dialog = self.dialog
         panel = getattr(self, 'trade_params_panel', None)
@@ -798,7 +807,6 @@ class ParameterWorkspace:
         symbols = settings['symbols']
         context = self._market()
         account = (context.view or {}).get('account_metrics') or {}
-        from online_trader.configuration.instrument_rules import product_code
 
         for index, symbol in enumerate(symbols):
             market = markets.get(symbol['code'], {})

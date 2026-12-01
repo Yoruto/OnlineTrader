@@ -83,6 +83,8 @@ def main(argv=None):
     if args.compare_fills is not None and args.simnow_packet is not None:
         parser.error('--compare-fills and --simnow-packet cannot be combined')
     app = QApplication.instance() or QApplication([])
+    if not os.environ.get('QT_STYLE_OVERRIDE'):
+        app.setStyle('Fusion')
     app.setApplicationName('OnlineTrader')
     try:
         update_root = None

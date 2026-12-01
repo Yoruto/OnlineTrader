@@ -94,6 +94,7 @@ class RunLogSource:
         self.log_directory: Path | None = None
         self.log_comparison: Path | None = None
         self._executor_log_cache = None
+        self._strategy_reasons_cache = None
         self._last_reasons: dict[str, list[str]] = {}
 
     def reset(self) -> None:
@@ -102,6 +103,7 @@ class RunLogSource:
         self.log_comparison = None
         self.log_tails.clear()
         self._executor_log_cache = None
+        self._strategy_reasons_cache = None
         self.reset_reason_deduplication()
 
     def reset_reason_deduplication(self) -> None:
@@ -134,7 +136,12 @@ class RunLogSource:
         archive = None
         if same_binding and self.log_directory is not None:
             archive = comparison_file(self.log_directory, identity) if identity is not None else None
-            if archive == self.log_comparison and self.log_source_matches(self.log_directory, archive):
+            matches = (
+                self.log_directory in self.log_binding[3]
+                if identity is None
+                else matches_run_identity(self.log_directory, identity)
+            )
+            if archive == self.log_comparison and matches:
                 return self.log_directory
         elif same_binding and now - self.log_resolution_at < 2.5:
             return self.log_directory
@@ -183,20 +190,30 @@ class RunLogSource:
         return self.log_tails[path]
 
     def logged_strategy_reasons(self, run: Path | None) -> dict[tuple[str, str], set[str]]:
-        result = {}
+        if run is None:
+            return {}
         archive = self.log_comparison
-        if run is not None:
-            path = run / 'strategy-log.jsonl'
-            for record in self.log_tail(path).read(path):
-                if not self.strategy_log_row_matches(record):
-                    continue
-                kind = record.get('kind')
-                code, day = record.get('contract_id'), record.get('trading_day')
-                if all(isinstance(value, str) for value in (kind, code, day)) and record.get('message'):
-                    result.setdefault((code, day), set()).add(kind)
-            if not self.log_source_matches(run, archive):
-                self.latest_run()
-                return {}
+        path = run / 'strategy-log.jsonl'
+        tail = self.log_tail(path)
+        records = tail.read(path)
+        if not self.log_source_matches(run, archive):
+            self._strategy_reasons_cache = None
+            self.latest_run()
+            return {}
+        identity = self.log_binding[0] if self.log_binding is not None else None
+        cache_key = (run, identity, tail.version)
+        cached = self._strategy_reasons_cache
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+        result: dict[tuple[str, str], set[str]] = {}
+        for record in records:
+            if not self.strategy_log_row_matches(record):
+                continue
+            kind = record.get('kind')
+            code, day = record.get('contract_id'), record.get('trading_day')
+            if all(isinstance(value, str) for value in (kind, code, day)) and record.get('message'):
+                result.setdefault((code, day), set()).add(kind)
+        self._strategy_reasons_cache = (cache_key, result)
         return result
 
     def strategy_log_row_matches(self, row):

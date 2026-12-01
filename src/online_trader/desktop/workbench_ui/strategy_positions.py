@@ -51,8 +51,10 @@ def position_rows(
             quantity = order.get('potential_remaining', 0)
             if order.get('send_state') == 'UNKNOWN' or order.get('cancel_status') == 'UNKNOWN':
                 message = '委托结果待核对'
-            elif order.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED'} and not order.get(
-                'terminal_confirmed'
+            elif (
+                order.get('send_state') != 'DEFINITELY_NOT_SENT'
+                and order.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED'}
+                and not order.get('terminal_confirmed')
             ):
                 message = '撤单待确认'
             elif quantity and order.get('broker_state') in {'ACKED', 'ALIVE'}:
