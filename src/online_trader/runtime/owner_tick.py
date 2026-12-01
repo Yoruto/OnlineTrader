@@ -294,6 +294,19 @@ def execute_owner_tick(
             loop_state["fault_retry_at"] = time.monotonic() + 2.0
         else:
             loop_state["consecutive_persistent_faults"] = 0
+        aux_pump = getattr(owner, "pump_auxiliary_market_feed", None)
+        if callable(aux_pump):
+            try:
+                aux_pump()
+            except Exception as aux_error:
+                _record_diag_event(
+                    diagnostic_sink,
+                    "MD_AUX_PUMP_FAILED",
+                    component="MARKET_DATA",
+                    severity="WARNING",
+                    priority="LOW",
+                    payload={"authority_effect": "NONE", "exception_type": type(aux_error).__name__},
+                )
         state = owner.snapshot()
         if market_diagnostics is not None:
             now_ns = time.monotonic_ns()

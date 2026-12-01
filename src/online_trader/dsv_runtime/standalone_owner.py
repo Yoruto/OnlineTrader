@@ -148,7 +148,11 @@ class StandaloneDsvOwner:
             state['algorithm_execution'] = algo_supervisor.status_summary()
         market_feed_manager = getattr(self.adapter, '_market_feed_manager', None)
         if market_feed_manager is not None:
-            state['market_feed'] = market_feed_manager.projection_summary()
+            try:
+                state['market_feed'] = market_feed_manager.projection_summary()
+            except Exception as error:
+                _LOGGER.warning('Auxiliary market feed summary failed: %s', error)
+                state['market_feed'] = None
         state['responsibility_summary'] = evaluate_responsibility(
             state,
             strategy_intent=self.strategy_intent,
@@ -645,18 +649,29 @@ class StandaloneDsvOwner:
             raise TraderError('E_OWNERSHIP', 'Command record is unavailable')
         return self._ready(copy.deepcopy(result))
 
+    def pump_auxiliary_market_feed(self):
+        pump = getattr(self.adapter, 'pump_auxiliary_market_feed', None)
+        if callable(pump):
+            return pump()
+        return 0
+
     def close(self):
         if self.closed:
             return
+        market_feed_manager = getattr(self.adapter, '_market_feed_manager', None)
         try:
-            self.contexts.revoke_all(reason='RUNTIME_OWNER_CLOSED')
-            market_feed_manager = getattr(self.adapter, '_market_feed_manager', None)
-            if market_feed_manager is not None:
-                market_feed_manager.close()
-            self.session.close()
+            try:
+                self.contexts.revoke_all(reason='RUNTIME_OWNER_CLOSED')
+                self.session.close()
+            finally:
+                self.connection.close()
+                self.closed = True
         finally:
-            self.connection.close()
-            self.closed = True
+            if market_feed_manager is not None:
+                try:
+                    market_feed_manager.close(timeout_seconds=1.0)
+                except Exception as error:
+                    _LOGGER.warning('Auxiliary market feed close failed: %s', error)
 
     def __enter__(self):
         return self

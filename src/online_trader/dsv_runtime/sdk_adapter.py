@@ -782,6 +782,7 @@ class DsvSdkAdapter:
                 raise TraderError('E_DSV_SDK_SYNC', 'SDK synchronization must be supplied as a complete fact')
             if not synchronized:
                 self.disconnect(session)
+                self.pump_auxiliary_market_feed()
                 return {'type': 'DISCONNECTED', 'synchronized': False}
             day_held = False
             calendar_refreshed = False
@@ -808,6 +809,7 @@ class DsvSdkAdapter:
                     sdk_updated=updated,
                     max_quote_age_seconds=self.profile.to_record()['settings']['trade']['max_quote_age_seconds'],
                 )
+                self.pump_auxiliary_market_feed()
                 return None
             facts_started = time.monotonic_ns()
             frame, market = self._frame(state, sample, trading_day, day_held=day_held)
@@ -971,6 +973,7 @@ class DsvSdkAdapter:
                         cur['ticks'] = ticks
                 if cur:
                     self.dispatch_market[code] = cur
+        self.pump_auxiliary_market_feed()
 
     def _try_resume_clock_entries(self, session, state, market):
         day = self._clock_resume_day
@@ -2294,31 +2297,80 @@ class DsvSdkAdapter:
         manager = getattr(self, '_market_feed_manager', None)
         if manager is None or not manager.observe_active:
             return
-        all_codes = tuple(self.dispatch_market.keys()) or self.contracts
-        manager.update_subscriptions(all_codes)
-        source_epoch = self._current_source_epoch() or 1
         try:
-            epoch_int = int(source_epoch)
-        except (TypeError, ValueError):
-            epoch_int = 1
-        for code, entry in (market or {}).items():
-            ticks = entry.get('ticks') or ()
-            if not ticks:
-                continue
-            manager.observe_tq_tick(
-                code,
-                ticks[-1],
-                observation=entry.get('quote_observation'),
-                source_epoch=epoch_int,
-                received_mono_ns=sample.monotonic,
-                trading_day=trading_day,
-                session_id=entry.get('calendar_session_id'),
-                quote_obj=self.quotes.get(code),
+            all_codes = tuple(self.dispatch_market.keys()) or self.contracts
+            manager.update_subscriptions(all_codes)
+            source_epoch = self._current_source_epoch() or 1
+            try:
+                epoch_int = int(source_epoch)
+            except (TypeError, ValueError):
+                epoch_int = 1
+            for code, entry in (market or {}).items():
+                ticks = entry.get('ticks') or ()
+                if not ticks:
+                    continue
+                obs = entry.get('quote_observation') or {}
+                raw_first = obs.get('last_distinct_quote_mono_ns')
+                try:
+                    first_obs_ns = int(raw_first) if raw_first is not None else int(sample.monotonic)
+                except (TypeError, ValueError):
+                    first_obs_ns = int(sample.monotonic)
+                manager.observe_tq_tick(
+                    code,
+                    ticks[-1],
+                    observation=obs,
+                    source_epoch=epoch_int,
+                    received_mono_ns=first_obs_ns,
+                    owner_consumed_mono_ns=int(sample.monotonic),
+                    trading_day=trading_day,
+                    session_id=entry.get('calendar_session_id'),
+                    quote_obj=self.quotes.get(code),
+                )
+            manager.drain_auxiliary()
+            if isinstance(self.market_health, dict):
+                from online_trader.dsv_runtime.market_health import attach_auxiliary_feed_health
+                self.market_health = attach_auxiliary_feed_health(self.market_health, manager.projection_summary())
+        except Exception as error:
+            self._emit_throttled_diag(
+                ('aux_market_feed', 'observe'),
+                'MD_AUX_OBSERVE_FAILED',
+                reason=type(error).__name__,
             )
-        manager.drain_auxiliary()
-        if isinstance(self.market_health, dict):
-            from online_trader.dsv_runtime.market_health import attach_auxiliary_feed_health
-            self.market_health = attach_auxiliary_feed_health(self.market_health, manager.projection_summary())
+
+    def pump_auxiliary_market_feed(self):
+        """Drain auxiliary CTP quotes independently of TQ round commits or disconnects."""
+        manager = getattr(self, '_market_feed_manager', None)
+        if manager is None or not manager.observe_active:
+            return 0
+        try:
+            all_codes = tuple(self.dispatch_market.keys()) or self.contracts
+            manager.update_subscriptions(all_codes)
+            processed = manager.drain_auxiliary()
+            if isinstance(self.market_health, dict):
+                from online_trader.dsv_runtime.market_health import attach_auxiliary_feed_health
+                self.market_health = attach_auxiliary_feed_health(self.market_health, manager.projection_summary())
+            return processed
+        except Exception as error:
+            self._emit_throttled_diag(
+                ('aux_market_feed', 'pump'),
+                'MD_AUX_PUMP_FAILED',
+                reason=type(error).__name__,
+            )
+            return 0
+
+    def _safe_market_feed_summary(self):
+        manager = getattr(self, '_market_feed_manager', None)
+        if manager is None:
+            return None
+        try:
+            return manager.projection_summary()
+        except Exception as error:
+            self._emit_throttled_diag(
+                ('aux_market_feed', 'projection'),
+                'MD_AUX_PROJECTION_FAILED',
+                reason=type(error).__name__,
+            )
+            return None
 
     def projection_market_snapshot(self, contracts, trading_day, symbols_state):
         """Capture pure-data projection inputs on the Owner thread for off-thread rendering."""
@@ -2379,11 +2431,7 @@ class DsvSdkAdapter:
             'unconfigured_dispatch_market': unconfigured_dispatch,
             'market_details': details_copy,
             'minute_raw': self.minute_chart_raw_snapshot(),
-            'market_feed': (
-                self._market_feed_manager.projection_summary()
-                if getattr(self, '_market_feed_manager', None) is not None
-                else None
-            ),
+            'market_feed': self._safe_market_feed_summary(),
         }
 
     def display_market_details(self, code, trading_day=None, *, fresh=False):

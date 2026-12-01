@@ -174,6 +174,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
     connection = None
     owner = None
     history_writer = None
+    market_feed_manager = None
+    market_feed_owned_by_owner = False
     status = output / 'target-owner-status.json'
     diagnostics = output / 'target-owner-diagnostics.json'
     try:
@@ -213,17 +215,41 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             ))
             if diagnostic_sink is not None else None
         )
-        market_feed_manager = DualMarketFeedManager.from_runtime_root(
-            runtime_root, boot_id=binding.boot_id, diagnostic_callback=diag_cb,
-        )
-        contracts = tuple(row['code'] for row in profile.to_record()['settings']['symbols'])
-        market_feed_manager.start(contracts)
+        try:
+            market_feed_manager = DualMarketFeedManager.from_runtime_root(
+                runtime_root, boot_id=binding.boot_id, diagnostic_callback=diag_cb,
+            )
+            contracts = tuple(row['code'] for row in profile.to_record()['settings']['symbols'])
+            market_feed_manager.start(contracts)
+        except Exception as aux_error:
+            if market_feed_manager is not None:
+                try:
+                    market_feed_manager.close(timeout_seconds=0.5)
+                except Exception:
+                    pass
+            market_feed_manager = DualMarketFeedManager.degraded_fallback(
+                boot_id=binding.boot_id,
+                reason_code=f'AUX_STARTUP_FAILED:{type(aux_error).__name__}',
+                detail=str(aux_error)[:240],
+                diagnostic_callback=diag_cb,
+            )
+            if diagnostic_sink is not None:
+                diagnostic_sink.record(
+                    'MD_AUX_STARTUP_DEGRADED', component='MARKET_DATA', severity='WARNING',
+                    priority='HIGH',
+                    payload={
+                        'authority_effect': 'NONE',
+                        'exception_type': type(aux_error).__name__,
+                        'detail': str(aux_error)[:240],
+                    },
+                )
         owner = create_standalone_owner(
             session_storage.ledger, binding=binding, connection=connection,
             profile=profile, calendar=calendar, clock=clock,
             configuration_revision=configuration_revision,
             algo_supervisor=algo_supervisor,
             market_feed_manager=market_feed_manager)
+        market_feed_owned_by_owner = True
         if diagnostic_sink is not None:
             trackers = (
                 getattr(owner.session, '_diagnostics', None),
@@ -540,7 +566,19 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                     priority='HIGH',
                     payload={'authority_effect': 'NONE', 'coverage_status': 'PARTIAL'},
                 )
-        if owner is not None:
-            owner.close()
-        elif connection is not None:
-            connection.close()
+        try:
+            if owner is not None:
+                owner.close()
+            elif connection is not None:
+                connection.close()
+        finally:
+            if not market_feed_owned_by_owner and market_feed_manager is not None:
+                try:
+                    market_feed_manager.close(timeout_seconds=1.0)
+                except Exception as aux_close_error:
+                    if diagnostic_sink is not None:
+                        diagnostic_sink.record(
+                            'MD_AUX_CLOSE_FAILED', component='MARKET_DATA', severity='WARNING',
+                            priority='LOW',
+                            payload={'authority_effect': 'NONE', 'exception_type': type(aux_close_error).__name__},
+                        )
