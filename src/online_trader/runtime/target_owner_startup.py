@@ -452,6 +452,9 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             return resolve_active_trading_day(
                 active_cal, active_contracts, base_day, now, clock=clock)
 
+        if getattr(owner, 'adapter', None) is not None:
+            owner.adapter._trading_day_resolver = current_trading_day
+
         def is_complete():
             return bool(connection.broker_connected and connection.complete())
 

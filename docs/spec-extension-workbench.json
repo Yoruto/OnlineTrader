@@ -4,7 +4,7 @@
     "schemas/ipc.schema.json": "def8789c02b5f55ec9207b223d18579861449293d5ff4fe5d41e6657da2feb62"
   },
   "resources": {
-    "ipc.schema.json": "e1bc59b32794e9fcef410304c787a98ee34ac59e5cb7912684ddd70220821c36",
+    "ipc.schema.json": "f57d962e474cc5c12fca17bdcaf0e1435ed4a3f3976a1c558f797bf76346a84e",
     "workbench-ipc.schema.json": "161217709639131e0a7f0bf9d99fac66dcd223403add360f82290ca3f9f29fe0"
   },
   "note": "Workbench projections, runtime parameter save, the capability-gated WorkbenchMonitor request, and the optional flat-account recovery stop. The copied G0 IPC digest is retained."

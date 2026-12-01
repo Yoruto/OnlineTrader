@@ -101,7 +101,7 @@ def evaluate_responsibility(
     blockers: list[str] = []
     if strategy_intent == 'RUNNING' or has_start_pending or bool(snapshot.get('running')):
         blockers.append('STRATEGY_RUNNING')
-    if not synchronized:
+    if not synchronized or bool(snapshot.get('sync_pending_by_contract')):
         blockers.append('BROKER_FACTS_INCOMPLETE')
     if storage_failed:
         blockers.append('STORAGE_FAILED')

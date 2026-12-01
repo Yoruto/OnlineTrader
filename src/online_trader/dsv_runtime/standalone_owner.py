@@ -479,16 +479,16 @@ class StandaloneDsvOwner:
             receipt = self._save_parameters(command)
         else:
             receipt = self.adapter.command(self.session, command)
-        if command['action'] == 'RECONCILE':
+        if command['action'] in {'RECONCILE', 'RESOLVE_CROSS_DAY_ORDERS'}:
             self._history_sync_requested = True
         if command['action'] == 'START':
             self.strategy_intent = 'RUNNING'
             self.has_start_pending = False
             self.config_recovery_notice = None
-        elif command['action'] in {'STOP', 'FLATTEN_STOP'}:
+        elif command['action'] in {'STOP', 'FLATTEN_STOP', 'RESOLVE_CROSS_DAY_ORDERS'}:
             self.strategy_intent = 'STOPPED'
             self.has_start_pending = False
-        if command['action'] in {'START', 'STOP', 'FLATTEN_STOP'}:
+        if command['action'] in {'START', 'STOP', 'FLATTEN_STOP', 'RESOLVE_CROSS_DAY_ORDERS'}:
             self._authority_generation += 1
         if command['action'] == 'FLATTEN_STOP':
             self._shutdown_after_flatten = True
@@ -732,7 +732,11 @@ class StandaloneDsvOwner:
         return {'account_key': self.account_key, 'kernel_boot_id': self.boot_id,
                 'kernel_epoch': str(self.kernel_epoch), 'durable_seq': revision,
                 'armed': state['running'],
-                'recovery_required': not state['synchronized'] or bool(fault_code),
+                'recovery_required': (
+                    not state['synchronized']
+                    or bool(state.get('sync_pending_by_contract'))
+                    or bool(fault_code)
+                ),
                 'storage_failed': bool(state.get('storage_failed', False)), 'pending_transactions': 0,
                 'revisions': self.revisions, 'errors': [fault_code] if fault_code else [], 'cycles': []}
 
@@ -792,6 +796,8 @@ class StandaloneDsvOwner:
                 receipt_reason = '已启动后台独立核对探测，主交易循环不受阻塞，完成后自动复核并更新状态。'
             elif 'BROKER_RECONCILE_PROBE_IN_PROGRESS' in decision_reasons:
                 receipt_reason = '后台独立核对探测正在进行中，已合并当前核对请求，完成后自动复核。'
+            elif 'CROSS_DAY_ORDERS_MANUALLY_RESOLVED' in decision_reasons:
+                receipt_reason = '跨交易日异常委托已完成人工核对结案，已保持停开状态并解除合约隔离。'
             else:
                 receipt_reason = 'Target execution command committed'
         else:

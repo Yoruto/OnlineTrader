@@ -7,7 +7,7 @@ import re
 
 from online_trader.contracts.codec import canonical_bytes, content_hash
 from online_trader.domain.values import decimal_text
-from online_trader.dsv_runtime.controller import terminal
+from online_trader.dsv_runtime.controller import cross_day_unresolved_orders, terminal
 from online_trader.dsv_runtime.target_execution import contract_pending_summary, effective_position_target
 from online_trader.dsv_core.entry_rules import trigger_prices
 from online_trader.errors import TraderError
@@ -115,7 +115,16 @@ def projection_batch(snapshot):
     revision_num = max(1, int(snapshot.get('projection_seq') or snapshot.get('sequence') or 0))
     revision = str(revision_num)
     fault_code = snapshot.get('owner_fault_code')
-    ready = snapshot['synchronized'] and not snapshot.get('clock_recovery_required') and not fault_code
+    sync_pending_map = snapshot.get('sync_pending_by_contract') or {}
+    all_contracts_isolated = bool(snapshot.get('symbols')) and all(
+        contract in sync_pending_map for contract in snapshot['symbols']
+    )
+    ready = (
+        snapshot['synchronized']
+        and not all_contracts_isolated
+        and not snapshot.get('clock_recovery_required')
+        and not fault_code
+    )
     records = [{
         'record_type': 'ACCOUNT', 'record_id': scope['account_key'], 'record_revision': revision,
         'kernel_state': 'READY' if ready else 'RECONCILING',
@@ -546,7 +555,8 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
                'native_message': order.get('native_message'),
                'potential_remaining': remaining,
                'order_source': order.get('order_source') or 'STRATEGY',
-               'broker_presence_observed': bool(order.get('broker_presence_observed'))})
+               'broker_presence_observed': bool(order.get('broker_presence_observed')),
+               'cross_day_manual_resolution': order.get('cross_day_manual_resolution')})
     synchronized = connected and snapshot['synchronized'] and adapter_synchronized
     storage_failed = bool(snapshot.get('storage_failed', False))
     clock_fault = snapshot.get('clock_recovery_required')
@@ -651,9 +661,17 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
     config['config_snapshot_hash'] = content_hash(config_snapshot)
     owner_fault_detail = snapshot.get('owner_fault_detail')
     has_sync_isolation = bool(snapshot.get('sync_pending_by_contract'))
+    cross_day_review = cross_day_unresolved_orders(snapshot)
     blocks = []
     if not synchronized or has_sync_isolation:
         blocks.append({'reason_code': 'BROKER_FACTS_INCOMPLETE', 'active': True})
+    if cross_day_review:
+        contracts_str = '、'.join(sorted({item['contract_id'] for item in cross_day_review}))
+        blocks.append({
+            'reason_code': 'CROSS_DAY_MANUAL_REVIEW_REQUIRED',
+            'active': True,
+            'detail': f'存在 {len(cross_day_review)} 笔跨交易日未结异常委托（{contracts_str}），需核对柜台历史委托成交与当前持仓后执行人工处置。',
+        })
     if clock_fault:
         blocks.append({'reason_code': 'CLOCK_FAULT', 'active': True})
     if owner_fault:
@@ -673,7 +691,9 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
         'execution_scope': 'ONLINE_SIMULATION', 'configuration': config,
         'connection': {'broker_connected': connected, 'synchronized': synchronized,
                        'fault': False,
-                       'recovery_required': not synchronized or has_sync_isolation or bool(owner_fault),
+                       'recovery_required': (
+                           not synchronized or has_sync_isolation or bool(cross_day_review) or bool(owner_fault)
+                       ),
                        'owner_fault_code': owner_fault,
                        'owner_fault_detail': owner_fault_detail,
                        'storage_failed': storage_failed,
@@ -681,6 +701,7 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
                        'execution_mode': 'STANDALONE',
                        'account_positions': account_positions,
                        'non_strategy_orders_count': len(snapshot.get('convergence_cancels') or {}),
+                       'cross_day_manual_review': cross_day_review,
                        'reconciliation_probe': reconciliation_probe,
                        'pending_transactions': 0},
         'markets': markets, 'cycles': cycles, 'orders': orders, 'trades': trades,

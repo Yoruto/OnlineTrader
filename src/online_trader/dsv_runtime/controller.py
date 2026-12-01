@@ -93,12 +93,53 @@ class CancelNotAttempted(NamedTuple):
 
 
 def terminal(order):
+    resolution = order.get('cross_day_manual_resolution')
+    if isinstance(resolution, dict):
+        order_day = order.get('native_trading_day')
+        resolved_day = resolution.get('resolved_on_day')
+        if (
+            resolution.get('operator_confirmed') is True
+            and isinstance(order_day, str)
+            and resolution.get('original_trading_day') == order_day
+            and isinstance(resolved_day, str)
+            and resolved_day > order_day
+            and bool(resolution.get('command_id'))
+        ):
+            return True
     if order['send_state'] == 'DEFINITELY_NOT_SENT':
         proof = order.get('local_send_rejection', {})
         return (proof.get('effect_id') == order['child_order_id'] + '-send'
                 and order.get('native_id') is None and order['filled_qty'] == 0)
     return (order['terminal_confirmed'] and order['reported_fill_qty'] == order['filled_qty']
             and order['send_state'] not in {'UNKNOWN', 'SEND_POSSIBLE'})
+
+
+def cross_day_unresolved_orders(state: dict) -> list[dict]:
+    """Return non-terminal child orders whose native trading day precedes the active day."""
+    current_day = state.get('trading_day')
+    if not isinstance(current_day, str) or not current_day:
+        return []
+    result = []
+    for child_id, order in sorted((state.get('orders') or {}).items()):
+        if terminal(order):
+            continue
+        order_day = order.get('native_trading_day')
+        if isinstance(order_day, str) and order_day and order_day < current_day:
+            result.append({
+                'child_order_id': child_id,
+                'contract_id': order['contract_id'],
+                'position_id': order.get('position_id'),
+                'effect': order.get('effect'),
+                'direction': order.get('direction'),
+                'original_qty': int(order.get('original_qty') or 0),
+                'filled_qty': int(order.get('filled_qty') or 0),
+                'send_state': order.get('send_state'),
+                'broker_state': order.get('broker_state'),
+                'native_trading_day': order_day,
+                'current_trading_day': current_day,
+                'broker_presence_observed': bool(order.get('broker_presence_observed')),
+            })
+    return result
 
 
 def tighten_target(position, remaining, *, new_request=False):
@@ -314,6 +355,155 @@ class ExplicitOrderController:
             sequence=frame['sequence'],
         )
 
+    def resolve_cross_day_manual(
+        self,
+        state,
+        *,
+        child_order_ids: list[str],
+        expected_order_days: dict[str, str],
+        operator_confirmed: bool,
+        command_id: str,
+        resolution_note: str | None = None,
+        broker_positions_by_contract: dict[str, dict] | None = None,
+    ) -> list[dict]:
+        """Close out cross-day unresolved children after explicit operator broker verification.
+
+        Never fabricates broker fills or ``DEFINITELY_NOT_SENT``; always keeps entries
+        ``DISARMED`` and records durable audit events in the current boot Journal.
+        """
+        if operator_confirmed is not True:
+            raise TraderError('E_DSV_COMMAND', 'Cross-day manual resolution requires explicit operator confirmation')
+        if type(child_order_ids) is not list or not child_order_ids or len(set(child_order_ids)) != len(child_order_ids):
+            raise TraderError('E_DSV_COMMAND', 'Cross-day manual resolution requires unique child_order_ids')
+        if type(expected_order_days) is not dict or set(expected_order_days) != set(child_order_ids):
+            raise TraderError('E_DSV_SCOPE', 'Cross-day manual resolution requires expected_order_days for every child')
+        current_day = state.get('trading_day')
+        if not isinstance(current_day, str) or not current_day:
+            raise TraderError('E_DSV_SCOPE', 'Current trading day is unavailable for cross-day resolution')
+        if resolution_note is not None and (type(resolution_note) is not str or len(resolution_note) > 256):
+            raise TraderError('E_DSV_COMMAND', 'Cross-day resolution note must be a string up to 256 characters')
+
+        # Validate every target before mutating any state (atomic fail-closed).
+        targets = []
+        for child_id in child_order_ids:
+            order = state['orders'].get(child_id)
+            if order is None:
+                raise TraderError('E_DSV_NATIVE_ID', f'Unknown child order for cross-day resolution: {child_id}')
+            if terminal(order):
+                raise TraderError('E_DSV_NATIVE_FACT', f'Child order is already terminal: {child_id}')
+            order_day = order.get('native_trading_day')
+            if not isinstance(order_day, str) or order_day >= current_day:
+                raise TraderError(
+                    'E_DSV_SCOPE',
+                    f'Manual cross-day resolution is only permitted for prior-day orders ({child_id}: {order_day} vs {current_day})',
+                )
+            if expected_order_days.get(child_id) != order_day:
+                raise TraderError(
+                    'E_DSV_SCOPE',
+                    f'Expected trading day mismatch for cross-day child {child_id}',
+                )
+            targets.append((child_id, order))
+
+        state['running'] = False
+        pending_map = state.get('sync_pending_by_contract') or {}
+        affected_contracts: set[str] = set()
+        resolved_records: list[dict] = []
+        for child_id, order in targets:
+            order_day = order['native_trading_day']
+            contract_id = order['contract_id']
+            affected_contracts.add(contract_id)
+            record = {
+                'resolved_on_day': current_day,
+                'original_trading_day': order_day,
+                'command_id': command_id,
+                'operator_confirmed': True,
+                'note': resolution_note,
+                'prior_send_state': order.get('send_state'),
+                'prior_broker_state': order.get('broker_state'),
+                'prior_filled_qty': int(order.get('filled_qty') or 0),
+                'broker_presence_observed': bool(order.get('broker_presence_observed')),
+            }
+            order['cross_day_manual_resolution'] = record
+            order.pop('local_order_id', None)
+            if order.get('cancel_status'):
+                order['cancel_status'] = 'NOT_NEEDED'
+            if contract_id in pending_map:
+                remaining = [cid for cid in pending_map[contract_id] if cid != child_id]
+                if remaining:
+                    pending_map[contract_id] = remaining
+                else:
+                    pending_map.pop(contract_id, None)
+            row = state['symbols'].get(contract_id)
+            position = None if row is None else row.get('position')
+            if position is not None and position['id'] == order.get('position_id'):
+                position.update(entry_stopped=True, preserve_open_on_stop=False)
+            self.journal.event('CROSS_DAY_ORDER_MANUALLY_RESOLVED', {
+                'child_order_id': child_id,
+                'contract_id': contract_id,
+                'position_id': order.get('position_id'),
+                'effect': order.get('effect'),
+                **record,
+            })
+            self._diag().emit(
+                'CROSS_DAY_ORDER_MANUALLY_RESOLVED',
+                level=logging.WARNING,
+                component='ORDER',
+                priority='HIGH',
+                contract_id=contract_id,
+                position_id=order.get('position_id'),
+                child_order_id=child_id,
+                effect=order.get('effect'),
+                original_trading_day=order_day,
+                resolved_on_day=current_day,
+                reason='OPERATOR_CROSS_DAY_MANUAL_RESOLUTION',
+            )
+            resolved_records.append({'child_order_id': child_id, 'contract_id': contract_id, **record})
+
+        if not pending_map:
+            state.pop('sync_pending_by_contract', None)
+
+        if isinstance(broker_positions_by_contract, dict):
+            for contract_id in sorted(affected_contracts):
+                broker_pos = broker_positions_by_contract.get(contract_id)
+                row = state['symbols'].get(contract_id)
+                position = None if row is None else row.get('position')
+                if not isinstance(broker_pos, dict) or position is None:
+                    continue
+                if broker_pos.get('position_known') is False:
+                    raise TraderError('E_DSV_SYNC', f'Broker position for {contract_id} is currently unknown')
+                own_key = 'long_qty' if position['direction'] == 'LONG' else 'short_qty'
+                actual_qty = quantity(broker_pos.get(own_key, 0))
+                prior_owned = int(position.get('owned') or 0)
+                if actual_qty < prior_owned:
+                    position['owned'] = actual_qty
+                    if position.get('exit_target') is not None:
+                        position['exit_target'] = min(int(position['exit_target']), actual_qty)
+                    position['target_revision'] = int(position.get('target_revision', 1)) + 1
+                    row.pop('ownership_conflict', None)
+                    self.journal.event('CROSS_DAY_POSITION_RECONCILED_TO_BROKER', {
+                        'contract_id': contract_id,
+                        'position_id': position['id'],
+                        'direction': position['direction'],
+                        'prior_owned': prior_owned,
+                        'broker_actual_qty': actual_qty,
+                        'command_id': command_id,
+                        'trading_day': current_day,
+                    })
+                elif row.get('ownership_conflict') == 'POSITION_UNDERCOVERED':
+                    row.pop('ownership_conflict', None)
+                if position['owned'] == 0 and all(terminal(o) for o in self.child_orders(state, position)):
+                    position.pop('close_request_at', None)
+                    position.pop('protection_request_quote', None)
+                    if isinstance(position.get('timers'), dict):
+                        prot_timer = position['timers'].get('protection_sync')
+                        if isinstance(prot_timer, dict):
+                            prot_timer['phase'] = 'INVALIDATED'
+                    position['today'] = 0
+                    position['historical'] = 0
+                    self.settle(state, row)
+
+        return resolved_records
+
     def child_orders(self, state, position, effect=None):
         return [state['orders'][child] for child in position['children']
                 if effect is None or state['orders'][child]['effect'] == effect]
@@ -334,11 +524,11 @@ class ExplicitOrderController:
                 )
             if fact['kind'] == 'LOCAL_ORDER':
                 local = _native_id(fact['native_order_id'])
-                if (order['send_state'] != 'CALL_RETURNED' or order['native_id'] is not None
+                if (order['send_state'] not in {'CALL_RETURNED', 'UNKNOWN'} or order['native_id'] is not None
                         or order.get('local_order_id', local) != local):
                     raise TraderError(
                         'E_DSV_NATIVE_FACT',
-                        f'Local SDK order must match the original returned send ({order["contract_id"]} {child_id}: {local})',
+                        f'Local SDK order must match the original returned or unknown send ({order["contract_id"]} {child_id}: {local})',
                     )
                 order['local_order_id'] = local
                 continue
@@ -1827,6 +2017,11 @@ class ExplicitOrderController:
                 old = previous[-1]
                 allowed_retry = old['cancel_reason'] in {'REPRICE', 'TARGET_REDUCED'}
                 rolled_exit = not opening and old['native_trading_day'] != state['trading_day']
+                cross_day_resolved_exit = (
+                    rolled_exit
+                    and bool(old.get('cross_day_manual_resolution'))
+                    and terminal(old)
+                )
                 newer_target = not opening and position.get('exit_revision', 0) > old.get('exit_revision', 0)
                 local_retry = self._retry_unsent_open(old, market) if opening else self._retry_unsent_exit(old, market, newer_target)
                 local_reason = (old.get('local_send_rejection') or {}).get('rejection_reason')
@@ -1841,8 +2036,15 @@ class ExplicitOrderController:
                     continue
                 rejected_retry = not opening and self._retry_broker_exit_failure(
                     position, old, market, newer_target, wall_time=wall_time)
-                if not rejected_retry and not local_retry and (old['broker_state'] != 'CANCELLED' or not (
-                        allowed_retry or newer_target or rolled_exit and old['cancel_reason'] != 'USER_CANCEL')):
+                if (
+                    not rejected_retry
+                    and not local_retry
+                    and not cross_day_resolved_exit
+                    and (
+                        old['broker_state'] != 'CANCELLED'
+                        or not (allowed_retry or newer_target or rolled_exit and old['cancel_reason'] != 'USER_CANCEL')
+                    )
+                ):
                     if opening:
                         position.update(entry_stopped=True, preserve_open_on_stop=False)
                         if old.get('broker_rejection_detail'):

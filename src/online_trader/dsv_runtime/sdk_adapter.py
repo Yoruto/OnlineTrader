@@ -79,7 +79,7 @@ class DsvSdkAdapter:
 
     def __init__(self, api, account, *, account_key, profile, calendar, sdk_version, clock=None, _connection=None,
                  _legacy_native_orders=None, continuity=None, reference=None, owner_mode='REPLACEMENT',
-                 market_feed_manager=None, broker_snapshot_probe=None):
+                 market_feed_manager=None, broker_snapshot_probe=None, trading_day_resolver=None):
         if sdk_version != SDK_VERSION or not isinstance(profile, DsvProfile) or not isinstance(calendar, TradingCalendar):
             raise TraderError('E_DSV_SDK_SCOPE', 'Expected the pinned SDK, normalized profile and explicit calendar')
         identifier(account_key)
@@ -139,6 +139,7 @@ class DsvSdkAdapter:
         self._verified_trade_facts = {}
         self._unknown_snapshots = {}
         self._broker_snapshot_probe = broker_snapshot_probe
+        self._trading_day_resolver = trading_day_resolver
         self._local_order_first_seen = {}
         self._local_probe_lock = Lock()
         self._local_probe_in_flight = False
@@ -731,6 +732,34 @@ class DsvSdkAdapter:
         self._last_calendar_refresh_diag = None
         return True
 
+    def _resolve_calendar_trading_day(self, current_day: str | None, now) -> str | None:
+        """Resolve the active trading day from the bound calendar when no external resolver was supplied."""
+        if getattr(self, 'calendar', None) is None or not getattr(self, 'contracts', ()):
+            return current_day
+        now_utc = now if isinstance(now, str) else utc_text(now)
+        windows = [self.calendar.query(code, now_utc) for code in self.contracts]
+        if any(not window.get('complete') for window in windows):
+            return current_day
+        active_windows = [
+            window for window in windows
+            if window.get('is_trading') and window.get('session')
+        ]
+        if not active_windows:
+            return current_day
+        active_days = {window['session'].get('trading_day') for window in active_windows}
+        if len(active_days) > 1:
+            raise TraderError('E_DSV_SCOPE', 'Active contracts disagree on cabinet trading day')
+        candidate = next(iter(active_days))
+        if candidate and (not current_day or candidate >= current_day):
+            return candidate
+        return current_day
+
+    def _reconcile_trading_day_arg(self):
+        resolver = getattr(self, '_trading_day_resolver', None)
+        if callable(resolver):
+            return resolver
+        return self._resolve_calendar_trading_day
+
     def command(self, session, command, *, prepared_contracts=None):
         """Run a user command through the same owner and committed effect path."""
         state = self._bind(session)
@@ -748,7 +777,12 @@ class DsvSdkAdapter:
                 if self.connection is not None else True
             )
             try:
-                self.step(session, trading_day=state['trading_day'], complete=complete_fn, force_full_round=True)
+                self.step(
+                    session,
+                    trading_day=self._reconcile_trading_day_arg(),
+                    complete=complete_fn,
+                    force_full_round=True,
+                )
                 state = session.snapshot()
                 if state.get('sync_pending_by_contract') and getattr(self, 'owner_mode', None) == 'STANDALONE':
                     reconcile_receipt = self._handle_standalone_reconcile_pending(
@@ -760,6 +794,42 @@ class DsvSdkAdapter:
             except TraderError as error:
                 session.set_owner_fault_detail(str(error))
                 raise TraderError(error.code, f'重新核对失败（{error.code}）：{error}') from error
+        if command.get('action') == 'RESOLVE_CROSS_DAY_ORDERS':
+            complete_fn = (
+                (lambda: bool(self.connection.broker_connected and self.connection.complete()))
+                if self.connection is not None else True
+            )
+            step_res = self.step(
+                session,
+                trading_day=self._reconcile_trading_day_arg(),
+                complete=complete_fn,
+                force_full_round=True,
+            )
+            if isinstance(step_res, dict) and step_res.get('type') == 'DISCONNECTED':
+                raise TraderError('E_DSV_SYNC', '跨日人工处置需要当前已连接的完整柜台持仓快照。')
+            state = session.snapshot()
+            broker_positions = {}
+            for child_id in (command.get('child_order_ids') or ()):
+                order = state.get('orders', {}).get(child_id)
+                if order is None:
+                    continue
+                cid = order['contract_id']
+                mkt = self.dispatch_market.get(cid)
+                if mkt is not None:
+                    broker_positions[cid] = {
+                        'long_qty': mkt.get('long_qty', 0),
+                        'short_qty': mkt.get('short_qty', 0),
+                        'position_known': mkt.get('position_known', True),
+                    }
+            self.enabled = False
+            receipt = session.command(command, broker_positions_by_contract=broker_positions)
+            self.step(
+                session,
+                trading_day=self._reconcile_trading_day_arg(),
+                complete=complete_fn,
+                force_full_round=True,
+            )
+            return receipt
         added = tuple(command.get('added_contracts') or ()) if command.get('action') == 'SAVE_PARAMETERS' else ()
         if added and prepared_contracts is None:
             candidate = DsvProfile.from_record(command['profile'])
@@ -856,11 +926,11 @@ class DsvSdkAdapter:
                 self.disconnect(session)
                 self.pump_auxiliary_market_feed()
                 return {'type': 'DISCONNECTED', 'synchronized': False}
-            day_held = False
+            day_held = not self._protection_clock_ready() or bool((self._health or {}).get('reason'))
             calendar_refreshed = False
             if callable(trading_day):
+                self._trading_day_resolver = trading_day
                 current_day = state['trading_day']
-                day_held = not self._protection_clock_ready() or bool(self._health.get('reason'))
                 if not day_held:
                     calendar_refreshed = self._maybe_refresh_standalone_calendar(session, sample)
                 trading_day = current_day if day_held else trading_day(current_day, sample.utc)
@@ -1089,6 +1159,8 @@ class DsvSdkAdapter:
         active = [window for window in windows.values() if window['is_trading']]
         if day != state['trading_day'] and (not active or any(window['trading_day'] != day for window in active)):
             raise TraderError('E_DSV_SDK_SCOPE', 'A cabinet-day change requires matching active calendar sessions')
+        active_day_mismatch = bool(active and any(window['trading_day'] != day for window in active))
+        effective_day_held = bool(day_held or active_day_mismatch)
         bindings = {self.order_id(child): order for child, order in state['orders'].items()}
         orders = self.api.get_order(account=self.account)
         trades = self.api.get_trade(account=self.account)
@@ -1098,7 +1170,7 @@ class DsvSdkAdapter:
         accepted = {self.order_id(order['child_order_id']): order.get('native_order_time_ns') for order in state['orders'].values()}
         accepted.update({fact['native_order_id']: fact['source_time_ns'] for fact in native if 'source_time_ns' in fact})
         details, foreign_trades, deferred = self._trade_facts(
-            trades, bindings, day, accepted, needs_recovery=bool(state['orders']), day_held=day_held)
+            trades, bindings, day, accepted, needs_recovery=bool(state['orders']), day_held=effective_day_held)
         self.metrics['native_fill_waiting_day_contracts'] = len(deferred)
         has_sync_isolation = bool(state.get('sync_pending_by_contract'))
         self._record_unknown_snapshots(state, trading_day=day)
@@ -1106,7 +1178,7 @@ class DsvSdkAdapter:
                              if self.connection is not None else True)
         stale_local_orders, probe_reconcile_evidence = self._observe_stale_local_orders(
             state, orders, trades, native,
-            day=day, day_held=day_held, snapshot_complete=snapshot_complete,
+            day=day, day_held=effective_day_held, snapshot_complete=snapshot_complete,
         )
         active_evidence = reconcile_evidence or probe_reconcile_evidence
         reconcile = bool(
@@ -1119,7 +1191,7 @@ class DsvSdkAdapter:
             reconcile=reconcile,
             snapshot_complete=snapshot_complete,
             trading_day=day,
-            day_held=day_held,
+            day_held=effective_day_held,
             reconcile_evidence=active_evidence,
         )
         broker_present_orders = self._collect_pending_broker_presence(state)
@@ -1163,7 +1235,7 @@ class DsvSdkAdapter:
                  'trading_days': self.trading_days, 'calendar_hash': self.calendar.content_hash,
                  'synchronized': True, 'market': markets,
                  'sync_orders': coverage,
-                 'broker_order_snapshot_complete': bool(reconcile and snapshot_complete and not day_held),
+                 'broker_order_snapshot_complete': bool(reconcile and snapshot_complete and not effective_day_held),
                  'absent_orders': absent_orders,
                  'native': changes}
         if stale_local_orders:
@@ -2409,7 +2481,7 @@ class DsvSdkAdapter:
         for child_id, order in state.get('orders', {}).items():
             if (
                 child_id in real_seen
-                or order.get('send_state') != 'CALL_RETURNED'
+                or order.get('send_state') not in {'CALL_RETURNED', 'UNKNOWN'}
                 or order.get('native_id') is not None
                 or order.get('broker_state') not in {None, 'NOT_SEEN'}
                 or order.get('filled_qty')
@@ -2440,8 +2512,14 @@ class DsvSdkAdapter:
                     'trading_day': order_day,
                 }
             elif entry is None:
+                init_ns = now_ns
+                if order.get('send_state') == 'UNKNOWN':
+                    err = order.get('last_dispatch_error') if isinstance(order.get('last_dispatch_error'), dict) else {}
+                    raw_ret = err.get('returned_monotonic_ns') or err.get('dispatch_monotonic_ns')
+                    if isinstance(raw_ret, str) and raw_ret.isdecimal():
+                        init_ns = min(now_ns, int(raw_ret))
                 first_seen[child_id] = {
-                    'first_seen_ns': now_ns,
+                    'first_seen_ns': init_ns,
                     'source_epoch': current_td_epoch,
                     'adapter_epoch': adapter_epoch,
                     'trading_day': order_day,
@@ -2453,7 +2531,10 @@ class DsvSdkAdapter:
         stale_ns = int(self._LOCAL_ORDER_STALE_SECONDS * NS_PER_SECOND)
         timed_out = [
             cid for cid in pending_local
-            if now_ns - first_seen[cid]['first_seen_ns'] >= stale_ns
+            if (
+                state['orders'][cid].get('send_state') == 'UNKNOWN'
+                or now_ns - first_seen[cid]['first_seen_ns'] >= stale_ns
+            )
         ]
         probe_candidates = [
             cid for cid in timed_out
@@ -2915,14 +2996,27 @@ class DsvSdkAdapter:
                     and not getattr(order, 'exchange_order_id', None))
                 if (
                     is_synthetic_local
-                    and binding['send_state'] == 'DEFINITELY_NOT_SENT'
-                    and (binding.get('local_send_rejection') or {}).get('rejection_reason') == 'BROKER_NEGATIVE_RECONCILED'
+                    and (
+                        (
+                            binding['send_state'] == 'DEFINITELY_NOT_SENT'
+                            and (binding.get('local_send_rejection') or {}).get('rejection_reason')
+                            == 'BROKER_NEGATIVE_RECONCILED'
+                        )
+                        or bool(binding.get('cross_day_manual_resolution'))
+                    )
                 ):
                     continue
-                is_local_pending = is_synthetic_local and binding['send_state'] == 'CALL_RETURNED'
-                if is_local_pending and (
-                        binding['child_order_id'] in self._local_returns
-                        or getattr(self, 'owner_mode', None) == 'STANDALONE'):
+                is_local_pending = is_synthetic_local and (
+                    (
+                        binding['send_state'] == 'CALL_RETURNED'
+                        and (
+                            binding['child_order_id'] in self._local_returns
+                            or getattr(self, 'owner_mode', None) == 'STANDALONE'
+                        )
+                    )
+                    or binding['send_state'] == 'UNKNOWN'
+                )
+                if is_local_pending:
                     fact = self._fact('LOCAL_ORDER', binding, native_id)
                     result.append(fact)
                     continue

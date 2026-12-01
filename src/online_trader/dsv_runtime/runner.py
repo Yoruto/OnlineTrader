@@ -569,10 +569,19 @@ class DsvSession:
                    or row.get('native_conflicts') or row.get('ownership_conflict')
                    for row in state['symbols'].values())
 
-    def command(self, command):
+    def command(self, command, *, broker_positions_by_contract=None):
         self._check_owner()
         try:
-            receipt = self._run('COMMAND', command, self._operate)
+            if broker_positions_by_contract is not None:
+                receipt = self._run(
+                    'COMMAND',
+                    command,
+                    lambda state, cmd: self._operate(
+                        state, cmd, broker_positions_by_contract=broker_positions_by_contract,
+                    ),
+                )
+            else:
+                receipt = self._run('COMMAND', command, self._operate)
         except (KeyError, TypeError) as error:
             raise TraderError('E_DSV_COMMAND', 'Malformed offline command') from error
         if command.get('action') == 'SAVE_PARAMETERS' and any(
@@ -1766,7 +1775,8 @@ class DsvSession:
                 reason='SYNCHRONIZE_PENDING_CHILDREN_MISSING',
                 detail=f'missing={",".join(missing)};unknown={",".join(unknown_missing)}',
             )
-            if all(contract in missing_by_contract for contract in state['symbols']):
+            if state['symbols'] and all(contract in missing_by_contract for contract in state['symbols']):
+                state['synchronized'] = False
                 return
         else:
             self._diag().observe_block(('synchronize', 'ACCOUNT'), active=False)
@@ -2395,7 +2405,7 @@ class DsvSession:
             return retry, 'USER_CANCEL'
         return None, 'CANCEL_UNAVAILABLE'
 
-    def _operate(self, state, command, *, defer_cancels=False):
+    def _operate(self, state, command, *, defer_cancels=False, broker_positions_by_contract=None):
         action = command['action']
         if action == 'CLOCK_RECOVER':
             if (not state.get('clock_recovery_required') or not state.get('clock_native_reconciled')
@@ -2575,6 +2585,23 @@ class DsvSession:
             state['owner_fault_detail'] = None
             return [{'reason': 'BROKER_FACTS_RECONCILED', 'sequence': state['sequence'],
                      'rule_ids': ['I01', 'I02']}], []
+        if action == 'RESOLVE_CROSS_DAY_ORDERS':
+            resolved = self._controller.resolve_cross_day_manual(
+                state,
+                child_order_ids=command['child_order_ids'],
+                expected_order_days=command['expected_order_days'],
+                operator_confirmed=command.get('operator_confirmed') is True,
+                command_id=command['id'],
+                resolution_note=command.get('resolution_note'),
+                broker_positions_by_contract=broker_positions_by_contract,
+            )
+            return [{
+                'reason': 'CROSS_DAY_ORDERS_MANUALLY_RESOLVED',
+                'child_order_ids': [item['child_order_id'] for item in resolved],
+                'resolved_on_day': state['trading_day'],
+                'entry_authority': 'DISARMED',
+                'rule_ids': ['I01', 'I02'],
+            }], []
         if action == 'SAVE_PARAMETERS':
             candidate = self._parameter_save_candidate(state, command)
             if candidate is None:

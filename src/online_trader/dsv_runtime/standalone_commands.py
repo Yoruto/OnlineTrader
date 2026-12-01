@@ -179,8 +179,37 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
         return result
     if operation == 'REQUEST_RECONCILIATION':
         _account_scope(scope)
-        if set(parameters) - {'requested_scope', 'position_cycle_id', 'clock_recovery_id'}:
+        allowed_params = {'requested_scope', 'position_cycle_id', 'clock_recovery_id', 'cross_day_manual_resolve'}
+        if set(parameters) - allowed_params:
             raise TraderError('E_AUTH', 'Legacy evidence import is not a target-owner reconciliation command')
+        manual_resolve = parameters.get('cross_day_manual_resolve')
+        if manual_resolve is not None:
+            if type(manual_resolve) is not dict:
+                raise TraderError('E_SCHEMA', 'Cross-day manual resolution requires an object payload')
+            allowed_resolve_keys = {
+                'child_order_ids', 'expected_order_days', 'operator_confirmed', 'resolution_note',
+            }
+            if set(manual_resolve) - allowed_resolve_keys:
+                raise TraderError('E_SCHEMA', 'Cross-day manual resolution contains unexpected fields')
+            child_ids = manual_resolve.get('child_order_ids')
+            if type(child_ids) is not list or not child_ids or len(set(child_ids)) != len(child_ids):
+                raise TraderError('E_SCHEMA', 'Cross-day manual resolution requires unique child_order_ids')
+            validated_ids = [identifier(cid) for cid in child_ids]
+            expected_days = manual_resolve.get('expected_order_days')
+            if type(expected_days) is not dict or set(expected_days) != set(validated_ids):
+                raise TraderError('E_SCHEMA', 'Cross-day manual resolution requires expected_order_days for every child')
+            if manual_resolve.get('operator_confirmed') is not True:
+                raise TraderError('E_SCHEMA', 'Cross-day manual resolution requires operator_confirmed=true')
+            note = manual_resolve.get('resolution_note')
+            if note is not None and (type(note) is not str or len(note) > 256):
+                raise TraderError('E_SCHEMA', 'Cross-day resolution note must be a string up to 256 characters')
+            return common | {
+                'action': 'RESOLVE_CROSS_DAY_ORDERS',
+                'child_order_ids': validated_ids,
+                'expected_order_days': {cid: str(expected_days[cid]) for cid in validated_ids},
+                'operator_confirmed': True,
+                'resolution_note': note,
+            }
         if snapshot.get('clock_recovery_required'):
             return common | {
                 'action': 'CLOCK_RECOVER',

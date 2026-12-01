@@ -1239,6 +1239,32 @@
       "properties": {
         "query_order_archive": {"const": true},
         "historical_orders": {"type": "object"},
+        "cross_day_manual_resolve": {
+          "type": "object",
+          "properties": {
+            "child_order_ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 256,
+              "items": {"$ref": "#/$defs/id"}
+            },
+            "expected_order_days": {
+              "type": "object",
+              "minProperties": 1,
+              "maxProperties": 256,
+              "additionalProperties": {"type": "string", "minLength": 10, "maxLength": 10}
+            },
+            "operator_confirmed": {"const": true},
+            "resolution_note": {
+              "anyOf": [
+                {"type": "string", "maxLength": 256},
+                {"type": "null"}
+              ]
+            }
+          },
+          "required": ["child_order_ids", "expected_order_days", "operator_confirmed"],
+          "additionalProperties": false
+        },
         "requested_scope": {
           "type": "string",
           "enum": [

@@ -186,6 +186,23 @@ def attention_summary(
             detail_text='查看阻挡详情',
             items=['先修复 Windows 时间或交易日证据，再点击“重新核对”；不会重发订单'],
         )
+    elif 'CROSS_DAY_MANUAL_REVIEW_REQUIRED' in blocks:
+        cross_day_items = connection.get('cross_day_manual_review') or ()
+        contracts = len({row.get('contract_id') for row in cross_day_items if isinstance(row, Mapping)})
+        count = len(cross_day_items)
+        summary = (
+            f'存在 {count} 笔、{contracts} 个合约的跨交易日未结异常委托，常规重新核对不会自动释放。'
+            '请核对柜台历史委托成交与当前持仓后执行跨日人工处置。'
+            if count
+            else '存在跨交易日未结异常委托，常规重新核对不会自动释放；请核对柜台历史委托成交与当前持仓后执行人工处置。'
+        )
+        result.update(
+            title='存在跨交易日异常委托，需人工处置',
+            reconcile=False,
+            detail_target='orders',
+            detail_text='查看异常委托',
+            items=[summary],
+        )
     elif owner_faults:
         detail_map = {
             str(block.get('reason_code')): str(block.get('detail'))
