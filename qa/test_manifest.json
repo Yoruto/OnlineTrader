@@ -180,6 +180,44 @@
       ],
       "case_overrides": {}
     },
+    "test_audit_reconciliation_cancel_cache": {
+      "tier": "T1",
+      "domains": [
+        "trading",
+        "runtime",
+        "recovery",
+        "account"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline",
+        "Trading",
+        "Runtime"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "TestAccountHistoryCheckpointConsistency.test_broker_report_and_standalone_report_ignore_concurrent_wal_write_after_checkpoint",
+        "TestAccountHistoryCheckpointConsistency.test_multithreaded_wal_writer_and_report_readers_remain_mutually_consistent",
+        "TestCancelFeedbackAndRetryAuditFixes.test_cancel_feedback_reflects_exact_effect_dispatch_and_batch_partial_outcomes",
+        "TestCancelFeedbackAndRetryAuditFixes.test_manual_cancel_exceeds_auto_12_limit_but_enforces_min_interval_and_risk_control",
+        "TestCancelFeedbackAndRetryAuditFixes.test_standalone_owner_submit_command_uses_dispatch_cancel_feedback",
+        "TestOrderReconciliationAuditFixes.test_disconnect_invalidates_inflight_probe_and_md_only_reconnect_does_not_reconcile_unknown",
+        "TestOrderReconciliationAuditFixes.test_explicit_operator_reconcile_recovers_stale_close_and_rejects_insufficient_probes",
+        "TestOrderReconciliationAuditFixes.test_late_order_and_trade_ack_recovers_stale_isolated_contract_without_error",
+        "TestOrderReconciliationAuditFixes.test_probe_found_on_broker_permanently_vetoes_reconcile_absence",
+        "TestOrderReconciliationAuditFixes.test_stale_call_returned_close_preserves_reservation_and_isolates_only_affected_contract",
+        "TestOrderReconciliationAuditFixes.test_trade_before_order_ack_forbids_negative_reconciliation_even_on_explicit_reconcile",
+        "TestOrderReconciliationAuditFixes.test_trading_day_switch_forbids_negative_reconciliation_for_unknown_and_call_returned"
+      ],
+      "case_overrides": {}
+    },
     "test_auto_offsets_runtime": {
       "tier": "T2",
       "domains": [
