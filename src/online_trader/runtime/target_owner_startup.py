@@ -243,12 +243,26 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                         'detail': str(aux_error)[:240],
                     },
                 )
+        def _probe_broker_order_ids() -> tuple[frozenset[str], frozenset[str]]:
+            reader = strategy_port(grant).connect(credentials, grant, clock, read_only=True)
+            try:
+                orders = reader.api.get_order(account=reader.account) or {}
+                trades = reader.api.get_trade(account=reader.account) or {}
+                order_ids = frozenset(str(oid) for oid in orders.keys())
+                trade_order_ids = frozenset(
+                    str(getattr(t, 'order_id', '')) for t in trades.values() if getattr(t, 'order_id', None)
+                )
+                return order_ids, trade_order_ids
+            finally:
+                reader.close()
+
         owner = create_standalone_owner(
             session_storage.ledger, binding=binding, connection=connection,
             profile=profile, calendar=calendar, clock=clock,
             configuration_revision=configuration_revision,
             algo_supervisor=algo_supervisor,
-            market_feed_manager=market_feed_manager)
+            market_feed_manager=market_feed_manager,
+            broker_snapshot_probe=_probe_broker_order_ids)
         market_feed_owned_by_owner = True
         if diagnostic_sink is not None:
             trackers = (

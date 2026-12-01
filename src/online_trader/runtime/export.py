@@ -904,6 +904,10 @@ def load_standalone_report_from_cache(
             to_day=to_day,
         )
 
+    funds_map: dict[str, dict] = {}
+    orders_map: dict[tuple, dict] = {}
+    trades_map: dict[tuple, dict] = {}
+    day_stats: dict[str, dict] = {}
     try:
         with closing(sqlite3.connect(target.as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
             db.row_factory = sqlite3.Row
@@ -913,7 +917,6 @@ def load_standalone_report_from_cache(
             ).fetchall()
             if len(scope) != 1 or scope[0]['schema_version'] != HISTORY_SCHEMA or scope[0]['account_key'] != account_key:
                 raise TraderError('E_SCOPE', '账户历史缓存不属于当前所选账户')
-            query = 'SELECT * FROM broker_snapshots'
             params: list[str] = []
             clauses: list[str] = []
             if from_day is not None:
@@ -922,57 +925,129 @@ def load_standalone_report_from_cache(
             if to_day is not None:
                 clauses.append('trading_day <= ?')
                 params.append(to_day)
-            if clauses:
-                query += ' WHERE ' + ' AND '.join(clauses)
-            query += ' ORDER BY snapshot_seq'
-            rows = db.execute(query, params).fetchall()
+            where_sql = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
+            summary_rows = db.execute(
+                f'''SELECT trading_day,
+                           COUNT(*) AS observations,
+                           SUM(CASE WHEN complete != 0 THEN 1 ELSE 0 END) AS complete_observations,
+                           MAX(CASE WHEN complete != 0 THEN snapshot_seq ELSE NULL END) AS complete_seq
+                    FROM broker_snapshots{where_sql}
+                    GROUP BY trading_day''',
+                params,
+            ).fetchall()
+            complete_seqs: list[int] = []
+            for row in summary_rows:
+                day = row['trading_day']
+                day_stats[day] = {
+                    'observations': row['observations'],
+                    'complete': row['complete_observations'],
+                }
+                if row['complete_seq'] is not None:
+                    complete_seqs.append(row['complete_seq'])
+            if complete_seqs:
+                for start in range(0, len(complete_seqs), 500):
+                    batch = complete_seqs[start:start + 500]
+                    placeholders = ','.join('?' for _ in batch)
+                    for row in db.execute(
+                        f'''SELECT trading_day, observed_at_utc,
+                                   json_extract(payload_json, '$.funds') AS funds_json
+                            FROM broker_snapshots
+                            WHERE snapshot_seq IN ({placeholders})
+                            ORDER BY snapshot_seq''',
+                        batch,
+                    ):
+                        funds_raw = row['funds_json']
+                        funds_val = json.loads(funds_raw) if isinstance(funds_raw, str) else {}
+                        funds_map[row['trading_day']] = {
+                            'trading_day': row['trading_day'],
+                            'observed_at_utc': row['observed_at_utc'],
+                            'status': 'OBSERVED',
+                            'fact': funds_val if isinstance(funds_val, dict) else {},
+                        }
+                complete_where = (' WHERE ' + ' AND '.join([*clauses, 'complete != 0']))
+                last_orders_key = None
+                last_orders_row = None
+                last_trades_key = None
+                last_trades_row = None
+
+                def _flush_orders(item_row) -> None:
+                    raw = item_row['orders_json']
+                    if not isinstance(raw, str):
+                        return
+                    parsed = json.loads(raw)
+                    if not isinstance(parsed, list):
+                        return
+                    day = item_row['trading_day']
+                    gateway = item_row['gateway_identity']
+                    observed = item_row['observed_at_utc']
+                    for order in parsed:
+                        if not isinstance(order, dict):
+                            continue
+                        identity = order.get('order_id')
+                        if isinstance(identity, str) and identity:
+                            orders_map[(day, gateway, identity)] = {
+                                'trading_day': day,
+                                'gateway_identity': gateway,
+                                'record_id': identity,
+                                'observed_at_utc': observed,
+                                'status': 'OBSERVED',
+                                'fact': order,
+                            }
+
+                def _flush_trades(item_row) -> None:
+                    raw = item_row['trades_json']
+                    if not isinstance(raw, str):
+                        return
+                    parsed = json.loads(raw)
+                    if not isinstance(parsed, list):
+                        return
+                    day = item_row['trading_day']
+                    gateway = item_row['gateway_identity']
+                    observed = item_row['observed_at_utc']
+                    for trade in parsed:
+                        if not isinstance(trade, dict):
+                            continue
+                        identity = trade.get('trade_id')
+                        if isinstance(identity, str) and identity:
+                            trades_map[(day, gateway, identity)] = {
+                                'trading_day': day,
+                                'gateway_identity': gateway,
+                                'record_id': identity,
+                                'observed_at_utc': observed,
+                                'status': 'OBSERVED',
+                                'fact': trade,
+                            }
+
+                for row in db.execute(
+                    f'''SELECT trading_day, gateway_identity, observed_at_utc,
+                               json_extract(payload_json, '$.orders') AS orders_json,
+                               json_extract(payload_json, '$.trades') AS trades_json
+                        FROM broker_snapshots{complete_where}
+                        ORDER BY snapshot_seq''',
+                    params,
+                ):
+                    o_key = (row['trading_day'], row['gateway_identity'], row['orders_json'])
+                    if o_key != last_orders_key:
+                        if last_orders_row is not None:
+                            _flush_orders(last_orders_row)
+                        last_orders_key = o_key
+                    last_orders_row = row
+
+                    t_key = (row['trading_day'], row['gateway_identity'], row['trades_json'])
+                    if t_key != last_trades_key:
+                        if last_trades_row is not None:
+                            _flush_trades(last_trades_row)
+                        last_trades_key = t_key
+                    last_trades_row = row
+
+                if last_orders_row is not None:
+                    _flush_orders(last_orders_row)
+                if last_trades_row is not None:
+                    _flush_trades(last_trades_row)
     except TraderError:
         raise
-    except sqlite3.Error as error:
+    except (sqlite3.Error, json.JSONDecodeError, ValueError, TypeError) as error:
         raise TraderError('E_STORAGE', '无法只读打开账户历史缓存 account-history.db') from error
-
-    funds_map: dict[str, dict] = {}
-    orders_map: dict[tuple, dict] = {}
-    trades_map: dict[tuple, dict] = {}
-    day_stats: dict[str, dict] = {}
-    for row in rows:
-        day = row['trading_day']
-        stats = day_stats.setdefault(day, {'observations': 0, 'complete': 0})
-        stats['observations'] += 1
-        if not row['complete']:
-            continue
-        stats['complete'] += 1
-        payload = strict_loads(row['payload_json'])
-        observed = row['observed_at_utc']
-        gateway = row['gateway_identity']
-        funds_map[day] = {
-            'trading_day': day,
-            'observed_at_utc': observed,
-            'status': 'OBSERVED',
-            'fact': payload.get('funds') or {},
-        }
-        for order in payload.get('orders') or ():
-            identity = order.get('order_id')
-            if isinstance(identity, str) and identity:
-                orders_map[(day, gateway, identity)] = {
-                    'trading_day': day,
-                    'gateway_identity': gateway,
-                    'record_id': identity,
-                    'observed_at_utc': observed,
-                    'status': 'OBSERVED',
-                    'fact': order,
-                }
-        for trade in payload.get('trades') or ():
-            identity = trade.get('trade_id')
-            if isinstance(identity, str) and identity:
-                trades_map[(day, gateway, identity)] = {
-                    'trading_day': day,
-                    'gateway_identity': gateway,
-                    'record_id': identity,
-                    'observed_at_utc': observed,
-                    'status': 'OBSERVED',
-                    'fact': trade,
-                }
 
     coverage = _build_cache_coverage(day_stats, from_day, to_day)
     return build_standalone_report(

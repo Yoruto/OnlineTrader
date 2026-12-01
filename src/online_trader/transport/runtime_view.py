@@ -277,7 +277,7 @@ class RuntimeViewClient(CancellablePipeClient):
     def _read_history(self, kind, fields):
         with self.open_connection(self.pipe, timeout=1, validator=validate_wire) as connection:
             connection.send({'protocol': PROTOCOL, 'kind': kind, **fields}, timeout=1)
-            response = connection.recv(timeout=7 if kind == 'history-days' else 3)
+            response = connection.recv(timeout=20 if kind == 'history-days' else 3)
         if response['kind'] == 'HISTORY_ERROR':
             raise TraderError(response['body']['code'], response['body']['message'])
         if response['kind'] != 'HISTORY':

@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
+import json
 from pathlib import Path
 from queue import Empty, Full, Queue
 import re
@@ -17,6 +18,16 @@ SCHEMA = 'ONLINE_TRADER_BROKER_HISTORY/1'
 DAY_SCHEMA = 'ONLINE_TRADER_ACCOUNT_DAY_HISTORY/1'
 SECTIONS = ('coverage', 'funds', 'positions', 'orders', 'trades', 'owned-trades')
 _FILTERABLE = {'positions', 'orders', 'trades', 'owned-trades'}
+_SECTION_JSON_PATHS = {
+    'funds': '$.funds',
+    'positions': '$.positions',
+    'orders': '$.orders',
+    'trades': '$.trades',
+}
+_BUSINESS_HASH_FIELDS = (
+    'trading_day', 'gateway_identity', 'source_epoch', 'complete',
+    'funds', 'positions', 'orders', 'trades',
+)
 _CURSOR = re.compile(r'(0|[1-9][0-9]{0,18})\.([0-9]{1,9})\.([a-f0-9]{64})\Z')
 _FIELDS = {
     'funds': ('balance', 'pre_balance', 'available', 'margin', 'frozen_margin', 'close_profit',
@@ -102,6 +113,22 @@ def _validate_snapshot(snapshot, account_key):
     return canonical_bytes(snapshot)
 
 
+def _snapshot_business_hash(snapshot):
+    return content_hash({key: snapshot.get(key) for key in _BUSINESS_HASH_FIELDS})
+
+
+def _loads_cached_section(raw, expected_type):
+    if type(raw) is not str:
+        raise TraderError('E_SCHEMA', 'Malformed cached broker snapshot section')
+    try:
+        value = json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError) as error:
+        raise TraderError('E_SCHEMA', 'Malformed cached broker snapshot section') from error
+    if type(value) is not expected_type:
+        raise TraderError('E_SCHEMA', 'Malformed cached broker snapshot section')
+    return value
+
+
 class BrokerHistoryWriter:
     """Bounded asynchronous snapshot writer; trading never waits on cache I/O."""
 
@@ -109,11 +136,27 @@ class BrokerHistoryWriter:
         self.path = initialize_cache(path, account_key, provider)
         self.account_key = account_key
         self.on_error = on_error
+        self._last_business_hash = self._load_latest_business_hash()
         self._closed = Event()
         self.close_completed = None
         self.queue = Queue(maxsize=1)
         self.thread = Thread(target=self._run, name='broker-history-cache', daemon=True)
         self.thread.start()
+
+    def _load_latest_business_hash(self):
+        try:
+            with closing(_open(self.path)) as db:
+                row = db.execute(
+                    'SELECT payload_json FROM broker_snapshots ORDER BY snapshot_seq DESC LIMIT 1'
+                ).fetchone()
+            if row is None:
+                return None
+            payload = json.loads(row['payload_json'])
+            if type(payload) is not dict:
+                return None
+            return _snapshot_business_hash(payload)
+        except (sqlite3.Error, TraderError, json.JSONDecodeError, TypeError, ValueError):
+            return None
 
     def offer(self, snapshot, observed_at_utc=None):
         if self._closed.is_set():
@@ -139,6 +182,9 @@ class BrokerHistoryWriter:
             snapshot, observed = item
             try:
                 raw = _validate_snapshot(snapshot, self.account_key)
+                business_hash = _snapshot_business_hash(snapshot)
+                if business_hash == self._last_business_hash:
+                    continue
                 coverage = 'COMPLETE' if snapshot['complete'] else 'PARTIAL'
                 with closing(_open(self.path)) as db:
                     db.execute('PRAGMA synchronous=NORMAL')
@@ -161,6 +207,7 @@ class BrokerHistoryWriter:
                         snapshot['trading_day'], 'ACCOUNT_SNAPSHOT', coverage,
                         snapshot['source_epoch'], observed))
                     db.commit()
+                self._last_business_hash = business_hash
             except Exception as error:
                 if self.on_error is not None:
                     try:self.on_error(error)
@@ -261,6 +308,8 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
             'section': section, 'contract': contract, 'schema_version': DAY_SCHEMA, 'environment': 'ONLINE_SIM'}
     if not target.is_file():
         return base | {'read_at_event_seq': '0', 'coverage': [], 'records': [], 'next_cursor': None}
+    by_day = {}
+    records = []
     try:
         with closing(_open(target)) as db:
             scope = _scope(db, account_key)
@@ -278,23 +327,76 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
                                   | {'created_at_utc': scope['created_at_utc'], 'checkpoint': str(checkpoint)})
             if expected is not None and expected != digest:
                 raise TraderError('E_HISTORY_CURSOR', 'The history cursor belongs to another query')
-            rows = db.execute('''SELECT * FROM broker_snapshots WHERE snapshot_seq<=?
-                AND trading_day BETWEEN ? AND ? ORDER BY snapshot_seq''', (checkpoint, from_day, to_day)).fetchall()
+            summary_rows = db.execute('''SELECT
+                    trading_day,
+                    COUNT(*) AS observations,
+                    SUM(CASE WHEN complete != 0 THEN 1 ELSE 0 END) AS complete_observations,
+                    MAX(snapshot_seq) AS observation_seq,
+                    MAX(CASE WHEN complete != 0 THEN snapshot_seq ELSE NULL END) AS complete_seq
+                FROM broker_snapshots
+                WHERE snapshot_seq <= ? AND trading_day BETWEEN ? AND ?
+                GROUP BY trading_day''', (checkpoint, from_day, to_day)).fetchall()
+            complete_seqs = []
+            for row in summary_rows:
+                by_day[row['trading_day']] = {
+                    'observations': row['observations'],
+                    'complete_observations': row['complete_observations'],
+                    'observation_seq': row['observation_seq'],
+                    'complete_seq': row['complete_seq'],
+                }
+                if row['complete_seq'] is not None:
+                    complete_seqs.append(row['complete_seq'])
+            if section != 'coverage' and section != 'owned-trades' and complete_seqs:
+                selected = {}
+                if section == 'funds':
+                    placeholders = ','.join('?' for _ in complete_seqs)
+                    for row in db.execute(f'''SELECT snapshot_seq, trading_day, gateway_identity,
+                            source_epoch, observed_at_utc,
+                            json_extract(payload_json, '$.funds') AS section_json
+                        FROM broker_snapshots
+                        WHERE snapshot_seq IN ({placeholders})
+                        ORDER BY snapshot_seq''', complete_seqs):
+                        day = row['trading_day']
+                        funds = _loads_cached_section(row['section_json'], dict)
+                        selected[(day, 'FUNDS')] = _material_row(day, row, section, 'FUNDS', funds)
+                else:
+                    identity_key = 'order_id' if section == 'orders' else 'trade_id' if section == 'trades' else 'contract_id'
+                    json_path = _SECTION_JSON_PATHS[section]
+                    last_run_key = None
+                    last_row = None
+
+                    def _flush_section_run(item_row):
+                        day = item_row['trading_day']
+                        gateway = item_row['gateway_identity']
+                        materials = _loads_cached_section(item_row['section_json'], list)
+                        for material in materials:
+                            if type(material) is not dict:
+                                continue
+                            identity = material.get(identity_key)
+                            if type(identity) is not str or not identity:
+                                continue
+                            if contract is not None and material.get('contract_id') != contract:
+                                continue
+                            selected[(day, gateway, identity)] = _material_row(
+                                day, item_row, section, identity, material)
+
+                    for row in db.execute('''SELECT snapshot_seq, trading_day, gateway_identity,
+                            source_epoch, observed_at_utc,
+                            json_extract(payload_json, ?) AS section_json
+                        FROM broker_snapshots
+                        WHERE snapshot_seq <= ? AND trading_day BETWEEN ? AND ? AND complete != 0
+                        ORDER BY snapshot_seq''', (json_path, checkpoint, from_day, to_day)):
+                        run_key = (row['trading_day'], row['gateway_identity'], row['section_json'])
+                        if run_key != last_run_key:
+                            if last_row is not None:
+                                _flush_section_run(last_row)
+                            last_run_key = run_key
+                        last_row = row
+                    if last_row is not None:
+                        _flush_section_run(last_row)
+                records = [selected[key] for key in sorted(selected)]
     except sqlite3.Error:
         raise TraderError('E_STORAGE', 'Cannot read the broker history cache') from None
-    by_day = {}
-    decoded = []
-    decode_payload = section not in ('coverage', 'owned-trades')
-    for row in rows:
-        stats = by_day.setdefault(row['trading_day'], {'observations': 0, 'complete_observations': 0,
-                                                       'observation_seq': 0, 'complete_seq': None})
-        stats['observations'] += 1
-        stats['observation_seq'] = row['snapshot_seq']
-        if row['complete']:
-            stats['complete_observations'] += 1
-            stats['complete_seq'] = row['snapshot_seq']
-            if decode_payload:
-                decoded.append((row, strict_loads(row['payload_json'])))
     coverage = []
     for day_offset in range((last - first).days + 1):
         day = (first + timedelta(days=day_offset)).isoformat()
@@ -313,25 +415,6 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
                                                        if stats['complete_seq'] is not None else None),
                          'verified_flat_stop_event_seq': None,
                          'owned_trade_count': 0})
-    records = []
-    if section != 'coverage' and section != 'owned-trades':
-        selected = {}
-        for row, value in decoded:
-            if not row['complete']:
-                continue
-            day = row['trading_day']
-            if section == 'funds':
-                selected[(day, 'FUNDS')] = _material_row(day, row, section, 'FUNDS', value['funds'])
-                continue
-            identity_key = 'order_id' if section == 'orders' else 'trade_id' if section == 'trades' else 'contract_id'
-            for material in value[section]:
-                identity = material.get(identity_key)
-                if type(identity) is not str or not identity:
-                    continue
-                if contract is not None and material.get('contract_id') != contract:
-                    continue
-                selected[(day, row['gateway_identity'], identity)] = _material_row(day, row, section, identity, material)
-        records = [selected[key] for key in sorted(selected)]
     page = records[offset:offset + limit]
     next_cursor = f'{checkpoint}.{offset + len(page)}.{digest}' if offset + len(page) < len(records) else None
     return base | {'read_at_event_seq': str(checkpoint), 'coverage': coverage,
@@ -343,25 +426,61 @@ def broker_report(path, account_key):
     if not target.is_file():
         return {'schema_version': 'BROKER_ACCOUNT_REPORT/1', 'account_key': account_key,
                 'read_at_snapshot_seq': '0', 'coverage': 'NOT_SYNCHRONIZED', 'daily': [], 'trades': []}
+    daily, trades = {}, {}
     with closing(_open(target)) as db:
         _scope(db, account_key)
         checkpoint = db.execute('SELECT coalesce(max(snapshot_seq),0) FROM broker_snapshots').fetchone()[0]
-        rows = db.execute('SELECT * FROM broker_snapshots ORDER BY snapshot_seq').fetchall()
-    daily, trades = {}, {}
-    for row in rows:
-        value = strict_loads(row['payload_json'])
-        if not row['complete']:
-            continue
-        funds = value['funds']
-        daily[row['trading_day']] = {'trading_day': row['trading_day'], 'observed_at_utc': row['observed_at_utc'],
-            **{key: funds.get(key) for key in ('balance','pre_balance','available','margin','close_profit',
-                                               'position_profit','float_profit','commission','deposit','withdraw')}}
-        for trade in value['trades']:
-            identity = trade.get('trade_id')
-            if type(identity) is str and identity:
-                trades[(row['trading_day'], row['gateway_identity'], identity)] = trade
+        has_rows = checkpoint > 0
+        latest_complete_seqs = [
+            row[0] for row in db.execute('''SELECT MAX(snapshot_seq)
+                FROM broker_snapshots
+                WHERE complete != 0
+                GROUP BY trading_day''').fetchall()
+            if row[0] is not None
+        ]
+        for start in range(0, len(latest_complete_seqs), 500):
+            batch = latest_complete_seqs[start:start + 500]
+            placeholders = ','.join('?' for _ in batch)
+            for row in db.execute(f'''SELECT trading_day, observed_at_utc,
+                    json_extract(payload_json, '$.funds') AS funds_json
+                FROM broker_snapshots
+                WHERE snapshot_seq IN ({placeholders})
+                ORDER BY snapshot_seq''', batch):
+                funds = _loads_cached_section(row['funds_json'], dict)
+                daily[row['trading_day']] = {
+                    'trading_day': row['trading_day'], 'observed_at_utc': row['observed_at_utc'],
+                    **{key: funds.get(key) for key in ('balance', 'pre_balance', 'available', 'margin',
+                                                       'close_profit', 'position_profit', 'float_profit',
+                                                       'commission', 'deposit', 'withdraw')},
+                }
+        last_run_key = None
+        last_row = None
+
+        def _flush_trades_run(item_row):
+            day = item_row['trading_day']
+            gateway = item_row['gateway_identity']
+            for trade in _loads_cached_section(item_row['trades_json'], list):
+                if type(trade) is not dict:
+                    continue
+                identity = trade.get('trade_id')
+                if type(identity) is str and identity:
+                    trades[(day, gateway, identity)] = trade
+
+        for row in db.execute('''SELECT trading_day, gateway_identity,
+                json_extract(payload_json, '$.trades') AS trades_json
+            FROM broker_snapshots
+            WHERE complete != 0
+            ORDER BY snapshot_seq'''):
+            run_key = (row['trading_day'], row['gateway_identity'], row['trades_json'])
+            if run_key != last_run_key:
+                if last_row is not None:
+                    _flush_trades_run(last_row)
+                last_run_key = run_key
+            last_row = row
+        if last_row is not None:
+            _flush_trades_run(last_row)
     return {'schema_version': 'BROKER_ACCOUNT_REPORT/1', 'account_key': account_key,
             'read_at_snapshot_seq': str(checkpoint),
-            'coverage': 'OBSERVED_BROKER_SNAPSHOTS' if rows else 'NOT_SYNCHRONIZED',
+            'coverage': 'OBSERVED_BROKER_SNAPSHOTS' if has_rows else 'NOT_SYNCHRONIZED',
             'daily': [daily[key] for key in sorted(daily)],
             'trades': [trades[key] for key in sorted(trades)]}
