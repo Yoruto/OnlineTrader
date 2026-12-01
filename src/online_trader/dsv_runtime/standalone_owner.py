@@ -369,6 +369,8 @@ class StandaloneDsvOwner:
             }
         bar_reader = getattr(adapter, 'minute_chart_bars', None)
         minute_bars = bar_reader() if callable(bar_reader) else {}
+        probe_reader = getattr(adapter, 'probe_status_summary', None)
+        reconciliation_probe = probe_reader() if callable(probe_reader) else None
         return {
             'profile_hash': self.profile.content_hash,
             'calendar_hash': adapter.grant.value['calendar_hash'],
@@ -376,6 +378,7 @@ class StandaloneDsvOwner:
             'adapter_synchronized': bool(adapter.synchronized),
             'clock_health': copy.deepcopy(getattr(adapter, '_health', None)),
             'market_health': copy.deepcopy(getattr(adapter, 'market_health', None)),
+            'reconciliation_probe': copy.deepcopy(reconciliation_probe),
             'schedule_display': _schedule_display(adapter, snapshot.get('trading_day'), contracts),
             'dispatch_market': dispatch_copy,
             'unconfigured_dispatch_market': unconfigured_dispatch,
@@ -783,6 +786,14 @@ class StandaloneDsvOwner:
         elif body['operation'] in {'CANCEL_SELECTED', 'CANCEL_OWNED'}:
             receipt_reason = _summarize_cancel_command_reason(
                 decisions, dsv_receipt.get('effects', ()), state)
+        elif body['operation'] == 'REQUEST_RECONCILIATION':
+            decision_reasons = {item.get('reason') for item in decisions if isinstance(item, dict)}
+            if 'BROKER_RECONCILE_PROBE_STARTED' in decision_reasons:
+                receipt_reason = '已启动后台独立核对探测，主交易循环不受阻塞，完成后自动复核并更新状态。'
+            elif 'BROKER_RECONCILE_PROBE_IN_PROGRESS' in decision_reasons:
+                receipt_reason = '后台独立核对探测正在进行中，已合并当前核对请求，完成后自动复核。'
+            else:
+                receipt_reason = 'Target execution command committed'
         else:
             receipt_reason = 'Target execution command committed'
         result = {'command_id': command_id, 'payload_hash': digest, 'status': 'SUCCEEDED',
@@ -816,8 +827,14 @@ class StandaloneDsvOwner:
         if self.closed:
             return
         market_feed_manager = getattr(self.adapter, '_market_feed_manager', None)
+        adapter_close = getattr(self.adapter, 'close', None)
         try:
             try:
+                if callable(adapter_close):
+                    try:
+                        adapter_close(timeout_seconds=1.0)
+                    except Exception as error:
+                        _LOGGER.warning('SDK adapter probe shutdown failed: %s', error)
                 self.contexts.revoke_all(reason='RUNTIME_OWNER_CLOSED')
                 self.session.close()
             finally:

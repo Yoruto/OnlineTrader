@@ -274,6 +274,7 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
         adapter_synchronized = bool(projection_inputs.get('adapter_synchronized'))
         clock_health = projection_inputs.get('clock_health')
         market_health = projection_inputs.get('market_health')
+        reconciliation_probe = projection_inputs.get('reconciliation_probe')
         schedule_display = projection_inputs.get('schedule_display')
         calendar_hash = projection_inputs.get('calendar_hash')
         if 'minute_bars' in projection_inputs:
@@ -290,6 +291,8 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
         adapter_synchronized = bool(adapter.synchronized)
         clock_health = getattr(adapter, '_health', None)
         market_health = getattr(adapter, 'market_health', None)
+        probe_reader = getattr(adapter, 'probe_status_summary', None)
+        reconciliation_probe = probe_reader() if callable(probe_reader) else None
         schedule_display = _schedule_display(adapter, snapshot.get('trading_day'), list(symbols))
         calendar_hash = adapter.grant.value['calendar_hash']
         bar_reader = getattr(adapter, 'minute_chart_bars', None)
@@ -542,7 +545,8 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
                'source_time_ns': order.get('native_order_time_ns'),
                'native_message': order.get('native_message'),
                'potential_remaining': remaining,
-               'order_source': order.get('order_source') or 'STRATEGY'})
+               'order_source': order.get('order_source') or 'STRATEGY',
+               'broker_presence_observed': bool(order.get('broker_presence_observed'))})
     synchronized = connected and snapshot['synchronized'] and adapter_synchronized
     storage_failed = bool(snapshot.get('storage_failed', False))
     clock_fault = snapshot.get('clock_recovery_required')
@@ -677,6 +681,7 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
                        'execution_mode': 'STANDALONE',
                        'account_positions': account_positions,
                        'non_strategy_orders_count': len(snapshot.get('convergence_cancels') or {}),
+                       'reconciliation_probe': reconciliation_probe,
                        'pending_transactions': 0},
         'markets': markets, 'cycles': cycles, 'orders': orders, 'trades': trades,
         'minute_bars': minute_bars,

@@ -747,7 +747,15 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
         self.assertEqual((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
 
-        # Insufficient probes MUST fail closed during RECONCILE.
+        def _wait_probe_idle():
+            deadline = time.monotonic() + 3.0
+            while adapter._local_probe_in_flight and time.monotonic() < deadline:
+                time.sleep(0.005)
+
+        # Wait for any initial background diagnostic probe to finish before testing operator RECONCILE.
+        _wait_probe_idle()
+
+        # Insufficient probes MUST fail closed without blocking the Owner thread during RECONCILE.
         insufficient_payloads = [
             lambda: (frozenset(), frozenset()),
             lambda: {
@@ -773,12 +781,20 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         ]
         for idx, bad_fn in enumerate(insufficient_payloads):
             probe_box['fn'] = bad_fn
-            with self.assertRaises(TraderError) as ctx:
-                adapter.command(session, {'id': f'cmd-bad-reconcile-{idx}', 'action': 'RECONCILE'})
-            self.assertEqual(ctx.exception.code, 'E_DSV_SYNC')
+            rec = adapter.command(session, {'id': f'cmd-bad-reconcile-{idx}', 'action': 'RECONCILE'})
+            self.assertIn(
+                rec['decisions'][0]['reason'],
+                {'BROKER_RECONCILE_PROBE_STARTED', 'BROKER_RECONCILE_PROBE_IN_PROGRESS'},
+            )
+            _wait_probe_idle()
+            clock.advance(1_000)
+            api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+            api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+            adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
             self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'CALL_RETURNED')
+            self.assertEqual((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
 
-        # Now provide a valid complete same-day probe proving absence -> RECONCILE recovers cleanly!
+        # Now provide a valid complete same-day probe proving absence -> async RECONCILE recovers cleanly!
         probe_box['fn'] = lambda: {
             'order_ids': frozenset(),
             'trade_order_ids': frozenset(),
@@ -790,6 +806,16 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        start_receipt = adapter.command(session, {'id': 'cmd-good-reconcile-start', 'action': 'RECONCILE'})
+        self.assertIn(
+            start_receipt['decisions'][0]['reason'],
+            {'BROKER_RECONCILE_PROBE_STARTED', 'BROKER_RECONCILE_PROBE_IN_PROGRESS'},
+        )
+        _wait_probe_idle()
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
         receipt = adapter.command(session, {'id': 'cmd-good-reconcile', 'action': 'RECONCILE'})
         self.assertEqual(receipt['decisions'][0]['reason'], 'BROKER_FACTS_RECONCILED')
         snap = session.snapshot()

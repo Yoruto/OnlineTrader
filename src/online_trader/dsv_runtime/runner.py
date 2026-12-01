@@ -688,6 +688,26 @@ class DsvSession:
                 raise TraderError('E_DSV_ROUND', 'Expected an ordered unique list of contract-isolated child IDs')
             for child_id in sync_req:
                 identifier(child_id)
+        if 'broker_present_orders' in frame:
+            present = frame['broker_present_orders']
+            if type(present) is not list:
+                raise TraderError('E_DSV_ROUND', 'Expected an ordered list of broker presence observations')
+            seen_present = set()
+            valid_sources = {'PROBE_ORDER', 'PROBE_TRADE', 'MAIN_ORDER', 'MAIN_TRADE'}
+            for item in present:
+                if type(item) is not dict:
+                    raise TraderError('E_DSV_ROUND', 'Broker presence observation must be an object')
+                cid = identifier(item.get('child_order_id'))
+                if cid in seen_present:
+                    raise TraderError('E_DSV_ROUND', 'Duplicate child in broker presence observations')
+                seen_present.add(cid)
+                native_id = item.get('native_order_id')
+                if not isinstance(native_id, str) or not native_id.strip():
+                    raise TraderError('E_DSV_ROUND', 'Broker presence observation requires native_order_id')
+                if item.get('source') not in valid_sources:
+                    raise TraderError('E_DSV_ROUND', 'Broker presence observation has an invalid source')
+                if item.get('trading_day') is not None:
+                    _day(item['trading_day'])
         mono = frame['monotonic_ms']
         if type(mono) not in (str, int) or not str(mono).isascii() or not str(mono).isdecimal() or len(str(mono)) > 19:
             raise TraderError('E_DSV_ROUND', 'A round needs explicit nonnegative monotonic milliseconds')
@@ -856,10 +876,13 @@ class DsvSession:
             } | sync_required
         )
         self._controller.accept_native(state, frame['native'])
+        if frame.get('broker_present_orders'):
+            self._controller.record_broker_presence(state, frame['broker_present_orders'], frame=frame)
         if frame.get('absent_orders'):
             native_seen = {fact['child_order_id'] for fact in frame['native']}
+            present_seen = {item['child_order_id'] for item in frame.get('broker_present_orders', ())}
             for child_id in frame['absent_orders']:
-                if child_id in native_seen:
+                if child_id in native_seen or child_id in present_seen:
                     raise TraderError('E_DSV_NATIVE_FACT', 'Negative reconciliation contradicts native facts in this round')
                 self._controller.confirm_absent(state, child_id, frame=frame)
         if frame.get('synchronized') is False:

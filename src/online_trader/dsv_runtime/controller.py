@@ -192,6 +192,72 @@ class ExplicitOrderController:
             self._diagnostics = tracker
         return tracker
 
+    def record_broker_presence(self, state, observations, *, frame):
+        """Persist positive broker existence evidence into the current boot Journal."""
+        for obs in observations or ():
+            child_id = obs['child_order_id']
+            order = state['orders'].get(child_id)
+            if order is None:
+                raise TraderError('E_DSV_NATIVE_ID', 'Broker presence observation references an unknown child')
+            native_id = _native_id(obs['native_order_id'])
+            source = obs['source']
+            obs_day = obs.get('trading_day') or frame.get('trading_day', state['trading_day'])
+            if order['send_state'] == 'DEFINITELY_NOT_SENT':
+                self._diag().emit(
+                    'NEGATIVE_RECONCILED_LATE_BROKER_CONFLICT',
+                    level=logging.ERROR,
+                    component='ORDER',
+                    priority='HIGH',
+                    contract_id=order['contract_id'],
+                    position_id=order.get('position_id'),
+                    child_order_id=child_id,
+                    native_order_id=native_id,
+                    source=source,
+                    reason='BROKER_PRESENCE_AFTER_DEFINITELY_NOT_SENT',
+                    sequence=frame['sequence'],
+                )
+                raise TraderError(
+                    'E_DSV_NATIVE_FACT',
+                    f'Broker presence contradicts prior negative reconciliation ({order["contract_id"]} {child_id} -> {native_id})',
+                )
+            existing = order.get('broker_presence_observed')
+            if isinstance(existing, dict):
+                if existing.get('native_order_id') not in {None, native_id}:
+                    raise TraderError('E_DSV_NATIVE_ID', 'Broker presence native identity changed for child')
+                sources = list(existing.get('sources') or ())
+                if source not in sources:
+                    sources.append(source)
+                    existing['sources'] = sources
+                continue
+            record = {
+                'native_order_id': native_id,
+                'source': source,
+                'sources': [source],
+                'trading_day': obs_day,
+                'frame_id': frame['id'],
+                'sequence': frame['sequence'],
+            }
+            order['broker_presence_observed'] = record
+            self.journal.event('ORDER_BROKER_PRESENCE_OBSERVED', {
+                'child_order_id': child_id,
+                'contract_id': order['contract_id'],
+                'effect': order['effect'],
+                **record,
+            })
+            self._diag().emit(
+                'ORDER_BROKER_PRESENCE_OBSERVED',
+                level=logging.WARNING,
+                component='ORDER',
+                priority='HIGH',
+                contract_id=order['contract_id'],
+                position_id=order.get('position_id'),
+                child_order_id=child_id,
+                native_order_id=native_id,
+                source=source,
+                reason='ORDER_CONFIRMED_PRESENT_ON_BROKER',
+                sequence=frame['sequence'],
+            )
+
     def confirm_absent(self, state, child_id, *, frame):
         """Release an UNKNOWN or unconfirmed CALL_RETURNED child after a complete broker snapshot proves absence."""
         order = state['orders'].get(child_id)
@@ -202,6 +268,11 @@ class ExplicitOrderController:
         frame_day = frame.get('trading_day', state['trading_day'])
         if frame_day != order['native_trading_day']:
             raise TraderError('E_DSV_SCOPE', 'Negative reconciliation requires a broker snapshot on the original order day')
+        if order.get('broker_presence_observed'):
+            raise TraderError(
+                'E_DSV_NATIVE_FACT',
+                'Negative reconciliation is forbidden after broker presence was observed for this child',
+            )
         if (order['send_state'] not in {'UNKNOWN', 'CALL_RETURNED'}
                 or order.get('native_id') is not None
                 or order['filled_qty'] or order['terminal_confirmed']
