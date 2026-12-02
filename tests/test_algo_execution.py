@@ -1241,6 +1241,7 @@ class Dev50AlgoSafetyBoundaryTests(unittest.TestCase):
         self.scope = {'account_key': 'DEV:algo-dev50', 'provider': 'OFFLINE', 'trading_day': DAY}
         self.state = initial_state(DAY, [CODE])
         self.state['monotonic_ms'] = 1_000
+        self.state['running'] = True
         self.journal = Journal(Path(self._tmp.name) / 'journal.sqlite', self.scope, self.state)
         self.addCleanup(self.journal.close)
         self.row = self.state['symbols'][CODE]
