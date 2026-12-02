@@ -43,6 +43,7 @@ from online_trader.contracts.codec import payload_hash
 from online_trader.contracts.validation import validate_message
 from online_trader.desktop.workbench_ui.home_attention import attention_summary
 from online_trader.dsv_runtime.controller import CancelNotAttempted, cross_day_unresolved_orders, terminal
+from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.dsv_runtime.runner import DsvSession
 from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
 from online_trader.dsv_runtime.standalone_owner import (
@@ -746,7 +747,8 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
                     # Must stay DISARMED, never forge DEFINITELY_NOT_SENT, preserve exact lot ledger (owned=5).
                     self.assertFalse(snap_resolved['running'])
                     self.assertEqual(snap_resolved['orders'][close_child]['send_state'], 'UNKNOWN')
-                    self.assertTrue(terminal(snap_resolved['orders'][close_child]))
+                    self.assertFalse(terminal(snap_resolved['orders'][close_child]))
+                    self.assertTrue(execution_resolved(snap_resolved['orders'][close_child]))
                     self.assertFalse(snap_resolved.get('sync_pending_by_contract'))
                     self.assertTrue(snap_resolved['synchronized'])
                     self.assertEqual(snap_resolved['symbols'][CONTRACT_A]['position']['owned'], 5)
@@ -861,7 +863,8 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
             },
         )
         snap_res = session.snapshot()
-        self.assertTrue(terminal(snap_res['orders'][close_child]))
+        self.assertFalse(terminal(snap_res['orders'][close_child]))
+        self.assertTrue(execution_resolved(snap_res['orders'][close_child]))
         day2_closes = [
             o for o in snap_res['orders'].values()
             if o['contract_id'] == CONTRACT_A and o['effect'] == 'REDUCE' and o['native_trading_day'] == DAY_2
@@ -902,6 +905,7 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         self.assertEqual(order_after_trade['send_state'], 'NATIVE_SEEN')
         self.assertEqual(order_after_trade['filled_qty'], 2)
         self.assertFalse(terminal(order_after_trade))
+        self.assertFalse(execution_resolved(order_after_trade))
         self.assertTrue(order_after_trade['cross_day_manual_resolution']['superseded_by_native'])
         self.assertEqual(snap_after_trade['symbols'][CONTRACT_A]['position']['owned'], 3)
         # Excess pending close (Day 1 remaining 3 + Day 2 5 = 8 > 3 owned) MUST trigger cancel on Day 2 close!
@@ -1606,7 +1610,6 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
 
         snap = session.snapshot()
         self.assertEqual(set((snap.get('sync_pending_by_contract') or {}).keys()), {CONTRACT_A, CONTRACT_B})
-        self.assertFalse(snap['synchronized'])
         batch = projection_batch(snap)
         self.assertEqual(batch['records'][0]['kernel_state'], 'RECONCILING')
 
@@ -1616,6 +1619,9 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         conn = SimpleNamespace(broker_connected=True, read_only=False, complete=lambda: True)
         owner = StandaloneDsvOwner(session, adapter, conn, profile, binding, configuration_revision='1')
         self.assertTrue(owner._make_snapshot()['recovery_required'])
+        view = workbench_view(snap, profile=profile, adapter=adapter, configuration_revision='1')
+        self.assertFalse(view['connection']['synchronized'])
+        self.assertTrue(view['connection']['recovery_required'])
         resp = evaluate_responsibility(snap)
         self.assertIn('BROKER_FACTS_INCOMPLETE', resp['blockers'])
         self.assertFalse(resp['maintenance_allowed'])
@@ -2162,7 +2168,8 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         )
         snap_after = session.snapshot()
         self.assertFalse(snap_after['running'])
-        self.assertTrue(terminal(snap_after['orders'][conv_child]))
+        self.assertFalse(terminal(snap_after['orders'][conv_child]))
+        self.assertTrue(execution_resolved(snap_after['orders'][conv_child]))
         self.assertFalse(snap_after.get('sync_pending_by_contract'))
         self.assertEqual(snap_after['orders'][conv_child]['cross_day_manual_resolution']['resolved_broker_qty'], 5)
         self.assertEqual(len(api.calls), calls_before_resolve)
@@ -2455,7 +2462,9 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
 
         # Operator resolves while probe is TIMED_OUT -> succeeds (not permanently deadlocked).
         adapter.command(session, dict(resolve_cmd, id='cmd-resolve-during-timed-out'))
-        self.assertTrue(terminal(session.snapshot()['orders'][close_child]))
+        resolved_order = session.snapshot()['orders'][close_child]
+        self.assertFalse(terminal(resolved_order))
+        self.assertTrue(execution_resolved(resolved_order))
 
         # Now the TIMED_OUT thread exits and records positive broker presence -> next step supersedes manual resolution!
         to_release.set()
@@ -2468,6 +2477,7 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         self.assertTrue(bool(snap_sup['orders'][close_child].get('broker_presence_observed')))
         self.assertTrue(snap_sup['orders'][close_child]['cross_day_manual_resolution']['superseded_by_broker_presence'])
         self.assertFalse(terminal(snap_sup['orders'][close_child]))
+        self.assertFalse(execution_resolved(snap_sup['orders'][close_child]))
         self.assertFalse(snap_sup['running'])
 
     def test_16_late_open_fill_revives_retired_position_without_blocking_cancel_or_exit(self):
@@ -2515,7 +2525,8 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         )
         snap_flat = session.snapshot()
         self.assertIsNone(snap_flat['symbols'][CONTRACT_A]['position'])
-        self.assertTrue(terminal(snap_flat['orders'][open_child]))
+        self.assertFalse(terminal(snap_flat['orders'][open_child]))
+        self.assertTrue(execution_resolved(snap_flat['orders'][open_child]))
 
         # Late 2-lot TRADE + ALIVE ORDER (3 remaining) arrives on DAY_2 via DsvSdkAdapter.step()!
         ex_a, inst_a = CONTRACT_A.split('.', 1)
@@ -2606,12 +2617,11 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
             terminal_confirmed=False,
         )
         pos_ex['children'].append(unk_child)
-        effects_ex, ready_ex = session._controller.plan_maintenance(
+        effects_ex = session._controller.plan_maintenance(
             state_ex,
             state_ex['symbols'][CONTRACT_A],
             {'contract_id': CONTRACT_A, 'allow_cancel': True, 'market_permission': {'can_cancel': True}},
         )
-        self.assertTrue(ready_ex)
         self.assertEqual([e['child_order_id'] for e in effects_ex], [exit_child])
 
         # Part C (P2 #4): prior retired-cycle ALIVE REDUCE order IS cancelled, while current cycle's REDUCE is preserved!
@@ -2635,12 +2645,11 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
             cancel_status=None,
             terminal_confirmed=False,
         )
-        effects_prior, ready_prior = session._controller.plan_maintenance(
+        effects_prior = session._controller.plan_maintenance(
             state_prior,
             state_prior['symbols'][CONTRACT_A],
             {'contract_id': CONTRACT_A, 'allow_cancel': True, 'market_permission': {'can_cancel': True}},
         )
-        self.assertFalse(ready_prior)
         self.assertEqual([e['child_order_id'] for e in effects_prior], [prior_reduce_id])
 
     def test_17_fully_filled_late_open_trade_without_order_ack_allows_protective_exit_and_settles(self):

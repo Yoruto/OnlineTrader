@@ -3878,6 +3878,30 @@
       ],
       "case_overrides": {}
     },
+    "test_order_execution_invariants": {
+      "tier": "T1",
+      "domains": [
+        "order-execution-invariants"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "OrderExecutionInvariants.test_external_close_today_reserves_new_and_old_position_buckets_by_proved_order_day",
+        "OrderExecutionInvariants.test_non_crossing_external_close_and_frozen_quantity_share_one_budget",
+        "OrderExecutionInvariants.test_unidentified_newer_convergence_close_does_not_hide_older_cancellable_close"
+      ],
+      "case_overrides": {}
+    },
     "test_parameter_editing": {
       "tier": "T1",
       "domains": [

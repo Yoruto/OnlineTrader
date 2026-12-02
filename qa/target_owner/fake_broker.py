@@ -547,10 +547,8 @@ class FakeBroker:
             self._book_position(order, qty)
             fact = self._base_fact(order) | {
                 "kind": "TRADE", "native_trade_id": trade_id,
-                "quantity": qty, "price": price_text,
+                "quantity": qty, "price": price_text, "fill_day": self.trading_day,
             }
-            if fill_day is not None:
-                fact["fill_day"] = fill_day
             order.traded_qty = next_total
             self._trades[trade_id] = deepcopy(fact)
             self._enqueue_fact(fact)

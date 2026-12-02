@@ -1656,7 +1656,7 @@ class Dev50AlgoSafetyBoundaryTests(unittest.TestCase):
 
         # Maintenance phase cancels the working TWAP child order after entry_stopped=True
         self.state['monotonic_ms'] = 15_000
-        eff_cancel, _ = ctrl.plan_maintenance(self.state, self.row, self.market, wall_time=WALL_TS + 15.0)
+        eff_cancel = ctrl.plan_maintenance(self.state, self.row, self.market, wall_time=WALL_TS + 15.0)
         self.assertEqual(len(eff_cancel), 1)
         self.assertEqual(eff_cancel[0]['kind'], 'CANCEL')
         self.assertEqual(eff_cancel[0]['child_order_id'], cid1)
