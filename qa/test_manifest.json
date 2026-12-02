@@ -257,7 +257,10 @@
         "TestAuditRound2LifecycleAndFaultInjection.test_13_real_cold_restart_with_new_temporary_journal_syncs_prior_boot_broker_state",
         "TestAuditRound2LifecycleAndFaultInjection.test_14_convergence_order_cross_day_manual_recovery_and_global_disarm_consistency",
         "TestAuditRound2LifecycleAndFaultInjection.test_15_cross_day_resolve_gates_clock_inflight_probe_and_missing_qty",
-        "TestAuditRound2LifecycleAndFaultInjection.test_16_late_open_fill_revives_retired_position_without_blocking_cancel_or_exit"
+        "TestAuditRound2LifecycleAndFaultInjection.test_16_late_open_fill_revives_retired_position_without_blocking_cancel_or_exit",
+        "TestAuditRound2LifecycleAndFaultInjection.test_17_fully_filled_late_open_trade_without_order_ack_allows_protective_exit_and_settles",
+        "TestAuditRound2LifecycleAndFaultInjection.test_18_exhausted_cancel_retries_do_not_mask_older_cancellable_order_full_chain",
+        "TestAuditRound2LifecycleAndFaultInjection.test_19_limit_locked_late_revival_and_timed_out_probe_commit_gap_recovery"
       ],
       "case_overrides": {}
     },

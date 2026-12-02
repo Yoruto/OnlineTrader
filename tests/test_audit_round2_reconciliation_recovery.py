@@ -2643,6 +2643,420 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         self.assertFalse(ready_prior)
         self.assertEqual([e['child_order_id'] for e in effects_prior], [prior_reduce_id])
 
+    def test_17_fully_filled_late_open_trade_without_order_ack_allows_protective_exit_and_settles(self):
+        """P1 fix: 5/5 late open TRADE with permanently missing ORDER ack still allows protective exit without forging terminal."""
+        acct_key = 'DEV:audit-round2-full-trade-only'
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(account_key=acct_key)
+
+        api.insert_fault_hook = lambda *, symbol, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('open timeout on day 1'))
+            if symbol == CONTRACT_A and offset == 'OPEN'
+            else None
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        open_child = [
+            e['child_order_id'] for e in rec['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A
+        ][0]
+        open_oid = adapter.order_id(open_child)
+        open_order_ns = int(clock.utc.timestamp()) * 10**9
+        api.insert_fault_hook = None
+
+        # Roll to DAY_2 with flat broker position -> manual resolve settles position to retired_positions.
+        api.orders.clear()
+        api.trades.clear()
+        self._fast_forward(clock, adapter, f'{DAY_2}T01:10:00+00:00')
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+        adapter.command(
+            session,
+            {
+                'id': 'cmd-resolve-day1-open-full',
+                'action': 'RESOLVE_CROSS_DAY_ORDERS',
+                'child_order_ids': [open_child],
+                'expected_order_days': {open_child: DAY_1},
+                'operator_confirmed': True,
+            },
+        )
+        self.assertIsNone(session.snapshot()['symbols'][CONTRACT_A]['position'])
+
+        # Late 5/5 TRADE ONLY (NO ORDER object in api.orders!) + broker position=5 arrives via adapter.step()!
+        ex_a, inst_a = CONTRACT_A.split('.', 1)
+        api.trades['tr-late-full-open-5'] = SimpleNamespace(
+            trade_id='tr-late-full-open-5',
+            order_id=open_oid,
+            exchange_id=ex_a,
+            instrument_id=inst_a,
+            direction='BUY',
+            offset='OPEN',
+            price=1061.0,
+            volume=5,
+            trade_date_time=open_order_ns + 1_000_000,
+        )
+        api.positions[CONTRACT_A].pos_long = 5
+        api.positions[CONTRACT_A].pos_long_his = 5
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        snap_exit = session.snapshot()
+        open_rec = snap_exit['orders'][open_child]
+        # terminal() stays strictly False (never forges terminal_confirmed), yet protective exit IS emitted!
+        self.assertFalse(terminal(open_rec))
+        self.assertFalse(open_rec['terminal_confirmed'])
+        self.assertEqual(open_rec['send_state'], 'NATIVE_SEEN')
+        self.assertEqual(open_rec['filled_qty'], 5)
+        self.assertEqual(snap_exit['symbols'][CONTRACT_A]['position']['owned'], 5)
+        self.assertEqual(snap_exit['symbols'][CONTRACT_A]['position']['exit_target'], 0)
+        day2_exits = [
+            o for o in snap_exit['orders'].values()
+            if o['contract_id'] == CONTRACT_A and o['effect'] == 'REDUCE' and o['native_trading_day'] == DAY_2
+        ]
+        self.assertEqual(len(day2_exits), 1)
+        self.assertEqual(day2_exits[0]['original_qty'], 5)
+        # Zero new OPEN orders emitted on DAY_2.
+        self.assertEqual(
+            [o for o in snap_exit['orders'].values() if o['effect'] == 'OPEN' and o['native_trading_day'] == DAY_2],
+            [],
+        )
+
+        # Fill the Day 2 protective exit -> ledger owned=0, broker pos=0, zero conflicts, zero duplicate closes!
+        exit_child = day2_exits[0]['child_order_id']
+        exit_oid = adapter.order_id(exit_child)
+        api.positions[CONTRACT_A].pos_long_his = 0
+        self._fill_order(
+            api, clock, exit_oid, contract_id=CONTRACT_A, qty=5, price=1050.0,
+            offset=day2_exits[0]['native_offset'], direction='SELL',
+        )
+        calls_after_exit = len(api.calls)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+        snap_flat = session.snapshot()
+        self.assertEqual(api.positions[CONTRACT_A].pos_long, 0)
+        self.assertTrue(terminal(snap_flat['orders'][exit_child]))
+        self.assertFalse(snap_flat['symbols'][CONTRACT_A].get('native_conflicts'))
+        self.assertEqual(snap_flat['symbols'][CONTRACT_A]['position']['owned'], 0)
+        self.assertEqual(len(api.calls), calls_after_exit)
+        # Once the missing Day 1 ORDER ack finally arrives, position settles cleanly to None!
+        api.orders[open_oid] = SimpleNamespace(
+            order_id=open_oid,
+            exchange_id=ex_a,
+            instrument_id=inst_a,
+            direction='BUY',
+            offset='OPEN',
+            volume_orign=5,
+            volume_left=0,
+            limit_price=float(open_rec['limit_price']),
+            status='FINISHED',
+            is_error=False,
+            last_msg='',
+            insert_date_time=open_order_ns,
+            exchange_order_id=f'ex-late-ack-{open_oid}',
+            _this_session=False,
+        )
+        clock.advance(6_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+        self.assertTrue(terminal(session.snapshot()['orders'][open_child]))
+        self.assertIsNone(session.snapshot()['symbols'][CONTRACT_A]['position'])
+
+    def test_18_exhausted_cancel_retries_do_not_mask_older_cancellable_order_full_chain(self):
+        """P2 fix (full Adapter->Runner->Journal chain): cancel-exhausted newer order must not hide older cancellable ALIVE order."""
+        acct_key = 'DEV:audit-round2-cancel-exhausted'
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(account_key=acct_key)
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+
+        api.insert_fault_hook = lambda *, symbol, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('close timeout on day 1'))
+            if symbol == CONTRACT_A and offset != 'OPEN'
+            else None
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close1_child = [
+            e['child_order_id'] for e in rec['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A
+        ][0]
+        close1_oid = adapter.order_id(close1_child)
+        close1_ns = int(clock.utc.timestamp()) * 10**9
+        api.insert_fault_hook = None
+
+        api.orders.clear()
+        api.trades.clear()
+        api.positions[CONTRACT_A].pos_long = 5
+        api.positions[CONTRACT_A].pos_long_today = 0
+        api.positions[CONTRACT_A].pos_long_his = 5
+        self._fast_forward(clock, adapter, f'{DAY_2}T01:10:00+00:00')
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1045.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        # Manual resolve Day 1 close -> Day 2 emits replacement close2 (5 lots).
+        adapter.command(
+            session,
+            {
+                'id': 'cmd-resolve-exhausted-test',
+                'action': 'RESOLVE_CROSS_DAY_ORDERS',
+                'child_order_ids': [close1_child],
+                'expected_order_days': {close1_child: DAY_1},
+                'operator_confirmed': True,
+            },
+        )
+        snap_res = session.snapshot()
+        close2 = [
+            o for o in snap_res['orders'].values()
+            if o['contract_id'] == CONTRACT_A and o['effect'] == 'REDUCE' and o['native_trading_day'] == DAY_2
+        ][0]
+        close2_child = close2['child_order_id']
+        close2_oid = adapter.order_id(close2_child)
+        api.orders[close2_oid].insert_date_time = int(clock.utc.timestamp()) * 10**9
+        api.orders[close2_oid].exchange_order_id = f'ex-{close2_oid}'
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1045.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        # Exhaust cancel retries on close2 (attempt == 12, still ALIVE + CALL_RETURNED).
+        session._state['orders'][close2_child]['cancel_status'] = 'CALL_RETURNED'
+        session._state['orders'][close2_child]['cancel_attempt'] = 12
+        session._state['orders'][close2_child]['cancel_seq'] = 12
+        session._journal.save(session._state)
+
+        # Now late ALIVE ORDER ack arrives for older close1 via real adapter.step()!
+        ex_a, inst_a = CONTRACT_A.split('.', 1)
+        close1_rec = session.snapshot()['orders'][close1_child]
+        api.orders[close1_oid] = SimpleNamespace(
+            order_id=close1_oid,
+            exchange_id=ex_a,
+            instrument_id=inst_a,
+            direction=close1_rec['direction'],
+            offset=close1_rec['native_offset'],
+            volume_orign=close1_rec['original_qty'],
+            volume_left=close1_rec['original_qty'],
+            limit_price=float(close1_rec['limit_price']),
+            status='ALIVE',
+            is_error=False,
+            last_msg='',
+            insert_date_time=close1_ns,
+            exchange_order_id=f'ex-revived-{close1_oid}',
+            _this_session=False,
+        )
+        cancels_before = len(api.cancel_calls)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1045.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        # Exhausted close2 MUST NOT mask close1 -> adapter.step() cancels close1 while keeping close2's reservation!
+        self.assertIn(close1_oid, api.cancel_calls[cancels_before:])
+        self.assertNotIn(close2_oid, api.cancel_calls[cancels_before:])
+        snap_after = session.snapshot()
+        self.assertFalse(terminal(snap_after['orders'][close2_child]))
+        self.assertEqual(snap_after['orders'][close2_child]['cancel_status'], 'CALL_RETURNED')
+
+    def test_19_limit_locked_late_revival_and_timed_out_probe_commit_gap_recovery(self):
+        """P2 fault tests: limit-down locked late revival preserves exit_target; TIMED_OUT commit-gap presence supersedes."""
+        # Part A: Limit-down locked quote during late open revival preserves exit_target=0, zero dup sends, exits on unlock.
+        acct_lim = 'DEV:audit-round2-limit-lock'
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(account_key=acct_lim)
+        api.insert_fault_hook = lambda *, symbol, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('open timeout'))
+            if symbol == CONTRACT_A and offset == 'OPEN'
+            else None
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        open_child = [
+            e['child_order_id'] for e in rec['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A
+        ][0]
+        open_oid = adapter.order_id(open_child)
+        open_ns = int(clock.utc.timestamp()) * 10**9
+        api.insert_fault_hook = None
+
+        api.orders.clear()
+        api.trades.clear()
+        self._fast_forward(clock, adapter, f'{DAY_2}T01:10:00+00:00')
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+        adapter.command(
+            session,
+            {
+                'id': 'cmd-resolve-limit-lock',
+                'action': 'RESOLVE_CROSS_DAY_ORDERS',
+                'child_order_ids': [open_child],
+                'expected_order_days': {open_child: DAY_1},
+                'operator_confirmed': True,
+            },
+        )
+
+        # Simulate limit-down locked market (no legal bid price / invalid quote side) when late 5/5 open TRADE arrives!
+        ex_a, inst_a = CONTRACT_A.split('.', 1)
+        api.trades['tr-limit-lock-open-5'] = SimpleNamespace(
+            trade_id='tr-limit-lock-open-5',
+            order_id=open_oid,
+            exchange_id=ex_a,
+            instrument_id=inst_a,
+            direction='BUY',
+            offset='OPEN',
+            price=1061.0,
+            volume=5,
+            trade_date_time=open_ns + 1_000_000,
+        )
+        api.positions[CONTRACT_A].pos_long = 5
+        api.positions[CONTRACT_A].pos_long_his = 5
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=900.0)
+        api.quotes[CONTRACT_A].bid_price1 = float('nan')
+        api.quotes[CONTRACT_A].ask_price1 = float('nan')
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        calls_before_lock = len(api.calls)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        snap_locked = session.snapshot()
+        self.assertEqual(snap_locked['symbols'][CONTRACT_A]['position']['owned'], 5)
+        self.assertEqual(snap_locked['symbols'][CONTRACT_A]['position']['exit_target'], 0)
+        # Protective exit queues exactly ONE 5-lot SELL clamped to lower_limit (900.0) with zero OPENs!
+        locked_sends = api.calls[calls_before_lock:]
+        self.assertEqual(len(locked_sends), 1)
+        self.assertEqual(locked_sends[0][0], CONTRACT_A)
+        self.assertEqual(locked_sends[0][1], 'SELL')
+        self.assertEqual(locked_sends[0][3], 5)
+        self.assertEqual(float(locked_sends[0][4]), 900.0)
+
+        # Acknowledge resting limit-down sell as ALIVE; repeated limit-down ticks MUST NOT duplicate orders!
+        lim_oid = locked_sends[0][5]
+        api.orders[lim_oid].insert_date_time = int(clock.utc.timestamp()) * 10**9
+        api.orders[lim_oid].exchange_order_id = f'ex-lim-{lim_oid}'
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=900.0)
+        api.quotes[CONTRACT_A].bid_price1 = float('nan')
+        api.quotes[CONTRACT_A].ask_price1 = float('nan')
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+        self.assertEqual(len(api.calls), calls_before_lock + 1)
+        self.assertEqual(session.snapshot()['symbols'][CONTRACT_A]['position']['exit_target'], 0)
+
+        # Board unlocks -> resting limit-down sell fills cleanly, flat position with zero conflicts!
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=920.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        api.positions[CONTRACT_A].pos_long_his = 0
+        self._fill_order(
+            api, clock, lim_oid, contract_id=CONTRACT_A, qty=5, price=920.0,
+            offset=locked_sends[0][2], direction='SELL',
+        )
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+        self.assertEqual(api.positions[CONTRACT_A].pos_long, 0)
+        self.assertEqual(session.snapshot()['symbols'][CONTRACT_A]['position']['owned'], 0)
+        self.assertEqual(len(api.calls), calls_before_lock + 1)
+
+        # Part B: TIMED_OUT probe returns positive presence in the EXACT gap right as session.command commits ->
+        # the immediate post-command step() supersedes manual resolution BEFORE any replacement close is emitted!
+        acct_gap = 'DEV:audit-round2-commit-gap'
+        gap_entered = Event()
+        gap_release = Event()
+        self.addCleanup(gap_release.set)
+        oid_box = {'oid': None}
+
+        def gap_positive_probe():
+            gap_entered.set()
+            gap_release.wait(timeout=10.0)
+            return {
+                'order_ids': frozenset({oid_box['oid']}) if oid_box['oid'] else frozenset(),
+                'trade_order_ids': frozenset(),
+                'trading_day': DAY_1,
+                'account_key': acct_gap,
+                'complete': True,
+                'captured_ns': time.monotonic_ns(),
+            }
+
+        _db2, clock2, api2, adapter2, session2, _prof2, _cal2 = self._make_env(
+            account_key=acct_gap,
+            broker_snapshot_probe=gap_positive_probe,
+        )
+        self._open_and_fill(clock2, api2, adapter2, session2, CONTRACT_A)
+        api2.insert_fault_hook = lambda *, symbol, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('close timeout'))
+            if symbol == CONTRACT_A and offset != 'OPEN'
+            else None
+        )
+        clock2.advance(1_000)
+        api2.update_quote(CONTRACT_A, clock2.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api2.update_quote(CONTRACT_B, clock2.utc.isoformat(), last=1055.0)
+        rec2 = adapter2.step(session2, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_child2 = [
+            e['child_order_id'] for e in rec2['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A
+        ][0]
+        oid_box['oid'] = adapter2.order_id(close_child2)
+        api2.insert_fault_hook = None
+
+        api2.orders.clear()
+        api2.trades.clear()
+        api2.positions[CONTRACT_A].pos_long = 5
+        api2.positions[CONTRACT_A].pos_long_today = 0
+        api2.positions[CONTRACT_A].pos_long_his = 5
+        self._fast_forward(clock2, adapter2, f'{DAY_2}T01:10:00+00:00')
+        api2.update_quote(CONTRACT_A, clock2.utc.isoformat(), last=1045.0, lowest=1020.0, highest=1061.0)
+        api2.update_quote(CONTRACT_B, clock2.utc.isoformat(), last=1055.0)
+        adapter2.step(session2, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        adapter2._LOCAL_ORDER_PROBE_TIMEOUT_SECONDS = 0.05
+        st, _tid = adapter2._start_or_reuse_probe(
+            gap_positive_probe,
+            mode='AUTO_DIAGNOSTIC',
+            target_child_ids=[close_child2],
+            expected_day=DAY_2,
+            now_ns=time.monotonic_ns(),
+            current_td_epoch=adapter2._current_trade_epoch(),
+            adapter_epoch=adapter2.epoch,
+            enforce_cooldown=False,
+        )
+        self.assertEqual(st, 'STARTED')
+        self.assertTrue(gap_entered.wait(timeout=3.0))
+        with adapter2._probe_lock_obj():
+            adapter2._probe_task['started_ns'] -= int(5.0 * 1_000_000_000)
+        self.assertTrue(adapter2._reap_timed_out_probe(time.monotonic_ns()))
+
+        # Wrap session2.command so the TIMED_OUT probe thread finishes with positive presence DURING commit!
+        orig_command = session2.command
+
+        def racing_command(cmd, **kw):
+            res = orig_command(cmd, **kw)
+            gap_release.set()
+            self._wait_probe_idle(adapter2)
+            return res
+
+        session2.command = racing_command
+        calls_before_gap = len(api2.calls)
+        adapter2.command(
+            session2,
+            {
+                'id': 'cmd-resolve-commit-gap',
+                'action': 'RESOLVE_CROSS_DAY_ORDERS',
+                'child_order_ids': [close_child2],
+                'expected_order_days': {close_child2: DAY_1},
+                'operator_confirmed': True,
+            },
+        )
+        snap_gap = session2.snapshot()
+        # Positive evidence superseded BEFORE any replacement close order was sent!
+        self.assertEqual(len(api2.calls), calls_before_gap)
+        self.assertTrue(bool(snap_gap['orders'][close_child2].get('broker_presence_observed')))
+        self.assertTrue(snap_gap['orders'][close_child2]['cross_day_manual_resolution']['superseded_by_broker_presence'])
+        self.assertFalse(terminal(snap_gap['orders'][close_child2]))
+        self.assertFalse(snap_gap['running'])
+
 
 if __name__ == '__main__':
     unittest.main()

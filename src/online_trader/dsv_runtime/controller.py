@@ -1666,6 +1666,28 @@ class ExplicitOrderController:
                 order['cancel_status'] = prior_status
         return effects
 
+    @staticmethod
+    def _order_has_remaining_exposure(order) -> bool:
+        """Return whether a non-terminal order still carries unresolved remaining quantity risk.
+
+        Does NOT alter ``terminal(order)``: a fully-filled ``NATIVE_SEEN`` order missing only
+        its ``ORDER`` terminal ack remains non-terminal for audit/settlement, yet carries 0
+        remaining open/reduce exposure and must not block protective exits on confirmed lots.
+        """
+        if terminal(order):
+            return False
+        original = int(order.get('original_qty') or 0)
+        filled = int(order.get('filled_qty') or 0)
+        if (
+            order.get('send_state') == 'NATIVE_SEEN'
+            and order.get('native_id') is not None
+            and not order.get('terminal_conflict')
+            and original > 0
+            and filled >= original
+        ):
+            return False
+        return True
+
     def plan_maintenance(self, state, row, market, *, wall_time=None, mono_time=None):
         """Cancel provably owned residual orders using identity and quantity alone."""
         allow_cancel = market.get('allow_cancel', True) and (
@@ -1706,8 +1728,9 @@ class ExplicitOrderController:
         if position is None:
             return retry_effects, False
         children = self.child_orders(state, position)
-        has_cross_day_open = any(
-            order['native_trading_day'] != state['trading_day'] and not terminal(order)
+        has_cross_day_exposure = any(
+            order['native_trading_day'] != state['trading_day']
+            and self._order_has_remaining_exposure(order)
             for order in children
         )
         if any(order.get('terminal_conflict') and not terminal(order) for order in children):
@@ -1726,17 +1749,27 @@ class ExplicitOrderController:
             # A cancellation does not release capacity. Cancel newest children
             # first and let later native facts drive a fresh calculation.
             # Only count orders that either emitted a cancel request now OR
-            # already have an active in-flight cancel toward shrinking excess;
-            # uncancellable orders (e.g. UNKNOWN lacking native_id, or cancel_risk_blocked)
-            # must NOT consume excess and skip older cancellable ALIVE orders.
+            # have an active (non-exhausted) in-flight cancel toward shrinking excess;
+            # uncancellable orders (UNKNOWN lacking native_id, cancel_risk_blocked,
+            # or cancel retries exhausted at _MAX_CANCEL_TOTAL_ATTEMPTS) must NOT
+            # consume excess and skip older cancellable ALIVE orders (while never
+            # releasing their own reservation).
             for order in reversed(self.child_orders(state, position, effect)):
                 if terminal(order):
                     continue
                 remaining = max(0, int(order['original_qty']) - int(order['filled_qty']))
                 if not remaining:
                     continue
-                already_cancelling = order.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
-                request = None if already_cancelling else self.cancel(
+                cancel_status = order.get('cancel_status')
+                cancel_exhausted = (
+                    cancel_status in {'CALL_RETURNED', 'UNKNOWN'}
+                    and int(order.get('cancel_attempt') or 0) >= self._MAX_CANCEL_TOTAL_ATTEMPTS
+                )
+                already_cancelling = (
+                    cancel_status in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
+                    and not cancel_exhausted
+                )
+                request = None if (already_cancelling or cancel_exhausted) else self.cancel(
                     order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time,
                 )
                 if request is not None:
@@ -1746,7 +1779,7 @@ class ExplicitOrderController:
                     excess -= remaining
                     if excess <= 0:
                         break
-        if has_cross_day_open:
+        if has_cross_day_exposure:
             return effects, False
         return effects, True
 
@@ -2025,7 +2058,12 @@ class ExplicitOrderController:
             contract_id = market['contract_id']
             diag = self._diag()
             block_key = ('controller', contract_id, effect)
+            has_cross_day_unconfirmed = any(
+                o['native_trading_day'] != state['trading_day'] and not terminal(o)
+                for o in self.child_orders(state, position)
+            )
             if opening and ((state.get('sync_pending_by_contract') or {}).get(contract_id)
+                            or has_cross_day_unconfirmed
                             or market.get('feed_entry_blocked')
                             or not market.get('allow_new_entry', market.get('allow_new_order', True))):
                 accounting = self.target_accounting(state, position, effect)
@@ -2036,6 +2074,8 @@ class ExplicitOrderController:
                 fresh_reason = market.get('quote_fresh_reason') if not self._is_quote_fresh_for_open(market) else None
                 if sync_blocked:
                     block_detail = 'SYNCHRONIZE_PENDING_CHILDREN_MISSING'
+                elif has_cross_day_unconfirmed:
+                    block_detail = 'CROSS_DAY_UNCONFIRMED_ORDER_PENDING'
                 elif feed_blocked:
                     feed_status = market.get('feed_health_status')
                     block_detail = f'FEED_HEALTH_BLOCK:{feed_status}' if feed_status else 'FEED_HEALTH_BLOCK'
