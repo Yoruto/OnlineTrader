@@ -13,9 +13,10 @@ OnlineTrader 以包含 `EXE`、`_internal`、必需脚本与配置的**完整交
    - 构建入口：`scripts/build-update-payload.ps1`（或 `scripts/portable_delivery.py --update-payload`），产出 `OnlineTrader-<版本>-windows-x64.zip`。
    - 根内仅含程序本体与 `update-payload.json`（`standalone: false, requires_managed_root: true`），**严禁包含** `runtime/`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`algo-execution.json`、`update-source.json`、`active.json`、`OnlineTrader.ini`。
    - 除安装期 `_offline_check`（`--verify-runtime` / `--update-smoke`）外，单独解压直接启动一律 fail-closed 拒绝运行。
-3. **可选算法执行出包开关（默认排除）**
+3. **可选算法执行出包开关（默认排除）与可选 CTP 辅源依赖**
    - `build-portable.ps1`、`build-test-portable.ps1`、`build-update-payload.ps1` 与 `freeze-portable.ps1` 默认**不包含** `optional/algo_execution/`（`release/OnlineTrader.spec` 显式排除 `online_trader_algo_execution`）。
    - 仅当显式传入 `-IncludeAlgoExecution`（或环境变量 `ONLINE_TRADER_INCLUDE_ALGO_EXECUTION=1`）时才将算法增强包打入制品，并在缓存指纹、`base-build-manifest.json` 与 `build-performance.json` 中记录 `include_algo_execution`。
+   - 只读 CTP 辅源驱动通过 `pyproject.toml` 可选依赖 `ctp-md`（`openctp-ctp==6.7.11.0`）提供，`release/entry.py` 已内置冻结态只读子进程入口；若打包环境未安装 `openctp-ctp`，运行期将 fail-closed 自动保持 `TQ_ONLY`。
 
 ### 白银合约配置规则
 正式交付的安装器、便携包和更新 ZIP 允许随包配置白银（包括白银主连及上期所 `ag` 具体合约月），适用与其它品种相同的配置来源确认、参数有效性、设备适配及最终制品核对要求；不得仅因存在白银配置而停止交付，也不得未经确认擅自增删或替换白银合约。

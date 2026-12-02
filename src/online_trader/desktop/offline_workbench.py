@@ -26,6 +26,7 @@ _STRATEGY_REASONS = {
     'UNRESOLVED_PRIOR_CHILD': '原委托或成交尚未核齐',
     'USER_STOPPED': '用户已停止新增开仓',
     'UNOWNED_POSITION': '存在外部持仓或委托',
+    'EXTERNAL_ORDER_PRICE_CONFLICT': '存在反向外部挂单阻塞保护平仓，需人工撤单',
     'QUOTE_UNAVAILABLE': '缺少有效行情',
     'MINUTE_BAR_UNAVAILABLE': '缺少分钟 K 线',
     'MORNING_OPEN_PRICE_UNAVAILABLE': '缺少早盘开盘价，等待有效开盘行情',

@@ -9,9 +9,9 @@ Start with the repository [AGENTS.md](../../../AGENTS.md), [strategy.md](../../.
 
 ## Current boundaries
 
-- Replacement uses `DsvSession`, `ExplicitOrderController`, `Journal`, and `DsvSdkAdapter`; it does not share the Legacy Kernel sender.
+- Replacement uses `DsvSession`, `ExplicitOrderController`, `order_risk.py`, `execution_planner.py`, `Journal`, and `DsvSdkAdapter`; it does not share the Legacy Kernel sender.
 - Feed both implementations the same configuration, ticks, position snapshots, and ordered native facts. Trace the first differing round through `wait_update`, strategy target, SDK API call, and outbound packet.
-- Keep `online_trader.dsv_core` free of SDK, UI, I/O, system clock, and Legacy-owner dependencies (verified by `qa/check.py`).
+- Keep `online_trader.dsv_core` free of SDK, UI, I/O, system clock, and Legacy-owner dependencies (verified by `scripts/static_gate.py` and `qa/check.py`).
 - Preserve per-child `commit-before-send` evidence and conservative `UNKNOWN` reservation. An exception from inside native `insert_order` is not proof that nothing was sent.
 - QA fixtures (`qa/dsv_parity/`, `qa/fixtures/market/recorded/` in `MARKET_REPLAY_FIXTURE/1` format) and `qa/scenario_engine/` (`sdk_bridge.py`, `runner.py`, `shrinker.py`) remain strictly isolated; they cannot become an online production input.
 
@@ -27,6 +27,6 @@ Only apply explicitly approved behavioral differences documented in [strategy.md
 2. Locate the first differing round (or minimize via `qa/scenario_engine/shrinker.py` when authorized) before changing strategy or order behavior.
 3. Separate strategy target, prepared child, SDK call, native order, fill, and protection evidence.
 4. Keep `dsv_core` pure; ensure morning gap protection (`morning_open_price`, `night_had_open_fill`), open volume bounds (`open_min/max_limit_order_volume`), and `open_limit` checks remain consistent across `dsv_core`, `dsv_runtime`, and `startup_inference.py`.
-5. After routine changes, run only compilation (`.\.venv\Scripts\python.exe -X utf8 -m compileall -q src tests qa`). If explicitly authorized to add/modify tests, sync `qa/test_manifest.json` via `qa\test_registry.py --refresh`. Replays, tests, SDK connections, orders, and packaging require explicit authorization for the current task.
+5. After routine changes, run only compilation (`.\.venv\Scripts\python.exe -X utf8 -m compileall -q src tests qa`, and optionally read-only `.\.venv\Scripts\python.exe -X utf8 scripts\static_gate.py`). If explicitly authorized to add/modify tests, sync `qa/test_manifest.json` via `qa\test_registry.py --refresh`. Replays, tests, SDK connections, orders, and packaging require explicit authorization for the current task.
 
 If a required DSV meaning is unresolved or conflicts with docs, report `CONFLICT / NEEDS_REVIEW` using source or observed evidence; do not infer it from Legacy code or mask defects by editing docs.

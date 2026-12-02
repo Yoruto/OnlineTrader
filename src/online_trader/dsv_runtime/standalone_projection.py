@@ -67,6 +67,8 @@ def _trigger_lines(tick, symbol):
 def _exit_wait_reason(row, position, target):
     if position.get('exit_manual_takeover') or target.get('decision_reason') == 'EXIT_MANUAL_TAKEOVER_REQUIRED':
         return 'EXIT_MANUAL_INTERVENTION_REQUIRED'
+    if target.get('decision_reason') == 'EXTERNAL_ORDER_PRICE_CONFLICT':
+        return 'EXTERNAL_ORDER_PRICE_CONFLICT'
     if target.get('status') == 'RECONCILING':
         return 'EXIT_RECONCILING'
     if row.get('exit_wait_reason'):

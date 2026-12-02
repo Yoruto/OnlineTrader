@@ -1270,14 +1270,36 @@ class ExplicitOrderController:
             )
             desired = self._desired(position, market, 'REDUCE', wall_time)
             close_direction = 'SELL' if position['direction'] == 'LONG' else 'BUY'
-            if routes and desired is not None and not any(
-                external_may_cross(order, close_direction, desired)
-                for order in market.get('external_order_reservations', ())
-            ):
+            crossing_external = (
+                [
+                    str(order.get('native_order_id') or '')
+                    for order in market.get('external_order_reservations', ())
+                    if external_may_cross(order, close_direction, desired)
+                ]
+                if desired is not None else []
+            )
+            block_key = ('controller', market['contract_id'], f"DETACHED_REDUCE:{position['id']}")
+            if routes and desired is not None and not crossing_external:
+                self._diag().observe_block(
+                    block_key, active=False, contract_id=market['contract_id'],
+                    position_id=position['id'], effect='REDUCE',
+                )
                 route = routes[0]
                 effects.append(self.new_order(state, position, market, 'REDUCE',
                                               min(route['quantity'], market.get('max_order_qty', 2_147_483_647)),
                                               desired, route['native_offset']))
+            elif crossing_external:
+                block_detail = (
+                    f"manual_cancel_required={','.join(oid for oid in crossing_external if oid) or 'EXTERNAL_ORDER'}"
+                )
+                position['execution_reason'] = 'EXTERNAL_ORDER_PRICE_CONFLICT'
+                self._diag().observe_block(
+                    block_key, active=True, contract_id=market['contract_id'],
+                    position_id=position['id'], effect='REDUCE',
+                    reason='EXTERNAL_ORDER_PRICE_CONFLICT', detail=block_detail,
+                    dedupe_signature=('EXTERNAL_ORDER_PRICE_CONFLICT', block_detail),
+                    needed_qty=accounting.needed_qty,
+                )
         return effects
 
     @staticmethod
@@ -1534,7 +1556,8 @@ class ExplicitOrderController:
             status, reason = 'CANCELLING', 'TARGET_REDUCED'
         elif (opening.needed_qty or reducing.needed_qty) and position.get('execution_reason') in {
                 'POSITION_CHANGED', 'NO_LEGAL_PRICE', 'EXIT_MANUAL_TAKEOVER_REQUIRED',
-                'E_ENTRY_PRICE_CAP', 'REDUCTION_ROUTE_UNAVAILABLE'}:
+                'E_ENTRY_PRICE_CAP', 'REDUCTION_ROUTE_UNAVAILABLE',
+                'EXTERNAL_ORDER_PRICE_CONFLICT'}:
             status, reason = 'BLOCKED', position['execution_reason']
         elif opening.pending_qty or reducing.pending_qty:
             status, reason = 'WORKING', 'WORKING_ORDER_COVERS_TARGET'
@@ -1575,14 +1598,17 @@ class ExplicitOrderController:
         def request(order):
             return self.cancel(order, reason, wall_time=wall_time, mono_time=mono_time)
 
+        missing_by_contract = state.get('sync_pending_by_contract') or {}
+        missing_ids = frozenset(
+            child_id
+            for contract_id in {order['contract_id'] for order in orders}
+            for child_id in missing_by_contract.get(contract_id, ())
+        )
         effects = []
+        prepared_cancel_ids = set()
         for order in orders:
-            risk = order_risk(order)
-            if (risk.cancel_capability != 'IN_FLIGHT' or order['cancel_status'] == 'SEND_POSSIBLE'
-                    or order.get('broker_state') != 'ALIVE'):
-                continue
-            missing = (state.get('sync_pending_by_contract') or {}).get(order['contract_id'], ())
-            if risk.child_order_id in missing or not cancel_retry_due(
+            risk = order_risk(order, sync_missing=order['child_order_id'] in missing_ids)
+            if not risk.cancel_retry_eligible or not cancel_retry_due(
                 order, diag=self._diag(), contract_id=order['contract_id'], identity=risk.child_order_id,
                 external=False, wall_time=wall_time, mono_time=mono_time,
             ):
@@ -1593,11 +1619,13 @@ class ExplicitOrderController:
                                  wall_time=wall_time, mono_time=mono_time)
             if effect is not None:
                 effects.append(effect)
+                prepared_cancel_ids.add(risk.child_order_id)
             else:
                 order.pop('prior_cancel_status')
                 order['cancel_status'] = prior_status
         effects.extend(plan_excess_cancellations(
             orders, excess_qty=excess_qty, allow_cancel=permitted, request=request,
+            sync_missing_ids=missing_ids, prepared_cancel_ids=prepared_cancel_ids,
         ))
         return effects
 
@@ -2226,8 +2254,12 @@ class ExplicitOrderController:
                     )
             else:
                 close_direction = 'SELL' if position['direction'] == 'LONG' else 'BUY'
-                if any(external_may_cross(order, close_direction, desired)
-                       for order in market.get('external_order_reservations', ())):
+                crossing_external = [
+                    str(order.get('native_order_id') or '')
+                    for order in market.get('external_order_reservations', ())
+                    if external_may_cross(order, close_direction, desired)
+                ]
+                if crossing_external:
                     routes, route_reason = [], 'EXTERNAL_ORDER_PRICE_CONFLICT'
                 else:
                     routes, route_reason = self._reduction_routes_with_reason(state, position, market, needed)
@@ -2241,12 +2273,19 @@ class ExplicitOrderController:
                     effects.append(self.new_order(state, position, market, effect,
                                                   min(route['quantity'], maximum), desired, route['native_offset']))
                 else:
-                    position['execution_reason'] = 'REDUCTION_ROUTE_UNAVAILABLE'
+                    block_reason = (
+                        'EXTERNAL_ORDER_PRICE_CONFLICT' if crossing_external else 'REDUCTION_ROUTE_UNAVAILABLE'
+                    )
+                    block_detail = (
+                        f"manual_cancel_required={','.join(oid for oid in crossing_external if oid) or 'EXTERNAL_ORDER'}"
+                        if crossing_external else (route_reason or 'EMPTY_CLOSE_ROUTES')
+                    )
+                    position['execution_reason'] = block_reason
                     diag.observe_block(
                         block_key, active=True, contract_id=contract_id,
                         position_id=position['id'], effect=effect,
-                        reason='REDUCTION_ROUTE_UNAVAILABLE', detail=route_reason or 'EMPTY_CLOSE_ROUTES',
-                        dedupe_signature=('REDUCTION_ROUTE_UNAVAILABLE', (route_reason or 'EMPTY_CLOSE_ROUTES').split('(', 1)[0]),
+                        reason=block_reason, detail=block_detail,
+                        dedupe_signature=(block_reason, block_detail.split('(', 1)[0]),
                         needed_qty=needed)
         return effects
 

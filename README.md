@@ -35,17 +35,20 @@ OnlineTrader 是一款独立的 Windows 期货交易桌面软件。默认以 **S
 
 | 文档 | 核心职责 |
 | --- | --- |
+| [HANDOVER.md](file:///e:/online-trader/docs/HANDOVER.md) | **项目交接文档**：架构全景、当前版本基线、模块地图、环境/发版交接清单、待办路线与排障速查 |
 | [AGENTS.md](file:///e:/online-trader/AGENTS.md) | AI 开发约束、安全红线、授权与交付规范 |
-| [architecture.md](file:///e:/online-trader/docs/architecture.md) | 系统整体架构、执行路径、可选算法边界与模块导航 |
-| [runtime.md](file:///e:/online-trader/docs/runtime.md) | 交易运行时、全账户收敛、维护停机、行情健康、市场权限与可选算法合同 |
+| [architecture.md](file:///e:/online-trader/docs/architecture.md) | 系统整体架构、执行路径、可选算法与只读辅源边界及模块导航 |
+| [runtime.md](file:///e:/online-trader/docs/runtime.md) | 交易运行时、统一订单风险与执行规划、全账户收敛、维护停机、行情健康与可选算法合同 |
 | [strategy.md](file:///e:/online-trader/docs/strategy.md) | DSV 策略业务规范、参数基准与取证原则 |
-| [workbench.md](file:///e:/online-trader/docs/workbench.md) | 桌面工作台交互、参数面板、算法配置、只读报表导出、卡顿监控与生命周期 |
-| [storage.md](file:///e:/online-trader/docs/storage.md) | 配置、临时执行库、历史缓存与数据权威 |
-| [testing.md](file:///e:/online-trader/docs/testing.md) | 编译检查、离线仿真 Profile、录盘回放场景引擎与独立验收方法 |
+| [workbench.md](file:///e:/online-trader/docs/workbench.md) | 桌面工作台组件化交互、参数面板、双行情对照、算法配置、只读报表导出、卡顿监控与生命周期 |
+| [storage.md](file:///e:/online-trader/docs/storage.md) | 配置、临时执行库、WAL 一致性历史缓存与数据权威 |
+| [testing.md](file:///e:/online-trader/docs/testing.md) | 编译检查、静态门禁、离线仿真 Profile、录盘回放场景引擎与独立验收方法 |
 | [delivery.md](file:///e:/online-trader/docs/delivery.md) | 便携打包、可选算法出包开关、随包配置规范与 GitLab/极狐受管更新 |
 | [diagnostics.md](file:///e:/online-trader/docs/diagnostics.md) | 诊断事件、UI 卡顿日志、盘后/退出上报与故障排查 |
+| [plans/unified-order-execution.md](file:///e:/online-trader/docs/plans/unified-order-execution.md) | 已实施：统一订单风险核算（`order_risk.py`）与执行规划（`execution_planner.py`） |
+| [plans/workbench-componentization.md](file:///e:/online-trader/docs/plans/workbench-componentization.md) | 已实施：Trading Workbench 组件化拆分（`desktop/workbench_ui/`） |
 | [plans/runtime-lifecycle.md](file:///e:/online-trader/docs/plans/runtime-lifecycle.md) | 部分已实施（PR1–PR4A 已合入正式文档）：Runtime 生命周期解耦与维护停机 |
 | [plans/optional-algorithmic-execution.md](file:///e:/online-trader/docs/plans/optional-algorithmic-execution.md) | 部分已实施（Phase 0–2 与 UI/指标/出包已落地，VWAP/POV 待实施）：可选算法执行模块 |
-| [proposals/dual-market-feed-ctp-tq-20261129.md](file:///e:/online-trader/docs/proposals/dual-market-feed-ctp-tq-20261129.md) | 提案（未实施）：CTP 与 TqSdk 双行情源并行方案 |
+| [proposals/dual-market-feed-ctp-tq-20261129.md](file:///e:/online-trader/docs/proposals/dual-market-feed-ctp-tq-20261129.md) | 部分已实施（P0–P2 只读 CTP 旁路对照、有界录制与工作台监控面板已落地；P3 主源切换 `DUAL_SELECTED` 未开放）：CTP 与 TqSdk 双行情源方案 |
 
 原始规格、DSV 用户确认记录与取证材料位于 `docs/specs/`、`docs/references/` 与 `docs/examples/`。

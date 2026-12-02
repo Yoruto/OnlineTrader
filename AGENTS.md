@@ -19,6 +19,7 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 
 | 任务类型 | 必读文档 | 说明 |
 | --- | --- | --- |
+| 项目交接与全局上手 | [HANDOVER.md](file:///e:/online-trader/docs/HANDOVER.md) | 版本基线、模块地图、环境/发版清单、演进路线与排障速查 |
 | 架构与模块定位 | [architecture.md](file:///e:/online-trader/docs/architecture.md) | 确认执行路径、模块入口与禁止越权边界 |
 | 执行、订单、持仓收敛、权限、时钟 | [runtime.md](file:///e:/online-trader/docs/runtime.md) | 单 Owner/Sender、临时 Journal、收敛与市场门禁 |
 | DSV 策略规则与参数 | [strategy.md](file:///e:/online-trader/docs/strategy.md) | B01–B20 基准、慢部分成交差异、纯逻辑边界 |

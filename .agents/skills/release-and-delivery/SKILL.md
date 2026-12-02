@@ -24,6 +24,8 @@ Read [AGENTS.md](../../../AGENTS.md) §4–§5 and [delivery.md](../../../docs/d
 | **Test-Only Portable (`TEST-ONLY`)** | `scripts/build-test-portable.ps1` | Uses `CachedTest` mode (`-CleanCache` supported); outputs explicit `TEST-ONLY` directory (no release ZIP). |
 | **Managed Update Payload (`ONLINE_TRADER_UPDATE_PAYLOAD/1`)** | `scripts/build-update-payload.ps1` (or `portable_delivery.py --update-payload`) | Program binary + `update-payload.json` (`standalone: false, requires_managed_root: true`) ONLY. **Strictly forbid** `runtime/`, `OnlineTrader-defaults.json`, `OnlineTrader-parameters.json`, `OnlineTrader-overrides.json`, `algo-execution.json`, `update-source.json`, `active.json`, `OnlineTrader.ini`. |
 | **Optional Algo Flag** | `-IncludeAlgoExecution` on any build script | Excluded by default; opt-in only. Verify `include_algo_execution` in `base-build-manifest.json`. |
+| **Optional CTP MdApi Extra** | `pyproject.toml` `[project.optional-dependencies] ctp-md` (`openctp-ctp==6.7.11.0`) | `release/entry.py` includes frozen read-only CTP worker dispatch; if `openctp-ctp` is not installed in the build environment, runtime fails closed to `TQ_ONLY`. |
+| **Static Preflight Gate** | `scripts/static_gate.py` / `qa/check.py` | Read-only static gate checks compileall, forbidden imports, `dsv_core` purity, silent `except` handlers, and `ruff check --no-fix`. |
 | **GitLab / JiHuLab Publish** | `scripts/publish_gitlab_update.py` | Dry-run validates archive/SHA-256/extraction locally; add `--publish` only when authorized. Never place write tokens in `update-source.json`. |
 
 ## Mandatory post-build inspection

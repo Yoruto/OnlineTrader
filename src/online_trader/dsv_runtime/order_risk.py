@@ -76,14 +76,19 @@ class OrderRisk:
     cancel_pending: bool
     cancel_identity: str | None
     cancel_capability: str
-    cancel_covers_excess: bool
+    cancel_retry_eligible: bool
+    cancel_coverage_qty: int
 
     @property
     def reservation_qty(self) -> int:
         return self.remaining_exposure_qty
 
+    @property
+    def cancel_covers_excess(self) -> bool:
+        return self.cancel_coverage_qty > 0
 
-def order_risk(order: Mapping[str, Any]) -> OrderRisk:
+
+def order_risk(order: Mapping[str, Any], *, sync_missing: bool = False) -> OrderRisk:
     resolved = execution_resolved(order)
     original = int(order['original_qty'])
     filled = int(order['filled_qty'])
@@ -120,9 +125,16 @@ def order_risk(order: Mapping[str, Any]) -> OrderRisk:
         and (resolution.get('restored_cancel_seq') is None
              or order.get('cancel_seq', order.get('cancel_attempt', 0)) <= resolution['restored_cancel_seq'])
     )
+    retry_eligible = (
+        capability == 'IN_FLIGHT'
+        and not sync_missing
+        and order.get('broker_state') == 'ALIVE'
+        and cancel_state != 'SEND_POSSIBLE'
+    )
+    coverage_qty = remaining if (retry_eligible and not restored_cancel) else 0
     return OrderRisk(
         order['child_order_id'], filled, remaining, native_terminal(order), resolved,
         bool(order.get('native_id') or order.get('broker_presence_observed')), conflict,
         send_state in UNCERTAIN_SEND, cancel_pending, identity, capability,
-        capability == 'IN_FLIGHT' and not restored_cancel,
+        retry_eligible, coverage_qty,
     )

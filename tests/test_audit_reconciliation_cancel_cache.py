@@ -1040,9 +1040,9 @@ class TestCancelFeedbackAndRetryAuditFixes(unittest.TestCase):
             session._journal.save(session._state)
         session._state_digest = None
 
-        # Auto-retry is capped at _MAX_CANCEL_TOTAL_ATTEMPTS (12).
-        auto_effects = session._controller._retry_stale_cancellations(
-            session._state, CONTRACT_A, allow_cancel=True, wall_time=t0 + 200.0,
+        # Auto-retry is capped at MAX_CANCEL_TOTAL_ATTEMPTS (12).
+        auto_effects = session._controller._plan_owned_cancellations(
+            session._state, [order], excess_qty=0, permitted=True, wall_time=t0 + 200.0, mono_time=None,
         )
         self.assertEqual(auto_effects, [])
 

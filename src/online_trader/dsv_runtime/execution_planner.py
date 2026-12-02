@@ -18,12 +18,22 @@ from online_trader.dsv_runtime.order_risk import (
 def plan_excess_cancellations(
     orders: Iterable[dict], *, excess_qty: int, allow_cancel: bool,
     request: Callable[[dict], dict | None],
+    sync_missing_ids: Iterable[str] = (),
+    prepared_cancel_ids: Iterable[str] = (),
 ) -> list[dict]:
     """Select newest cancellable orders without releasing their reservations."""
     if excess_qty <= 0 or not allow_cancel:
         return []
-    candidates = [(order, order_risk(order)) for order in orders]
-    excess_qty -= sum(risk.reservation_qty for _, risk in candidates if risk.cancel_covers_excess)
+    missing_ids = frozenset(sync_missing_ids)
+    prepared_ids = frozenset(prepared_cancel_ids)
+    candidates = [
+        (order, order_risk(order, sync_missing=order['child_order_id'] in missing_ids))
+        for order in orders
+    ]
+    excess_qty -= sum(
+        risk.reservation_qty if risk.child_order_id in prepared_ids else risk.cancel_coverage_qty
+        for _, risk in candidates
+    )
     effects = []
     for order, risk in reversed(candidates):
         if excess_qty <= 0:

@@ -954,7 +954,7 @@ class AccountConvergenceTests(unittest.TestCase):
         self.assertEqual(effects, [])
         st = statuses['SHFE.ag2702']
         self.assertEqual(st['status'], 'DEFERRED_FACTS_INCOMPLETE')
-        self.assertEqual(st['wait_reason'], 'CLOSE_BUCKET_UNPROVED')
+        self.assertEqual(st['wait_reason'], 'CLOSE_BUDGET_EXHAUSTED')
 
     def test_convergence_does_not_flatten_when_actual_matches_target_during_open_fill_lag(self):
         runtime, client = self._start_runtime()

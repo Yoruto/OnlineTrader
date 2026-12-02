@@ -1476,10 +1476,11 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         self.assertFalse(session._controller._is_cancel_risk_blocked(snap2['orders']['c-1']))
 
         # Auto-retry after another 6s monotonic MUST NOT be blocked by historical risk refusal!
-        auto_effects = session._controller._retry_stale_cancellations(
+        auto_effects = session._controller._plan_owned_cancellations(
             session._state,
-            CONTRACT_A,
-            allow_cancel=True,
+            [session._state['orders']['c-1']],
+            excess_qty=0,
+            permitted=True,
             wall_time=0.0,
             mono_time=112.0,
         )
@@ -1619,7 +1620,8 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         conn = SimpleNamespace(broker_connected=True, read_only=False, complete=lambda: True)
         owner = StandaloneDsvOwner(session, adapter, conn, profile, binding, configuration_revision='1')
         self.assertTrue(owner._make_snapshot()['recovery_required'])
-        view = workbench_view(snap, profile=profile, adapter=adapter, configuration_revision='1')
+        adapter.grant = SimpleNamespace(value={'calendar_hash': 'test-cal-hash'})
+        view = workbench_view(session.snapshot(), profile=profile, adapter=adapter, configuration_revision='1')
         self.assertFalse(view['connection']['synchronized'])
         self.assertTrue(view['connection']['recovery_required'])
         resp = evaluate_responsibility(snap)

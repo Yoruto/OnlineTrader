@@ -3896,9 +3896,14 @@
       "requirements": [],
       "timeout_seconds": 30,
       "cases": [
+        "OrderExecutionInvariants.test_cancel_coverage_requires_synced_alive_retryable_in_flight_order",
         "OrderExecutionInvariants.test_external_close_today_reserves_new_and_old_position_buckets_by_proved_order_day",
         "OrderExecutionInvariants.test_non_crossing_external_close_and_frozen_quantity_share_one_budget",
-        "OrderExecutionInvariants.test_unidentified_newer_convergence_close_does_not_hide_older_cancellable_close"
+        "OrderExecutionInvariants.test_stopped_protective_exit_surfaces_external_order_price_conflict_without_auto_cancel",
+        "OrderExecutionInvariants.test_sync_missing_in_flight_cancel_does_not_mask_ready_order_in_owner",
+        "OrderExecutionInvariants.test_unidentified_newer_convergence_close_does_not_hide_older_cancellable_close",
+        "SdkExternalOrderTradingDayTests.test_collect_non_strategy_orders_derives_trading_day_from_calendar_and_handles_missing_evidence",
+        "SdkExternalOrderTradingDayTests.test_unconfigured_contract_calendar_missing_then_populated_recovers_trading_day"
       ],
       "case_overrides": {}
     },

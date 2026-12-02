@@ -986,7 +986,7 @@ class TargetOwnerExecutionReliabilityTests(unittest.TestCase):
                                      'market': [{'contract_id': CONTRACT, 'long_qty': 5, 'short_qty': 0,
                                                  'long_today': 5, 'long_historical': 0,
                                                  'short_today': 0, 'short_historical': 0}]}, pending)
-        self.assertFalse(state['synchronized'])
+        self.assertEqual(state.get('sync_pending_by_contract'), {CONTRACT: [child_id]})
 
         # Fail-closed validation: absent_orders without broker_order_snapshot_complete is rejected.
         bad_frame = {
@@ -1147,19 +1147,12 @@ class TargetOwnerExecutionReliabilityTests(unittest.TestCase):
             row['position'] = pos
             market = {'contract_id': shfe, 'tick': self._tick(0),
                       'long_qty': 5, 'short_qty': 0, 'long_today': 5, 'long_historical': 0,
-                      'short_today': 0, 'short_historical': 0, 'external_orders': False}
-            # SHFE with today=5, his=0: proves_position (include_pending=False) succeeds,
-            # while pending CLOSE (historical) of 2 lots causes close_routes to fail E_OWNERSHIP.
-            fake_pending_id = 'child-pending-bad'
-            pos['children'].append(fake_pending_id)
-            state['orders'][fake_pending_id] = {
-                'child_order_id': fake_pending_id, 'intent_id': 'i-bad', 'attempt_id': fake_pending_id,
-                'effect': 'REDUCE', 'original_qty': 2, 'filled_qty': 0, 'reported_fill_qty': 0,
-                'limit_price': '100', 'native_offset': 'CLOSE', 'native_trading_day': DAY,
-                'send_state': 'NATIVE_SEEN', 'broker_state': 'ALIVE', 'cancel_status': None,
-                'terminal_confirmed': False, 'contract_id': shfe, 'direction': 'SELL',
-                'position_id': pos['id'], 'native_id': 'nat-bad', 'cancel_reason': None,
-            }
+                      'short_today': 0, 'short_historical': 0, 'external_orders': False,
+                      'external_order_reservations': [{
+                          'native_order_id': 'ext-today-5', 'contract_id': shfe,
+                          'direction': 'SELL', 'native_offset': 'CLOSETODAY',
+                          'volume_left': 5, 'limit_price': '100', 'trading_day': DAY,
+                      }]}
             with journal.transaction():
                 self.assertEqual(controller.plan(state, row, market, 100.0), [])
                 self.assertEqual(controller.plan(state, row, market, 101.0), [])
@@ -1173,7 +1166,10 @@ class TargetOwnerExecutionReliabilityTests(unittest.TestCase):
         self.assertEqual(len(blocked), 1)
         self.assertEqual(blocked[0]['contract_id'], shfe)
         self.assertEqual(blocked[0]['effect'], 'REDUCE')
-        self.assertIn(blocked[0]['detail'], {'E_OWNERSHIP', 'E_FACT_BARRIER', 'EMPTY_CLOSE_ROUTES'})
+        self.assertIn(
+            blocked[0]['detail'].split('(', 1)[0],
+            {'E_OWNERSHIP', 'E_FACT_BARRIER', 'EMPTY_CLOSE_ROUTES', 'CLOSE_BUDGET_EXHAUSTED'},
+        )
 
 
 class TargetOwnerWorkbenchProjectionTests(unittest.TestCase):

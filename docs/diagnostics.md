@@ -24,7 +24,7 @@ OnlineTrader 内置 **Runtime & Workbench Diagnostics** 旁路观测系统，用
 ## 3. 关键排障链路
 
 1. **行情拒绝与停开**：日志须能还原实际失败的报价年龄、交易时段（`market_phase`）、盘口条件及输入依据；区分界面投影过期（`STALE`）与 Owner 行情滞后/断流——Standalone 路径由 Owner 发布 `QUOTE_AGE`（规则 `D01`）、`FEED_HEALTH_BLOCK` 及投影阻断 `MARKET_FEED_<status>`（`FEED_SUSPECTED_STALLED` 等），`DSV_QUOTE_AGE_EXCEEDED` 仅属于 Legacy 路径。
-2. **订单全链路与结构性拒单**：事件须能区分 UI 触发、发送前中止、IPC 入队/拒绝、Owner 接收、SDK 调用前、SDK 结果未知（`SEND_POSSIBLE`/`UNKNOWN`）、柜台回报、成交与保护推进；`order_diagnostics.py` 将结构性拒单细分为 `EXCHANGE_OPEN_OR_POSITION_LIMIT`、`SELF_TRADE_PREVENTED`、`INVALID_ORDER_PARAMETERS`、`INSUFFICIENT_FUNDS` 等以便判定是否可重算恢复。
+2. **订单全链路与结构性拒单**：事件须能区分 UI 触发、发送前中止、IPC 入队/拒绝、Owner 接收、SDK 调用前、SDK 结果未知（`SEND_POSSIBLE`/`UNKNOWN`）、柜台回报、成交与保护推进；`order_diagnostics.py` 将结构性拒单细分为 `EXCHANGE_OPEN_OR_POSITION_LIMIT`、`SELF_TRADE_PREVENTED`、`INVALID_ORDER_PARAMETERS`、`INSUFFICIENT_FUNDS` 等以便判定是否可重算恢复；反向外部挂单阻塞保护平仓时记录去重阻断 `EXTERNAL_ORDER_PRICE_CONFLICT`（附 `manual_cancel_required` 订单标识）；可选 CTP 辅源异常、溢出或退出码仅记录于旁路状态，绝不传播至 Owner 主循环。
 3. **启动失败与 UI 卡顿现场**：
    - 桌面引导启动失败时，`runtime/desktop_bootstrap.py` 将具体 `TraderError` 明细写入 `startup-failure.json`（`message` / `detail`），包括聚合的过期或无效合约列表（`E_STARTUP_METADATA`）；
    - Workbench 卡顿超过阈值（默认 5 秒）时，`UiHangMonitor` 在诊断目录异步写入 `ui-hang-diagnostics.jsonl`（主线程最近 16 帧栈与上下文）及 `ui-hang-faulthandler.log`（全线程堆栈，上限 512 KiB），恢复后记录 `UI_HANG_RECOVERED`；
