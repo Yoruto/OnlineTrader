@@ -231,5 +231,15 @@ class StartupMetadataTests(unittest.TestCase):
         api.wait_update(deadline=time.time() + 100)
         self.assertLessEqual(api.wait['deadline'], time.time() + 10)
 
+    def test_read_metadata_rejects_mismatched_exchange_and_uses_now_for_contract_parsing(self):
+        for bad_code in ('SHFE.pt2706', 'DCE.br2701', 'SHFE.cu701'):
+            with self.subTest(bad_code=bad_code), self.assertRaises(TraderError):
+                read_metadata(self.reference, [bad_code], now=self.now, sdk_factory=lambda *_a, **_k: self.fail('No SDK'))
+
+        with patch('online_trader.runtime.startup_metadata.parse_contract', return_value=None) as mocked:
+            with self.assertRaises(TraderError):
+                read_metadata(self.reference, ['CZCE.TA701'], now=self.now, sdk_factory=lambda *_a, **_k: self.fail('No SDK'))
+        mocked.assert_called_once_with('CZCE.TA701', today=self.now.astimezone(timezone(timedelta(hours=8))).date())
+
 
 if __name__ == '__main__': unittest.main()

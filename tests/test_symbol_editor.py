@@ -221,6 +221,49 @@ class SymbolEditorTests(unittest.TestCase):
             (['SHFE.cm2705', 'SHFE.cm2706'], True),
         )
 
+    def test_empty_catalog_and_failed_catalog_preserve_three_state_across_reopen(self):
+        from online_trader.desktop.editor import ParameterEditorDialog
+
+        loads = []
+        parent = ParameterEditorDialog(
+            self.profile,
+            contract_catalog=None,
+            catalog_loader=lambda: loads.append(1) or True,
+        )
+        self.windows.append(parent)
+
+        # Unloaded (None) triggers catalog load once; empty catalog () preserves loaded state.
+        self.assertTrue(parent.add_symbol())
+        self.assertEqual(len(loads), 1)
+        parent.set_contract_catalog(())
+        self.assertEqual(parent._contract_catalog, ())
+        parent._symbol_editor.reject()
+        self.app.processEvents()
+
+        # Reopening after empty catalog () must not re-trigger catalog_loader.
+        self.assertTrue(parent.add_symbol())
+        self.assertEqual(len(loads), 1)
+        parent._symbol_editor.fields['code'].setFocus()
+        QTest.keyClicks(parent._symbol_editor.fields['code'], 'ag')
+        self.assertEqual(parent._symbol_editor.suggestion_list.count(), 0)
+        parent._symbol_editor.reject()
+        self.app.processEvents()
+
+        # Catalog failure (None) allows reopening without inventing offline months.
+        parent2 = ParameterEditorDialog(
+            self.profile,
+            contract_catalog=None,
+            catalog_loader=lambda: loads.append(2) or True,
+        )
+        self.windows.append(parent2)
+        self.assertTrue(parent2.add_symbol())
+        parent2.set_contract_catalog_error('E_CONTRACT_CATALOG')
+        parent2._symbol_editor.fields['code'].setFocus()
+        QTest.keyClicks(parent2._symbol_editor.fields['code'], 'ag')
+        self.assertEqual(parent2._symbol_editor.suggestion_list.count(), 0)
+        parent2._symbol_editor.reject()
+        self.app.processEvents()
+
     def test_contract_dropdown_single_click_selects_and_closes(self):
         dialog = self.dialog()
         catalog = ['SHFE.ag2612', 'SHFE.ag2701', 'SHFE.ag2702']

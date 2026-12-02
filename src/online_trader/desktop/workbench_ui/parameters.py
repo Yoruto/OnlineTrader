@@ -87,7 +87,7 @@ class ParameterActions:
     dialog_created: Callable[[SettingsDialog], None]
     profile_reloaded: Callable[[], None]
     record_context: Callable[..., None]
-    contract_catalog: Callable[[], Sequence[str]]
+    contract_catalog: Callable[[], Sequence[str] | None]
     load_catalog: Callable[[], bool]
     market_read_busy: Callable[[], bool]
     can_read_offset: Callable[[], bool]
@@ -184,7 +184,7 @@ class ParameterWorkspace:
             if control is not None:
                 control.setEnabled(not busy)
 
-    def set_contract_catalog(self, contracts: Sequence[str]) -> None:
+    def set_contract_catalog(self, contracts: Sequence[str] | None) -> None:
         if self.dialog is not None:
             self.dialog.set_contract_catalog(contracts)
 

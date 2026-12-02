@@ -218,14 +218,15 @@ def read_metadata(credential_reference, contracts, *, now=None, timeout_seconds=
     """
     if not isinstance(contracts, (list, tuple)) or not 1 <= len(contracts) <= 64 or len(set(contracts)) != len(contracts):
         _error('启动品种列表无效。')
-    for code in contracts:
-        identifier(code)
-        parsed = parse_contract(code)
-        if parsed is None or parsed.code != code:
-            _error('启动需要明确的期货合约代码。')
     instant = now or datetime.now(timezone.utc)
     if instant.tzinfo is None:
         _error('启动时间必须包含时区。')
+    today = instant.astimezone(BEIJING).date()
+    for code in contracts:
+        identifier(code)
+        parsed = parse_contract(code, today=today)
+        if parsed is None or parsed.code != code:
+            _error('启动需要明确的期货合约代码。')
 
     def read(api, deadline, provider):
         quotes = {}

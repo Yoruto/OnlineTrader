@@ -50,7 +50,7 @@ class ManualTradingPanel:
         self._view: ProjectionRecord | None = None
         self._selection_binding: tuple[str, str, str | None] | None = None
         self._price_scope: tuple[str, str, str | None] | None = None
-        self.manual_catalog: Sequence[str] = []
+        self.manual_catalog: Sequence[str] | None = None
 
     @staticmethod
     def _binding(view: ProjectionRecord) -> tuple[str, str, str | None]:
@@ -66,7 +66,7 @@ class ManualTradingPanel:
         self._price_scope = None
         self.manual_code.clear()
         self.manual_price.clear()
-        self.manual_catalog = []
+        self.manual_catalog = None
         self.manual_scoped_codes = ()
         self.manual_catalog_status.clear()
         self.manual_status.setText('等待所选账号同步')
@@ -105,7 +105,7 @@ class ManualTradingPanel:
         self.manual_catalog_status.setText(message)
 
     def apply_catalog(self, rows: Sequence[str]) -> str:
-        self.manual_catalog = rows
+        self.manual_catalog = tuple(rows)
         message = f'已加载 {len(rows)} 个期货合约' if rows else '行情服务未返回合约'
         self.set_catalog_status(message)
         self.filter_manual_catalog()
@@ -251,7 +251,7 @@ class ManualTradingPanel:
 
         codes = (self._view or {}).get('configuration', {}).get('scoped_contracts') or list(self._get_names())
         selected = self.manual_code.currentText() if text is None else text
-        active_catalog = filter_active_contracts(self.manual_catalog)
+        active_catalog = filter_active_contracts(self.manual_catalog or ())
         catalog = list(dict.fromkeys([*codes, *active_catalog]))
         matches = (
             catalog[:100]
@@ -264,7 +264,7 @@ class ManualTradingPanel:
         self.manual_code.setCurrentText(selected or (matches[0] if matches else ''))
         self.manual_code.blockSignals(False)
         self.render_manual()
-        if text is not None and self.manual_catalog:
+        if text is not None and self.manual_catalog is not None:
             self.manual_catalog_status.setText(f'显示 {len(matches)} 个匹配合约' if matches else '未找到匹配合约')
 
     def quick_open(self, side, qty):

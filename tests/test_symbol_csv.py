@@ -269,7 +269,8 @@ class SymbolCsvTests(unittest.TestCase):
         from online_trader.configuration.rollover import contract_delivery_ym, future_product
 
         ref = date(2026, 12, 2)
-        for invalid in ("SHFE.cu701", "GFEX.pt701", "CZCE.TA1701", "cu701", "pt701", "ta1701"):
+        for invalid in ("SHFE.cu701", "GFEX.pt701", "CZCE.TA1701", "cu701", "pt701", "ta1701",
+                        "DCE.br2701", "SHFE.pt2706", "CZCE.bz701"):
             with self.subTest(invalid=invalid):
                 with self.assertRaises(TraderError):
                     resolve_contract(invalid, today=ref)
@@ -277,6 +278,10 @@ class SymbolCsvTests(unittest.TestCase):
                 self.assertIsNone(future_product(invalid))
                 self.assertIsNone(contract_delivery_ym(invalid, today=ref))
                 self.assertIsNone(product_code(invalid))
+
+        from online_trader.configuration.instrument_identity import filter_active_contracts, is_contract_expired
+        self.assertTrue(is_contract_expired("CZCE.TA101", today=ref))
+        self.assertEqual(filter_active_contracts(["CZCE.TA101", "CZCE.TA701"], today=ref), ["CZCE.TA701"])
 
         self.assertEqual(resolve_contract("CZCE.TA701", today=ref), "CZCE.TA701")
         self.assertEqual(resolve_contract("CZCE.TA2701", today=ref), "CZCE.TA701")

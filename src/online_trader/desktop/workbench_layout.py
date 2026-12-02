@@ -93,7 +93,7 @@ class WorkbenchLayout:
                 dialog_created=window.register_parameter_dialog,
                 profile_reloaded=self._parameter_profile_reloaded,
                 record_context=self._record_ui_hang_context,
-                contract_catalog=lambda: self.manual.manual_catalog or None,
+                contract_catalog=lambda: self.manual.manual_catalog,
                 load_catalog=self.load_manual_catalog,
                 market_read_busy=lambda: self.market_reads.busy,
                 can_read_offset=lambda: window.store is not None and window.selected_account is not None,
@@ -1100,7 +1100,7 @@ class WorkbenchLayout:
             self.parameters.offset_failed(code)
             return
         if kind == 'catalog':
-            feedback = '已保留原合约目录' if self.manual.manual_catalog else '仍可选择已配置合约'
+            feedback = '已保留原合约目录' if self.manual.manual_catalog is not None else '仍可选择已配置合约'
             message = f'合约加载失败 · {feedback}（{code}）'
             self.manual.set_catalog_status(message)
             self.parameters.set_contract_catalog_error(code)

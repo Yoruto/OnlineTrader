@@ -169,6 +169,9 @@ def parse_contract(code: str, *, today: date | None = None) -> ParsedContract | 
     if ym is None:
         return None
     product = normalize_product(exchange, raw_product)
+    expected_exchange = PRODUCT_EXCHANGES.get(product.upper())
+    if expected_exchange is not None and expected_exchange != exchange:
+        return None
     year, month = ym
     return ParsedContract(
         exchange=exchange,
@@ -200,7 +203,7 @@ def is_contract_expired(code: str, *, today: date | None = None) -> bool:
     year, month = ym
     if (year, month) < (reference.year, reference.month):
         return True
-    if year > reference.year + 5:
+    if year > reference.year + 2:
         return True
     return False
 
