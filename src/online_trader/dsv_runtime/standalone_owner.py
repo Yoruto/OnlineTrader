@@ -789,6 +789,7 @@ class StandaloneDsvOwner:
             item.get('reason') == 'DSV_PARAMETERS_SAVED' and item.get('added_contracts')
             for item in decisions
         )
+        receipt_status = 'SUCCEEDED'
         if body['operation'] == 'SAVE_DSV_PARAMETERS' and added_contracts:
             receipt_reason = '新合约参数已保存并生效，已开始同步行情。'
         elif body['operation'] == 'SAVE_DSV_PARAMETERS':
@@ -799,16 +800,18 @@ class StandaloneDsvOwner:
         elif body['operation'] == 'REQUEST_RECONCILIATION':
             decision_reasons = {item.get('reason') for item in decisions if isinstance(item, dict)}
             if 'BROKER_RECONCILE_PROBE_STARTED' in decision_reasons:
-                receipt_reason = '已在后台启动独立柜台核对，正常合约继续运行，请等待核对完成。'
+                receipt_status = 'COMMITTED'
+                receipt_reason = '已受理并在后台启动独立柜台核对（核对尚未完成，正常合约继续运行，请等待核对结果）。'
             elif 'BROKER_RECONCILE_PROBE_IN_PROGRESS' in decision_reasons:
-                receipt_reason = '后台独立柜台核对正在进行中，正常合约继续运行，请稍候查看结果。'
+                receipt_status = 'COMMITTED'
+                receipt_reason = '后台独立柜台核对正在进行中（核对尚未完成，正常合约继续运行，请稍候查看结果）。'
             elif 'CROSS_DAY_ORDERS_MANUALLY_RESOLVED' in decision_reasons:
                 receipt_reason = '跨交易日异常委托已完成人工核对结案（策略保持停开，请核对持仓后再决定是否启动）。'
             else:
                 receipt_reason = '柜台事实核对完成。'
         else:
             receipt_reason = 'Target execution command committed'
-        result = {'command_id': command_id, 'payload_hash': digest, 'status': 'SUCCEEDED',
+        result = {'command_id': command_id, 'payload_hash': digest, 'status': receipt_status,
                   'receipt_revision': '1', 'tx_id': 'target-' + content_hash(command_id)[:40],
                   'event_seq': seq, 'durable_seq': seq, 'state_revision': seq,
                   'error_code': 'NONE',

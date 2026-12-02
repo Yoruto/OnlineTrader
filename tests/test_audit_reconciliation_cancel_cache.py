@@ -408,7 +408,7 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         self.assertTrue(probe_done.wait(timeout=3.0), 'Background probe did not finish')
         # Give probe finally-block a deterministic turn to publish result under lock.
         deadline = time.monotonic() + 2.0
-        while adapter._local_probe_in_flight and time.monotonic() < deadline:
+        while adapter.probe_status_summary()['in_flight'] and time.monotonic() < deadline:
             time.sleep(0.005)
 
         # Round 2 consumes completed empty probe result: MUST NOT terminate order or release reservation!
@@ -460,7 +460,7 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
         self.assertTrue(probe_done.wait(timeout=3.0))
         deadline = time.monotonic() + 2.0
-        while adapter._local_probe_in_flight and time.monotonic() < deadline:
+        while adapter.probe_status_summary()['in_flight'] and time.monotonic() < deadline:
             time.sleep(0.005)
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
@@ -536,7 +536,7 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self.assertIn(close_child, adapter._probe_found_set())
+        self.assertIn(close_child, adapter._broker_presence_map())
         self.assertEqual((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
 
         # Explicit operator RECONCILE with empty probe MUST STILL REFUSE to mark absent!
@@ -606,9 +606,9 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         probe_release.set()
         self.assertTrue(probe_exited.wait(timeout=3.0))
         deadline = time.monotonic() + 2.0
-        while adapter._local_probe_in_flight and time.monotonic() < deadline:
+        while adapter.probe_status_summary()['in_flight'] and time.monotonic() < deadline:
             time.sleep(0.005)
-        self.assertIsNone(adapter._local_probe_result)
+        self.assertEqual(adapter.probe_status_summary()['state'], 'IDLE')
 
         # Part B: MD-only reconnect on TqKqPort increments source_epoch but NOT td_source_epoch.
         notify = {}
@@ -749,7 +749,7 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
 
         def _wait_probe_idle():
             deadline = time.monotonic() + 3.0
-            while adapter._local_probe_in_flight and time.monotonic() < deadline:
+            while adapter.probe_status_summary()['in_flight'] and time.monotonic() < deadline:
                 time.sleep(0.005)
 
         # Wait for any initial background diagnostic probe to finish before testing operator RECONCILE.
@@ -865,7 +865,7 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         # First RECONCILE observes order exists on broker -> vetoes child_id.
         with self.assertRaises(TraderError):
             adapter.command(session, {'id': 'cmd-rec-found', 'action': 'RECONCILE'})
-        self.assertIn(close_child, adapter._probe_found_set())
+        self.assertIn(close_child, adapter._broker_presence_map())
 
         # Even if a later probe returns empty, prior FOUND_ON_BROKER veto forbids confirm_absent!
         probe_box['found'] = False

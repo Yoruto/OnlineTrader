@@ -142,18 +142,12 @@ class DsvSdkAdapter:
         self._trading_day_resolver = trading_day_resolver
         self._local_order_first_seen = {}
         self._local_probe_lock = Lock()
-        self._local_probe_in_flight = False
-        self._local_probe_active_gen = None
+        self._probe_state = 'IDLE'
+        self._probe_task = None
         self._local_probe_generation = 0
         self._local_probe_last_started_ns = None
-        self._local_probe_result = None
-        self._probe_active = None
-        self._probe_closed = False
-        self._reconcile_reprobe_needed = False
-        self._pending_operator_reconcile = None
         self._last_reconcile_outcome = None
-        self._probe_found_on_broker = set()
-        self._pending_broker_presence = {}
+        self._broker_presence = {}
         self._idle_wait_seconds = 0.1
         self._last_committed_round_mono_ns = None
         self._last_committed_ref_status = None
@@ -288,49 +282,34 @@ class DsvSdkAdapter:
         if hasattr(self, '_local_order_first_seen'):
             self._local_order_first_seen.clear()
         self._local_probe_last_started_ns = None
-        probe_lock = getattr(self, '_local_probe_lock', None)
-        if probe_lock is not None:
-            with probe_lock:
-                self._local_probe_generation = int(getattr(self, '_local_probe_generation', 0)) + 1
-                self._local_probe_result = None
-                self._reconcile_reprobe_needed = False
-                self._pending_operator_reconcile = None
-        else:
+        with self._probe_lock_obj():
             self._local_probe_generation = int(getattr(self, '_local_probe_generation', 0)) + 1
-            self._local_probe_result = None
-            self._reconcile_reprobe_needed = False
-            self._pending_operator_reconcile = None
+            state_name = getattr(self, '_probe_state', 'IDLE')
+            task = getattr(self, '_probe_task', None)
+            if state_name == 'COMPLETED':
+                self._probe_task = None
+                self._probe_state = 'IDLE'
+            elif task is not None:
+                task['reprobe_requested'] = False
         self.epoch = uuid4().hex
         session.disconnect('SDK_DISCONNECTED')
 
     def close(self, *, timeout_seconds: float = 1.0) -> None:
-        """Stop accepting background broker probes and wait boundedly for any active probe thread."""
-        probe_lock = getattr(self, '_local_probe_lock', None)
-        active = None
-        if probe_lock is not None:
-            with probe_lock:
-                self._probe_closed = True
-                self._local_probe_generation = int(getattr(self, '_local_probe_generation', 0)) + 1
-                self._local_probe_result = None
-                self._reconcile_reprobe_needed = False
-                self._pending_operator_reconcile = None
-                active = getattr(self, '_probe_active', None)
-                if active is not None:
-                    active['abandoned'] = True
-                    cancel_ev = active.get('cancel_event')
-                    if cancel_ev is not None:
-                        cancel_ev.set()
-                    self._probe_active = None
-                    self._local_probe_in_flight = False
-                    self._local_probe_active_gen = None
-        else:
-            self._probe_closed = True
+        """Stop accepting background broker probes and wait boundedly for any active or timed-out probe thread."""
+        task = None
+        with self._probe_lock_obj():
+            self._probe_state = 'CLOSED'
             self._local_probe_generation = int(getattr(self, '_local_probe_generation', 0)) + 1
-            self._local_probe_result = None
-            self._reconcile_reprobe_needed = False
-            self._pending_operator_reconcile = None
-        if active is not None:
-            thread = active.get('thread')
+            task = getattr(self, '_probe_task', None)
+            if task is not None:
+                task['timed_out'] = True
+                task['reprobe_requested'] = False
+                cancel_ev = task.get('cancel_event')
+                if cancel_ev is not None:
+                    cancel_ev.set()
+                self._probe_task = None
+        if task is not None:
+            thread = task.get('thread')
             if thread is not None and thread.is_alive() and thread is not current_thread():
                 thread.join(timeout=max(0.0, float(timeout_seconds)))
 
@@ -1797,13 +1776,6 @@ class DsvSdkAdapter:
             return td_epoch
         return getattr(conn, 'source_epoch', None)
 
-    def _probe_found_set(self) -> set[str]:
-        found = getattr(self, '_probe_found_on_broker', None)
-        if found is None:
-            found = set()
-            self._probe_found_on_broker = found
-        return found
-
     def _probe_lock_obj(self) -> Lock:
         lock = getattr(self, '_local_probe_lock', None)
         if lock is None:
@@ -1811,12 +1783,12 @@ class DsvSdkAdapter:
             self._local_probe_lock = lock
         return lock
 
-    def _pending_presence_map(self) -> dict[str, dict]:
-        pending = getattr(self, '_pending_broker_presence', None)
-        if pending is None:
-            pending = {}
-            self._pending_broker_presence = pending
-        return pending
+    def _broker_presence_map(self) -> dict[str, dict]:
+        presence = getattr(self, '_broker_presence', None)
+        if presence is None:
+            presence = {}
+            self._broker_presence = presence
+        return presence
 
     def _record_pending_presence(
         self,
@@ -1826,50 +1798,59 @@ class DsvSdkAdapter:
         source: str,
         trading_day: str | None = None,
     ) -> None:
-        self._probe_found_set().add(child_id)
         with self._probe_lock_obj():
-            pending = self._pending_presence_map()
-            if child_id not in pending:
-                pending[child_id] = {
+            presence = self._broker_presence_map()
+            if child_id not in presence:
+                presence[child_id] = {
                     'child_order_id': child_id,
                     'native_order_id': str(native_id),
                     'source': source,
                     'trading_day': trading_day,
+                    'committed': False,
                 }
 
     def _collect_pending_broker_presence(self, state) -> list[dict]:
         orders = state.get('orders') or {}
         with self._probe_lock_obj():
-            pending = dict(self._pending_presence_map())
+            presence = {cid: dict(val) for cid, val in self._broker_presence_map().items()}
         observations = []
-        for child_id in sorted(pending):
+        for child_id in sorted(presence):
+            item = presence[child_id]
             order = orders.get(child_id)
             if order is None:
                 continue
+            if item.get('committed') and order.get('broker_presence_observed') and order.get('send_state') != 'DEFINITELY_NOT_SENT':
+                continue
             if order.get('broker_presence_observed') and order.get('send_state') != 'DEFINITELY_NOT_SENT':
                 continue
-            item = dict(pending[child_id])
-            if not item.get('trading_day'):
-                item['trading_day'] = order.get('native_trading_day') or state.get('trading_day')
-            observations.append(item)
+            obs = {
+                'child_order_id': child_id,
+                'native_order_id': item['native_order_id'],
+                'source': item['source'],
+                'trading_day': item.get('trading_day') or order.get('native_trading_day') or state.get('trading_day'),
+            }
+            observations.append(obs)
         return observations
 
     def _clear_committed_pending_presence(self, committed: list[dict]) -> None:
         if not committed:
             return
         with self._probe_lock_obj():
-            pending = self._pending_presence_map()
+            presence = self._broker_presence_map()
             for item in committed:
-                pending.pop(item['child_order_id'], None)
+                entry = presence.get(item['child_order_id'])
+                if entry is not None:
+                    entry['committed'] = True
+
+    def _has_uncommitted_broker_presence(self) -> bool:
+        with self._probe_lock_obj():
+            return any(not entry.get('committed') for entry in self._broker_presence_map().values())
 
     def _is_broker_presence_known(self, child_id: str, order: dict | None) -> bool:
-        if child_id in self._probe_found_set():
-            return True
         if isinstance(order, dict) and bool(order.get('broker_presence_observed')):
-            self._probe_found_set().add(child_id)
             return True
         with self._probe_lock_obj():
-            return child_id in self._pending_presence_map()
+            return child_id in self._broker_presence_map()
 
     def _order_first_observed_ns(self, child_id: str, order: dict | None) -> int | None:
         candidates = []
@@ -1892,18 +1873,29 @@ class DsvSdkAdapter:
 
     def probe_status_summary(self) -> dict:
         """Return a thread-safe read-only summary of background broker probe state."""
+        timed_out_info = None
         with self._probe_lock_obj():
-            active = getattr(self, '_probe_active', None)
-            pending_op = getattr(self, '_pending_operator_reconcile', None)
+            timed_out_info = self._refresh_probe_state_locked(time.monotonic_ns())
+            state_name = getattr(self, '_probe_state', 'IDLE')
+            task = getattr(self, '_probe_task', None)
             last_outcome = getattr(self, '_last_reconcile_outcome', None)
-            return {
-                'in_flight': active is not None,
-                'task_id': None if active is None else active.get('task_id'),
-                'mode': None if active is None else active.get('mode'),
+            summary = {
+                'state': state_name,
+                'in_flight': state_name in {'RUNNING', 'TIMED_OUT'},
+                'timed_out_waiting_exit': state_name == 'TIMED_OUT',
+                'task_id': None if task is None else task.get('task_id'),
+                'mode': None if task is None else task.get('mode'),
                 'generation': int(getattr(self, '_local_probe_generation', 0)),
-                'pending_operator_reconcile': bool(pending_op),
+                'pending_operator_reconcile': bool(
+                    task is not None
+                    and state_name in {'RUNNING', 'COMPLETED'}
+                    and (task.get('mode') == 'OPERATOR_RECONCILE' or task.get('reprobe_requested'))
+                ),
                 'last_outcome': dict(last_outcome) if isinstance(last_outcome, dict) else None,
             }
+        if timed_out_info is not None:
+            self._emit_probe_timed_out_diag(timed_out_info)
+        return summary
 
     @staticmethod
     def _is_synthetic_local_order(order) -> bool:
@@ -2178,49 +2170,70 @@ class DsvSdkAdapter:
             return False
         return True
 
-    def _reap_timed_out_probe(self, now_ns: int) -> bool:
-        timed_out_info = None
-        with self._probe_lock_obj():
-            active = getattr(self, '_probe_active', None)
-            if active is None:
-                if getattr(self, '_local_probe_in_flight', False):
-                    self._local_probe_in_flight = False
-                    self._local_probe_active_gen = None
-                return False
-            thread = active.get('thread')
-            if thread is not None and not thread.is_alive():
-                self._probe_active = None
-                self._local_probe_in_flight = False
-                self._local_probe_active_gen = None
-                return False
-            if now_ns - active['started_ns'] >= active['timeout_ns']:
-                active['abandoned'] = True
-                cancel_ev = active.get('cancel_event')
+    def _emit_probe_timed_out_diag(self, timed_out_info: tuple) -> None:
+        self._diag().emit(
+            'LOCAL_ORDER_PROBE_TIMED_OUT',
+            level=logging.WARNING,
+            component='SDK',
+            task_id=timed_out_info[0],
+            mode=timed_out_info[1],
+            timeout_ms=timed_out_info[2] // 1_000_000,
+            reason='PROBE_TASK_TIMED_OUT_WAITING_EXIT',
+        )
+
+    def _refresh_probe_state_locked(self, now_ns: int) -> tuple | None:
+        """Advance probe state transitions under ``_local_probe_lock``.
+
+        Enforces at most one live probe thread at all times: a timed-out probe
+        transitions to ``TIMED_OUT``, immediately revokes its result permission,
+        and keeps blocking new probes until the live worker thread actually exits.
+        """
+        state_name = getattr(self, '_probe_state', 'IDLE')
+        if state_name == 'CLOSED':
+            return None
+        task = getattr(self, '_probe_task', None)
+        if task is None:
+            if state_name != 'IDLE':
+                self._probe_state = 'IDLE'
+            return None
+        thread = task.get('thread')
+        if state_name == 'TIMED_OUT':
+            if thread is None or not thread.is_alive():
+                self._probe_task = None
+                self._probe_state = 'IDLE'
+            return None
+        if state_name == 'RUNNING':
+            if thread is not None and not thread.is_alive() and task.get('result') is None:
+                self._probe_task = None
+                self._probe_state = 'IDLE'
+                return None
+            if now_ns - task['started_ns'] >= task['timeout_ns']:
+                task['timed_out'] = True
+                task['reprobe_requested'] = False
+                cancel_ev = task.get('cancel_event')
                 if cancel_ev is not None:
                     cancel_ev.set()
-                self._probe_active = None
-                self._local_probe_in_flight = False
-                self._local_probe_active_gen = None
+                self._probe_state = 'TIMED_OUT'
                 self._local_probe_generation = int(getattr(self, '_local_probe_generation', 0)) + 1
-                if active.get('mode') == 'OPERATOR_RECONCILE':
-                    self._pending_operator_reconcile = None
+                if task.get('mode') == 'OPERATOR_RECONCILE':
                     self._last_reconcile_outcome = {
                         'status': 'TIMED_OUT',
-                        'task_id': active.get('task_id'),
+                        'task_id': task.get('task_id'),
                         'reason': 'LOCAL_ORDER_PROBE_TIMED_OUT',
-                        'at_ns': now_ns,
+                        'at_ns': str(now_ns),
                     }
-                timed_out_info = (active.get('task_id'), active.get('mode'), active.get('timeout_ns'))
+                timed_out_info = (task.get('task_id'), task.get('mode'), task.get('timeout_ns'))
+                if thread is None or not thread.is_alive():
+                    self._probe_task = None
+                    self._probe_state = 'IDLE'
+                return timed_out_info
+        return None
+
+    def _reap_timed_out_probe(self, now_ns: int) -> bool:
+        with self._probe_lock_obj():
+            timed_out_info = self._refresh_probe_state_locked(now_ns)
         if timed_out_info is not None:
-            self._diag().emit(
-                'LOCAL_ORDER_PROBE_TIMED_OUT',
-                level=logging.WARNING,
-                component='SDK',
-                task_id=timed_out_info[0],
-                mode=timed_out_info[1],
-                timeout_ms=timed_out_info[2] // 1_000_000,
-                reason='PROBE_TASK_TIMED_OUT_ABANDONED',
-            )
+            self._emit_probe_timed_out_diag(timed_out_info)
             return True
         return False
 
@@ -2244,27 +2257,39 @@ class DsvSdkAdapter:
         status = 'UNAVAILABLE'
         task_id = None
         with self._probe_lock_obj():
-            if getattr(self, '_probe_closed', False):
+            state_name = getattr(self, '_probe_state', 'IDLE')
+            if state_name == 'CLOSED':
                 return 'CLOSED', None
             current_gen = int(getattr(self, '_local_probe_generation', 0))
-            active = getattr(self, '_probe_active', None)
-            if active is not None:
+            active = getattr(self, '_probe_task', None)
+            if state_name == 'TIMED_OUT' and active is not None:
+                return 'TIMED_OUT', active.get('task_id')
+            if state_name in {'RUNNING', 'COMPLETED'} and active is not None:
                 task_id = active.get('task_id')
                 if mode == 'OPERATOR_RECONCILE':
                     compatible = (
-                        not active.get('abandoned')
+                        not active.get('timed_out')
                         and active.get('generation') == current_gen
                         and active.get('source_epoch') == current_td_epoch
                         and active.get('adapter_epoch') == adapter_epoch
                         and active.get('expected_day') == expected_day
                         and targets <= active.get('target_child_ids', frozenset())
+                        and (
+                            state_name == 'RUNNING'
+                            or (
+                                isinstance(active.get('result'), dict)
+                                and active['result'].get('error') is None
+                            )
+                        )
                     )
                     if compatible:
                         active['mode'] = 'OPERATOR_RECONCILE'
-                        self._reconcile_reprobe_needed = False
+                        if isinstance(active.get('result'), dict):
+                            active['result']['mode'] = 'OPERATOR_RECONCILE'
+                        active['reprobe_requested'] = False
                         status = 'PROMOTED'
                     else:
-                        self._reconcile_reprobe_needed = True
+                        active['reprobe_requested'] = True
                         status = 'IN_FLIGHT'
                 else:
                     status = 'IN_FLIGHT'
@@ -2285,15 +2310,14 @@ class DsvSdkAdapter:
                     'expected_day': expected_day,
                     'target_child_ids': targets,
                     'cancel_event': Event(),
-                    'abandoned': False,
+                    'timed_out': False,
+                    'reprobe_requested': False,
+                    'result': None,
                     'thread': None,
                 }
-                self._probe_active = task
-                self._local_probe_in_flight = True
-                self._local_probe_active_gen = current_gen
+                self._probe_task = task
+                self._probe_state = 'RUNNING'
                 self._local_probe_last_started_ns = now_ns
-                if mode == 'OPERATOR_RECONCILE':
-                    self._reconcile_reprobe_needed = False
                 thread = Thread(
                     target=self._run_local_order_probe,
                     args=(probe_fn,),
@@ -2399,7 +2423,7 @@ class DsvSdkAdapter:
                 }
             result['completed_ns'] = time.monotonic_ns()
             # Positive broker existence evidence always wins, even if a disconnect
-            # bumped generation while the probe was running.
+            # or timeout bumped generation while the probe was running.
             if (
                 result.get('error') is None
                 and result.get('account_key') in {None, self.account_key}
@@ -2414,30 +2438,44 @@ class DsvSdkAdapter:
                         self._record_pending_presence(cid, nid, source='PROBE_TRADE', trading_day=obs_day)
                     elif nid in p_orders:
                         self._record_pending_presence(cid, nid, source='PROBE_ORDER', trading_day=obs_day)
-            probe_lock = getattr(self, '_local_probe_lock', None)
-            if probe_lock is not None:
-                with probe_lock:
-                    if task is not None:
-                        result['mode'] = task['mode']
-                        if getattr(self, '_probe_active', None) is task:
-                            self._probe_active = None
-                            self._local_probe_in_flight = False
-                            self._local_probe_active_gen = None
-                        if (
-                            not task.get('abandoned')
-                            and not getattr(self, '_probe_closed', False)
-                            and int(getattr(self, '_local_probe_generation', 0)) == generation
+            with self._probe_lock_obj():
+                if task is not None:
+                    if getattr(self, '_probe_task', None) is task:
+                        state_name = getattr(self, '_probe_state', 'IDLE')
+                        if state_name == 'CLOSED':
+                            self._probe_task = None
+                        elif (
+                            state_name == 'TIMED_OUT'
+                            or task.get('timed_out')
+                            or int(getattr(self, '_local_probe_generation', 0)) != generation
                         ):
-                            self._local_probe_result = result
-                    else:
-                        if (
-                            not getattr(self, '_probe_closed', False)
-                            and int(getattr(self, '_local_probe_generation', 0)) == generation
-                        ):
-                            self._local_probe_result = result
-                        if getattr(self, '_local_probe_active_gen', None) == generation:
-                            self._local_probe_in_flight = False
-                            self._local_probe_active_gen = None
+                            self._probe_task = None
+                            self._probe_state = 'IDLE'
+                        else:
+                            result['mode'] = task['mode']
+                            task['result'] = result
+                            self._probe_state = 'COMPLETED'
+                elif (
+                    getattr(self, '_probe_state', 'IDLE') != 'CLOSED'
+                    and int(getattr(self, '_local_probe_generation', 0)) == generation
+                ):
+                    self._probe_task = {
+                        'task_id': task_id,
+                        'mode': mode,
+                        'generation': generation,
+                        'started_ns': started_ns,
+                        'timeout_ns': int(self._LOCAL_ORDER_PROBE_TIMEOUT_SECONDS * NS_PER_SECOND),
+                        'source_epoch': source_epoch,
+                        'adapter_epoch': adapter_epoch,
+                        'expected_day': expected_day,
+                        'target_child_ids': target_child_ids,
+                        'cancel_event': Event(),
+                        'timed_out': False,
+                        'reprobe_requested': False,
+                        'result': result,
+                        'thread': None,
+                    }
+                    self._probe_state = 'COMPLETED'
 
     def _observe_stale_local_orders(
         self,
@@ -2547,10 +2585,14 @@ class DsvSdkAdapter:
 
         probe_lock = self._probe_lock_obj()
         probe_result = None
+        reprobe_requested = False
         with probe_lock:
-            if getattr(self, '_local_probe_result', None) is not None:
-                probe_result = self._local_probe_result
-                self._local_probe_result = None
+            if getattr(self, '_probe_state', 'IDLE') == 'COMPLETED' and getattr(self, '_probe_task', None) is not None:
+                task = self._probe_task
+                probe_result = task.get('result')
+                reprobe_requested = bool(task.get('reprobe_requested'))
+                self._probe_task = None
+                self._probe_state = 'IDLE'
 
         reconcile_evidence = None
         if probe_result is not None:
@@ -2568,12 +2610,11 @@ class DsvSdkAdapter:
                     reason='CONNECTION_EPOCH_CHANGED',
                 )
                 if is_operator:
-                    self._pending_operator_reconcile = None
                     self._last_reconcile_outcome = {
                         'status': 'INVALIDATED_STALE_EPOCH',
                         'task_id': probe_result.get('task_id'),
                         'reason': 'CONNECTION_EPOCH_CHANGED',
-                        'at_ns': now_ns,
+                        'at_ns': str(now_ns),
                     }
             elif probe_result.get('error'):
                 self._emit_throttled_diag(
@@ -2584,12 +2625,11 @@ class DsvSdkAdapter:
                     reason=probe_result['error'],
                 )
                 if is_operator:
-                    self._pending_operator_reconcile = None
                     self._last_reconcile_outcome = {
                         'status': 'FAILED',
                         'task_id': probe_result.get('task_id'),
                         'reason': probe_result['error'],
-                        'at_ns': now_ns,
+                        'at_ns': str(now_ns),
                     }
             else:
                 order_ids = probe_result.get('order_ids') or frozenset()
@@ -2647,7 +2687,6 @@ class DsvSdkAdapter:
                                 reason='CONTRACT_ISOLATED_AWAITING_RECONCILE',
                             )
                 if is_operator:
-                    self._pending_operator_reconcile = None
                     if absent_candidates:
                         reconcile_evidence = {
                             'task_id': probe_result.get('task_id'),
@@ -2667,20 +2706,19 @@ class DsvSdkAdapter:
                             'status': 'ABSENCE_VERIFIED',
                             'task_id': probe_result.get('task_id'),
                             'child_order_ids': sorted(absent_candidates),
-                            'at_ns': now_ns,
+                            'at_ns': str(now_ns),
                         }
                     else:
                         self._last_reconcile_outcome = {
                             'status': 'INSUFFICIENT_EVIDENCE' if not sufficient else 'NOT_RELEASABLE',
                             'task_id': probe_result.get('task_id'),
                             'sufficient': sufficient,
-                            'at_ns': now_ns,
+                            'at_ns': str(now_ns),
                         }
 
         probe_fn = getattr(self, '_broker_snapshot_probe', None)
         if probe_candidates and callable(probe_fn) and snapshot_complete and not day_held:
-            need_reprobe = bool(getattr(self, '_reconcile_reprobe_needed', False))
-            if need_reprobe:
+            if reprobe_requested:
                 self._start_or_reuse_probe(
                     probe_fn,
                     mode='OPERATOR_RECONCILE',
@@ -2779,13 +2817,12 @@ class DsvSdkAdapter:
                 adapter_epoch=getattr(self, 'epoch', None),
                 enforce_cooldown=False,
             )
+            if status == 'TIMED_OUT':
+                raise TraderError(
+                    'E_DSV_SYNC',
+                    '上一次独立柜台核对已超时，旧探测线程尚未退出，暂不启动新核对；正常合约继续运行，请稍候重试或重启。',
+                )
             if status in {'STARTED', 'PROMOTED', 'IN_FLIGHT'}:
-                self._pending_operator_reconcile = {
-                    'command_id': command.get('id'),
-                    'task_id': task_id,
-                    'target_child_ids': list(eligible),
-                    'requested_ns': now_ns,
-                }
                 reason = (
                     'BROKER_RECONCILE_PROBE_STARTED'
                     if status == 'STARTED'
@@ -2830,7 +2867,12 @@ class DsvSdkAdapter:
             return set()
         # Never block the Owner thread synchronously; require async probe evidence instead.
         with self._probe_lock_obj():
-            probe_result = getattr(self, '_local_probe_result', None)
+            task = getattr(self, '_probe_task', None)
+            probe_result = (
+                task.get('result')
+                if getattr(self, '_probe_state', 'IDLE') == 'COMPLETED' and isinstance(task, dict)
+                else None
+            )
         if not isinstance(probe_result, dict):
             return set()
         if (
@@ -2936,12 +2978,9 @@ class DsvSdkAdapter:
             return False
         if state.get('sync_pending_by_contract'):
             return False
-        if (
-            getattr(self, '_local_probe_result', None) is not None
-            or getattr(self, '_probe_active', None) is not None
-            or getattr(self, '_pending_operator_reconcile', None) is not None
-            or bool(getattr(self, '_pending_broker_presence', None))
-        ):
+        with self._probe_lock_obj():
+            probe_busy = getattr(self, '_probe_state', 'IDLE') in {'RUNNING', 'TIMED_OUT', 'COMPLETED'}
+        if probe_busy or self._has_uncommitted_broker_presence():
             return False
         if self._idle_state_signature(state, trading_day) != getattr(self, '_last_idle_signature', None):
             return False

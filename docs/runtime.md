@@ -9,7 +9,7 @@
 1. **单 Owner / 单 Sender / 单写者**：整个 Runtime 生命周期内只有一个 `StandaloneDsvOwner` 持有 `DsvSdkAdapter` 发送权，并由单一线程写入当前 boot 的临时 `Journal`。
 2. **`commit-before-send`**：任何开仓、平仓或撤单在调用 SDK 发送前，必须先在临时 `Journal` 完成落盘提交。
 3. **`UNKNOWN` 保守占量与证据闭环**：若 SDK 调用抛出异常或结果未知（`SEND_POSSIBLE` / `UNKNOWN`），按最大可能剩余数量计入在途占量，兼容 SDK 产生的本地占位对象并立即隔离受影响合约，在获得明确柜台回报或完整同日独立核对证据前禁止重复发单。
-   - **非阻塞单飞行探测与代际提交校验**：自动诊断探测与人工 `RECONCILE` 共用单飞行后台探测管理器异步执行（不阻塞交易主线程）；负向核对证据携带完整代际（`account_key`、`trading_day`、`source_epoch`、`td_source_epoch`、`captured_ns`、`order_ids`）并在 `commit` 时二次复核，期间断线/换代/换日/时钟不可信立即作废。
+   - **非阻塞单活线程探测与代际提交校验**：自动诊断探测与人工 `RECONCILE` 共用严格单活线程后台探测状态机（`IDLE` / `RUNNING` / `TIMED_OUT` / `COMPLETED` / `CLOSED`，不阻塞交易主线程）；探测超时后立即递增代际并撤销结果使用权限，但**在旧探测线程实际退出前禁止发起新探测**（正常合约继续运行，异常合约保持隔离，并在投影与工作台提示 `RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT`）；异步发起 `REQUEST_RECONCILIATION` 时返回 `COMMITTED` 而非 `SUCCEEDED`；负向核对证据携带完整代际并在 `commit` 时二次复核，期间断线/换代/换日/时钟不可信立即作废。
    - **正向存在性持久化**：一旦主连接或独立探测观测到某笔异常委托的柜台存在性，立即写入当前 boot 临时 `Journal`（`broker_presence_observed`），在同次 boot 与重放恢复中永久否决负向核对释放。
    - **跨交易日异常委托人工处置（方案 A）**：严禁常规自动核对或普通 `RECONCILE` 释放上一交易日未结异常委托；系统显式标记 `CROSS_DAY_MANUAL_REVIEW_REQUIRED`，仅允许操作员核对柜台历史委托成交与当前持仓后，通过 `REQUEST_RECONCILIATION` 附带 `cross_day_manual_resolve`（显式 `operator_confirmed=True` 与 `expected_order_days`）执行受控结案，保留未伪造的原始 `send_state`、维持 `entry_authority=DISARMED` 并将结案及持仓核减记录落盘。
 4. **撤单未终态不叠加发单**：同一合约同方向存在未终态冲突挂单时，必须先撤单并等待柜台返回明确终态释放可平仓位，再发新单。

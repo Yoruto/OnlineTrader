@@ -114,7 +114,12 @@ def attention_summary(
     fallback_faults = [
         code
         for code in blocks
-        if code not in {'BROKER_FACTS_INCOMPLETE', 'CLOCK_FAULT', 'E_FOREIGN_ACTIVE_ORDER'}
+        if code not in {
+            'BROKER_FACTS_INCOMPLETE',
+            'CLOCK_FAULT',
+            'E_FOREIGN_ACTIVE_ORDER',
+            'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT',
+        }
         and not str(code).startswith('MARKET_FEED_')
     ]
     external = view.get('external_positions') or []
@@ -219,6 +224,23 @@ def attention_summary(
             items.append(msg)
         result.update(
             title='需要人工核对', reconcile=True, detail_target='blocks', detail_text='查看阻挡详情', items=items
+        )
+    elif (
+        'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT' in blocks
+        or (
+            isinstance(connection.get('reconciliation_probe'), Mapping)
+            and connection['reconciliation_probe'].get('state') == 'TIMED_OUT'
+        )
+    ):
+        result.update(
+            title='后台独立核对已超时，等待旧探测退出',
+            reconcile=False,
+            detail_target='blocks',
+            detail_text='查看阻挡详情',
+            items=[
+                '上一次独立柜台核对已超时，旧探测线程尚未退出；为避免连接累积，暂不发起新探测。'
+                '正常合约继续运行，异常合约保持隔离，请稍候等待线程退出或择机重启。'
+            ],
         )
     elif connection.get('recovery_required') and (fallback_faults or (connected and synchronized)):
         if fallback_faults:

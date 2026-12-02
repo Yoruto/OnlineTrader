@@ -672,6 +672,12 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
             'active': True,
             'detail': f'存在 {len(cross_day_review)} 笔跨交易日未结异常委托（{contracts_str}），需核对柜台历史委托成交与当前持仓后执行人工处置。',
         })
+    if isinstance(reconciliation_probe, dict) and reconciliation_probe.get('state') == 'TIMED_OUT':
+        blocks.append({
+            'reason_code': 'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT',
+            'active': True,
+            'detail': '上一次独立柜台核对已超时，旧探测线程尚未退出，暂不发起新的独立探测；正常合约不受影响，请稍候等待线程退出或择机重启。',
+        })
     if clock_fault:
         blocks.append({'reason_code': 'CLOCK_FAULT', 'active': True})
     if owner_fault:
