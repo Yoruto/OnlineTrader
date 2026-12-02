@@ -21,6 +21,7 @@ from online_trader.runtime.auto_offsets import compile_preparation,prepare_conne
 from online_trader.runtime.comparison import verify_dsv_profile,read_records
 from online_trader.runtime.dsv_simulation import DsvSimulationSession,prepare,run
 from online_trader.scheduling.calendar import TradingCalendar
+from online_trader.scheduling.reference import ReferenceClock
 from qa.dsv_native_facts import FactClock,NativeFactApi,NativeRows
 from tests.test_online_dsv import scope_for,day_calendar
 
@@ -249,7 +250,9 @@ class AutoOffsetRuntimeTests(unittest.TestCase):
         connect = Mock(return_value=self.port)
         factory = Mock()
         factory.connect = connect
+        reference = ReferenceClock(self.clock.now().timestamp(), self.clock.monotonic_anchor, 0.0, ())
         with (patch('online_trader.runtime.dsv_simulation.Thread'),
+              patch('online_trader.scheduling.reference.measure_utc_anchor', return_value=reference),
               patch('online_trader.runtime.dsv_simulation.strategy_port', return_value=factory),
               patch('online_trader.kernel.server.ControlServer',Server)):
             run(self.root/'scope.json','NEVER_READ',self.root/'profile.json',self.root/'calendar.json',self.root/'run',pipe='offline-auto')

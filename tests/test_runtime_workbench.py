@@ -51,6 +51,10 @@ class RuntimeWorkbenchTests(unittest.TestCase):
             'online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.start')
         self.coordinator_close = patch(
             'online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.close')
+        self.enterContext(patch(
+            'online_trader.runtime.startup_metadata.read_contract_catalog',
+            return_value=['DCE.p2701', 'SHFE.ag2702'],
+        ))
         for item in (self.preferences, self.coordinator_start, self.coordinator_close):
             item.start()
             self.addCleanup(item.stop)
@@ -69,6 +73,9 @@ class RuntimeWorkbenchTests(unittest.TestCase):
         window._runtime_shutdown_verified = True
         window._closing = True
         window.close()
+        worker = window.dashboard.quote_worker
+        if worker is not None:
+            self.assertTrue(worker.wait(5_000), 'The offline market-data worker did not finish')
         window._finalize_diagnostic_sink(clean_shutdown=True)
         window.deleteLater()
         self.app.processEvents()
