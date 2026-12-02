@@ -12,7 +12,7 @@ import time
 from online_trader.configuration.files import publish_new_bytes
 from online_trader.contracts.codec import canonical_bytes, content_hash, strict_loads
 from online_trader.dsv_runtime.migration import _COLD_CHECKS, _readonly, _source_digest, _source_schema, read_migration_receipt
-from online_trader.dsv_runtime.controller import terminal
+from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.dsv_runtime.control_endpoint import (
     handle_control as _handle, serve_control_request as serve_request, validate_control_message,
 )
@@ -148,7 +148,7 @@ def run(scope, credentials, profile_path, calendar_path, database, output, *, pi
             saved = strict_loads(db.execute('SELECT payload FROM checkpoint WHERE id=1').fetchone()[0])
             recovering = any(row['position'] or row.get('detached_positions') or row.get('native_conflicts')
                              for row in saved['symbols'].values())
-            recovering |= any(not terminal(order) for order in saved['orders'].values())
+            recovering |= any(not execution_resolved(order) for order in saved['orders'].values())
         wall = CalibratedClock(recovery_anchor=ProtectionClockAnchor(database, grant.account_key), recovering=recovering)
         now = wall.now()
         if now < datetime.fromisoformat(grant.value['not_before_utc']):

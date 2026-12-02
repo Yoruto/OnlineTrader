@@ -18,7 +18,7 @@ from online_trader.contracts.codec import content_hash, payload_hash
 from online_trader.contracts.context import ContextRegistry
 from online_trader.contracts.validation import validate_message
 from online_trader.domain.values import identifier
-from online_trader.dsv_runtime.controller import terminal
+from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
 from online_trader.dsv_runtime.runner import DsvSession
 from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
@@ -80,7 +80,7 @@ def _classify_cancel_outcome(decision: dict, effect: dict | None, order: dict | 
         if error_code == 'E_DSV_SDK_CANCEL_RISK':
             return 'RISK_REFUSED', detail
         if error_code == 'E_DSV_SDK_SCOPE' and (
-            (order is not None and terminal(order))
+            (order is not None and execution_resolved(order))
             or (
                 isinstance(detail, str)
                 and ('already terminal' in detail.lower() or 'already absent' in detail.lower())
@@ -91,14 +91,14 @@ def _classify_cancel_outcome(decision: dict, effect: dict | None, order: dict | 
     if reason == 'USER_CANCEL' and effect is None:
         if (order or {}).get('cancel_status') in {'SEND_POSSIBLE', 'UNKNOWN'}:
             return 'UNKNOWN', None
-        if order is not None and terminal(order):
+        if order is not None and execution_resolved(order):
             return 'ALREADY_TERMINAL', None
         return 'UNKNOWN', None
     if reason == 'CANCEL_AWAITING_NATIVE_RESULT':
         return 'IN_FLIGHT', None
     if reason == 'CANCEL_RETRY_COOLDOWN':
         return 'COOLDOWN', None
-    if order is not None and terminal(order):
+    if order is not None and execution_resolved(order):
         return 'ALREADY_TERMINAL', None
     return 'UNAVAILABLE', None
 

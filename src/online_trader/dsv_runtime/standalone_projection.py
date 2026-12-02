@@ -7,7 +7,8 @@ import re
 
 from online_trader.contracts.codec import canonical_bytes, content_hash
 from online_trader.domain.values import decimal_text
-from online_trader.dsv_runtime.controller import cross_day_unresolved_orders, terminal
+from online_trader.dsv_runtime.controller import cross_day_unresolved_orders
+from online_trader.dsv_runtime.order_risk import execution_resolved, order_risk
 from online_trader.dsv_runtime.target_execution import contract_pending_summary, effective_position_target
 from online_trader.dsv_core.entry_rules import trigger_prices
 from online_trader.errors import TraderError
@@ -169,7 +170,7 @@ def projection_batch(snapshot):
     for contract, position, target in all_positions:
         cycle_state = ('EXIT_PENDING' if target.get('reduce_pending_qty') or target.get('reduce_needed_qty')
                        else 'HOLDING' if position['owned']
-                       else 'ENTRY_PENDING' if any(not terminal(snapshot['orders'][child])
+                       else 'ENTRY_PENDING' if any(not execution_resolved(snapshot['orders'][child])
                                                    for child in position['children']
                                                    if child in snapshot['orders'])
                        else 'CLOSED')
@@ -330,12 +331,12 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
         actual_long = int(market.get('long_qty', 0) or 0)
         actual_short = int(market.get('short_qty', 0) or 0)
         target_long, target_short = effective_position_target(
-            position, orders=pos_orders, terminal=terminal)
+            position, orders=pos_orders)
         excess_long = max(0, actual_long - target_long)
         excess_short = max(0, actual_short - target_short)
         deficit_long = max(0, target_long - actual_long)
         deficit_short = max(0, target_short - actual_short)
-        pending = contract_pending_summary(all_snapshot_orders, contract, terminal)
+        pending = contract_pending_summary(all_snapshot_orders, contract)
         conv = convergence_status.get(contract) or {}
         inf = startup_inference.get(contract) or {}
         perm = market.get('market_permission') or {}
@@ -542,7 +543,7 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
         if order.get('convergence_order'):
             for cfill in order.get('convergence_fills', ()):
                 trades.append(dict(cfill))
-        remaining = 0 if terminal(order) else max(0, order['original_qty'] - order['filled_qty'])
+        remaining = order_risk(order).reservation_qty
         strategy_direction = ('LONG' if (order['direction'] == 'BUY') == (order['effect'] == 'OPEN')
                               else 'SHORT')
         orders.append({key: order.get(key) for key in (
@@ -731,7 +732,7 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
         'current_responsibility': {
             'cycles': len(cycles),
             'owned_quantity': sum(row['remaining_quantity'] for row in cycles),
-            'active_orders': sum(1 for order in snapshot['orders'].values() if not terminal(order)),
+            'active_orders': sum(1 for order in snapshot['orders'].values() if not execution_resolved(order)),
         },
         'runtime_mode': responsibility['mode'],
         'strategy_intent': responsibility['strategy_intent'],
@@ -791,7 +792,7 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
         }
     result['status_projection'] = projection_batch(snapshot)
     history_omitted = {'cycles': 0, 'orders': 0, 'trades': 0, 'commands': 0, 'minute_bars': 0}
-    active_children = {child for child, order in snapshot['orders'].items() if not terminal(order)}
+    active_children = {child for child, order in snapshot['orders'].items() if not execution_resolved(order)}
     if len(active_children) <= 512:
         active_rows = [row for row in result['orders'] if row['child_order_id'] in active_children]
         terminal_rows = [row for row in result['orders'] if row['child_order_id'] not in active_children]

@@ -6,6 +6,11 @@ still add to, or remove from, one Runtime-proved strategy position.
 """
 
 from dataclasses import dataclass
+from typing import Any, Iterable, Mapping
+
+from online_trader.dsv_runtime.order_risk import order_risk
+
+SPLIT_CLOSE_EXCHANGES = frozenset({'SHFE', 'INE'})
 
 
 @dataclass(frozen=True)
@@ -37,29 +42,17 @@ class TargetAccounting:
         return 'TARGET_ALREADY_COVERED'
 
 
-def _remaining(order):
-    return max(0, int(order['original_qty']) - int(order['filled_qty']))
-
-
-def account_target(*, confirmed_qty, target_qty, orders, terminal):
-    """Project a target using the maximum remaining non-terminal quantity.
-
-    ``terminal`` is injected by the controller so the accounting function uses
-    the same strict native-fact and DEFINITELY_NOT_SENT semantics as dispatch.
-    Cancellation requests, SEND_POSSIBLE and UNKNOWN all remain pending until
-    that predicate observes an admissible terminal fact.
-    """
-
+def account_target(*, confirmed_qty: int, target_qty: int, orders: Iterable[Mapping[str, Any]]) -> TargetAccounting:
+    """Project the additional quantity a target can reserve."""
     confirmed = int(confirmed_qty)
     target = int(target_qty)
     if confirmed < 0 or target < 0:
         raise ValueError('Target quantities must be nonnegative')
-    active = tuple(order for order in orders if not terminal(order) and _remaining(order))
-    pending = sum(_remaining(order) for order in active)
+    active = tuple(risk for order in orders if (risk := order_risk(order)).reservation_qty)
+    pending = sum(risk.reservation_qty for risk in active)
     potential = confirmed + pending
-    uncertain = tuple(order['child_order_id'] for order in active
-                      if order['send_state'] in {'SEND_POSSIBLE', 'UNKNOWN'})
-    cancelling = tuple(order['child_order_id'] for order in active if order.get('cancel_status'))
+    uncertain = tuple(risk.child_order_id for risk in active if risk.send_uncertain or risk.fact_conflict)
+    cancelling = tuple(risk.child_order_id for risk in active if risk.cancel_pending)
     return TargetAccounting(
         confirmed_qty=confirmed,
         target_qty=target,
@@ -67,13 +60,13 @@ def account_target(*, confirmed_qty, target_qty, orders, terminal):
         potential_qty=potential,
         needed_qty=max(0, target - potential),
         excess_pending_qty=max(0, potential - target),
-        pending_children=tuple(order['child_order_id'] for order in active),
+        pending_children=tuple(risk.child_order_id for risk in active),
         uncertain_children=uncertain,
         cancel_pending_children=cancelling,
     )
 
 
-def effective_target_qty(position, *, orders=None, terminal=None) -> int:
+def effective_target_qty(position, *, orders=None) -> int:
     """Return the effective strategy desired quantity for ``position``.
 
     Covers normal opening (``quantity``), partial fill with stopped entry
@@ -86,19 +79,16 @@ def effective_target_qty(position, *, orders=None, terminal=None) -> int:
     if exit_target is not None:
         return max(0, min(int(position['owned']), int(exit_target)))
     if position.get('entry_stopped'):
-        if position.get('preserve_open_on_stop') and orders is not None and terminal is not None:
-            pending_open = sum(
-                _remaining(o) for o in orders
-                if o.get('effect') == 'OPEN' and not terminal(o)
-            )
+        if position.get('preserve_open_on_stop') and orders is not None:
+            pending_open = sum(order_risk(order).reservation_qty for order in orders if order['effect'] == 'OPEN')
             return max(0, min(int(position['quantity']), int(position['entry_filled']) + pending_open))
         return max(0, int(position['owned']))
     return max(0, int(position['quantity']))
 
 
-def effective_position_target(position, *, orders=None, terminal=None) -> tuple[int, int]:
+def effective_position_target(position, *, orders=None) -> tuple[int, int]:
     """Return ``(target_long, target_short)`` using unified effective-target rules."""
-    qty = effective_target_qty(position, orders=orders, terminal=terminal)
+    qty = effective_target_qty(position, orders=orders)
     if position is None or qty <= 0:
         return 0, 0
     if position.get('direction') == 'LONG':
@@ -108,12 +98,8 @@ def effective_position_target(position, *, orders=None, terminal=None) -> tuple[
     return 0, 0
 
 
-def contract_pending_summary(orders, contract_id: str, terminal) -> dict[str, int]:
-    """Aggregate all non-terminal orders for ``contract_id`` across strategy and convergence.
-
-    Includes ``SEND_POSSIBLE``, ``UNKNOWN``, and ``CancelPending`` orders until
-    ``terminal(order)`` observes an admissible terminal fact.
-    """
+def contract_pending_summary(orders, contract_id: str) -> dict[str, int]:
+    """Aggregate strategy and convergence reservations for one contract."""
     summary = {
         'open_long': 0,
         'open_short': 0,
@@ -134,18 +120,16 @@ def contract_pending_summary(orders, contract_id: str, terminal) -> dict[str, in
         'total_pending': 0,
     }
     for order in orders:
-        if order.get('contract_id') != contract_id or terminal(order):
+        if order.get('contract_id') != contract_id:
             continue
-        rem = _remaining(order)
+        risk = order_risk(order)
+        rem = risk.reservation_qty
         if rem <= 0:
             continue
         summary['total_pending'] += rem
         effect = order.get('effect')
         direction = order.get('direction')
-        is_uncertain = (
-            order.get('send_state') in {'SEND_POSSIBLE', 'UNKNOWN'}
-            or order.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
-        )
+        is_uncertain = risk.send_uncertain or risk.cancel_pending or risk.fact_conflict
         if effect == 'OPEN':
             side_key = 'long' if direction == 'BUY' else 'short'
             summary[f'open_{side_key}'] += rem
@@ -163,3 +147,123 @@ def contract_pending_summary(orders, contract_id: str, terminal) -> dict[str, in
             if is_uncertain:
                 summary[f'uncertain_close_{side_key}'] += rem
     return summary
+
+
+@dataclass(frozen=True)
+class CloseReservation:
+    bucket: str
+    quantity: int
+    broker_overlap: int = 0
+    position_id: str | None = None
+
+
+@dataclass(frozen=True)
+class CloseBudget:
+    """Broker-proved quantity for one contract and one position side."""
+
+    today: int
+    historical: int
+    total: int
+    separated: bool
+    reservations: tuple[CloseReservation, ...]
+    frozen_today: int = 0
+    frozen_historical: int = 0
+    frozen_total: int = 0
+
+    def _used(self, bucket: str, position_id: str | None = None) -> int:
+        return sum(item.quantity for item in self.reservations
+                   if (bucket == 'combined' or item.bucket in {bucket, 'unknown'})
+                   and (position_id is None or item.position_id == position_id))
+
+    def _unattributed_frozen(self, bucket: str, frozen_qty: int) -> int:
+        overlap = sum(item.broker_overlap for item in self.reservations
+                      if bucket == 'combined' or item.bucket == bucket)
+        return max(0, frozen_qty - overlap)
+
+    def available(self, offset: str, *, owned_buckets: Mapping[str, int] | None = None) -> int:
+        """Return the free quantity, optionally excluding still unspent strategy lots."""
+        bucket = _close_bucket(offset, self.separated)
+        if bucket == 'unknown':
+            return 0
+        capacity = {'today': self.today, 'historical': self.historical, 'combined': self.total}[bucket]
+        frozen = {'today': self.frozen_today, 'historical': self.frozen_historical,
+                  'combined': self.frozen_total}[bucket]
+        keep = 0
+        for position_id, owned_qty in (owned_buckets or {}).items():
+            keep += max(0, owned_qty - self._used(bucket, position_id))
+        free = capacity - self._used(bucket) - self._unattributed_frozen(bucket, frozen) - keep
+        if self.separated:
+            # An aggregate freeze with no attributable offset may consume either bucket.
+            split_extra = (self._unattributed_frozen('today', self.frozen_today)
+                           + self._unattributed_frozen('historical', self.frozen_historical))
+            free -= max(0, self._unattributed_frozen('combined', self.frozen_total) - split_extra)
+        return max(0, free)
+
+    def owned_available(self, *, offset: str, position_id: str, owned_qty: int) -> int:
+        bucket = _close_bucket(offset, self.separated)
+        return min(self.available(offset), max(0, owned_qty - self._used(bucket, position_id)))
+
+
+def _close_bucket(offset: str | None, separated: bool) -> str:
+    if not separated:
+        return 'combined'
+    if offset in {'CLOSETODAY', 'CLOSE_TODAY'}:
+        return 'today'
+    if offset in {'CLOSE', 'CLOSE_YESTERDAY', 'CLOSEYESTERDAY'}:
+        return 'historical'
+    return 'unknown'
+
+
+def close_budget(
+    *, market: Mapping[str, Any], orders: Iterable[Mapping[str, Any]], direction: str, trading_day: str,
+) -> CloseBudget:
+    """Union open close-order claims and broker freezes for the round's snapshot."""
+    contract_id = market['contract_id']
+    close_direction = 'SELL' if direction == 'LONG' else 'BUY'
+    side = direction.lower()
+    separated = contract_id.split('.')[0] in SPLIT_CLOSE_EXCHANGES
+    known = market.get('position_known') is not False
+    total = int(market.get(f'{side}_qty', 0)) if known else 0
+    today = market.get(f'{side}_today')
+    historical = market.get(f'{side}_historical')
+    if today is None or historical is None or today + historical != total:
+        today, historical = (0, 0) if separated else (total, 0)
+    snapshot = market.get('active_close_order_qty', {})
+    external = {str(order['native_order_id']): order for order in market.get('external_order_reservations', ())
+                if order['direction'] == close_direction and order.get('native_offset') != 'OPEN'}
+    reservations = []
+    for order in orders:
+        if (order.get('contract_id') != contract_id or order.get('effect') != 'REDUCE'
+                or order.get('direction') != close_direction):
+            continue
+        risk = order_risk(order)
+        if not risk.reservation_qty:
+            continue
+        bucket = _close_bucket(order.get('native_offset'), separated)
+        original_day = order.get('native_trading_day')
+        if bucket == 'today' and original_day != trading_day:
+            bucket = 'historical' if original_day and original_day < trading_day else 'unknown'
+        identity = risk.cancel_identity
+        duplicate = external.get(identity)
+        if duplicate is not None and duplicate.get('native_offset') == order.get('native_offset'):
+            external.pop(identity)
+        else:
+            duplicate = None
+        reserved = max(risk.reservation_qty, duplicate['volume_left']) if duplicate else risk.reservation_qty
+        overlap = 0
+        if original_day == trading_day and not risk.fact_conflict:
+            if duplicate is not None:
+                overlap = duplicate['volume_left']
+            elif order.get('native_id') is not None:
+                overlap = min(reserved, snapshot.get(order['native_id'], 0))
+        position_id = None if order.get('convergence_order') else order.get('position_id')
+        reservations.append(CloseReservation(bucket, reserved, overlap, position_id))
+
+    for order in external.values():
+        bucket = _close_bucket(order.get('native_offset'), separated)
+        reservations.append(CloseReservation(bucket, order['volume_left'], order['volume_left']))
+    frozen_today = market.get(f'{side}_frozen_today', 0)
+    frozen_historical = market.get(f'{side}_frozen_historical', 0)
+    frozen_total = max(market.get(f'{side}_frozen_qty', 0), frozen_today + frozen_historical)
+    return CloseBudget(today, historical, total, separated, tuple(reservations),
+                       frozen_today, frozen_historical, frozen_total)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from online_trader.dsv_runtime.controller import terminal
+from online_trader.dsv_runtime.order_risk import execution_resolved
 
 
 _CONVERGENCE_IN_FLIGHT = frozenset({'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'})
@@ -39,12 +39,12 @@ def evaluate_responsibility(
     convergence_cancels = snapshot.get('convergence_cancels') or {}
 
     unresolved_children = sorted(
-        str(child_id) for child_id, order in orders.items() if not terminal(order)
+        str(child_id) for child_id, order in orders.items() if not execution_resolved(order)
     )
     uncertain_children = sorted(
         str(child_id)
         for child_id, order in orders.items()
-        if not terminal(order)
+        if not execution_resolved(order)
         and (
             order.get('send_state') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
             or order.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}

@@ -13,7 +13,8 @@ from online_trader.configuration.rollover import expiry_date
 from online_trader.contracts.codec import canonical_bytes, content_hash
 from online_trader.domain.values import decimal_text, decimal_value, identifier, quantity
 from online_trader.dsv_core.transition import price_value
-from online_trader.dsv_runtime.controller import CancelNotAttempted, SendNotAttempted, legal_price, terminal
+from online_trader.dsv_runtime.controller import CancelNotAttempted, SendNotAttempted, legal_price
+from online_trader.dsv_runtime.order_risk import execution_resolved, order_risk
 from online_trader.dsv_runtime.market_health import evaluate_market_health
 from online_trader.dsv_runtime.market_permissions import (
     classify_market_phase_rejection,
@@ -42,6 +43,16 @@ _PRICE_FIELDS = {'last': 'last_price', 'open': 'open', 'day_high': 'highest', 'd
 _POSITION = {'long_qty': 'pos_long', 'short_qty': 'pos_short',
              'long_today': 'pos_long_today', 'long_historical': 'pos_long_his',
              'short_today': 'pos_short_today', 'short_historical': 'pos_short_his'}
+_CLOSE_FROZEN = {
+    f'{side}_frozen_{field}': f'volume_{side}_frozen{suffix}'
+    for side in ('long', 'short')
+    for field, suffix in (('qty', ''), ('today', '_today'), ('historical', '_his'))
+}
+
+
+def _close_freezes(position):
+    return {field: native_integer(value) for field, attr in _CLOSE_FROZEN.items()
+            if (value := getattr(position, attr, None)) is not None}
 
 
 def _phase_query(cal, code, at_utc):
@@ -180,6 +191,9 @@ class DsvSdkAdapter:
         if (not self.synchronized or not state['synchronized'] or state.get('scope_expired_at')
                 or not self.grant.in_window(sample.utc)):
             raise TraderError('E_DSV_SDK_SYNC', 'Start needs a current synchronized account within the reviewed window')
+        pending = state.get('sync_pending_by_contract') or {}
+        if pending and all(contract in pending for contract in self.contracts):
+            raise TraderError('E_DSV_SDK_SYNC', 'Start requires a configured contract with reconciled orders')
         if not self.grant.permits_day(state['trading_day']):
             raise TraderError('E_DSV_SDK_SCOPE', 'Start needs the authorized cabinet day')
         if state.get('clock_recovery_required') or self._continuity.compare(sample)['reason']:
@@ -1279,6 +1293,16 @@ class DsvSdkAdapter:
                  'broker_order_snapshot_complete': bool(reconcile and snapshot_complete and not effective_day_held),
                  'absent_orders': absent_orders,
                  'native': changes}
+        active_closes = {}
+        for fact in native:
+            if fact['kind'] == 'ORDER' and fact['status'] == 'ALIVE' and fact['trading_day'] == day:
+                order = state['orders'][fact['child_order_id']]
+                if order['effect'] == 'REDUCE':
+                    active_closes.setdefault(order['contract_id'], {})[fact['native_order_id']] = (
+                        order['original_qty'] - fact['filled_qty'])
+        for market in markets:
+            if active_orders := active_closes.get(market['contract_id']):
+                market['active_close_order_qty'] = active_orders
         if stale_local_orders:
             frame['sync_required_orders'] = stale_local_orders
         if broker_present_orders:
@@ -1288,6 +1312,9 @@ class DsvSdkAdapter:
             frame['non_strategy_orders'] = non_strategy
             frame['unconfigured_markets'] = self._collect_unconfigured_markets(
                 state, non_strategy, sample, day, funds)
+            for market in frame['unconfigured_markets']:
+                if active_orders := active_closes.get(market['contract_id']):
+                    market['active_close_order_qty'] = active_orders
             if not state.get('startup_inferred'):
                 frame['startup_account_facts'] = self._collect_startup_facts(day, trades)
         return frame, {row['contract_id']: row for row in markets}
@@ -1585,7 +1612,7 @@ class DsvSdkAdapter:
         ext_codes = {item['contract_id'] for item in non_strategy}
         conv_codes = {
             o['contract_id'] for o in state['orders'].values()
-            if o.get('convergence_order') and not terminal(o) and o['contract_id'] not in self.contracts
+            if o.get('convergence_order') and not execution_resolved(o) and o['contract_id'] not in self.contracts
         }
         target_codes = set(ext_codes - set(self.contracts)) | conv_codes
         for code, pos in all_positions.items():
@@ -1699,6 +1726,7 @@ class DsvSdkAdapter:
                 'short_today': 0 if pos is None else native_integer(getattr(pos, 'pos_short_today', 0)),
                 'short_historical': 0 if pos is None else native_integer(getattr(pos, 'pos_short_his', 0)),
                 'position_known': bool(position_known),
+                **_close_freezes(pos),
             }
             if observation is not None:
                 entry['quote_observation'] = observation
@@ -1987,7 +2015,7 @@ class DsvSdkAdapter:
         now_ns = time.monotonic_ns()
         active_unknown = set()
         for child_id, order in state.get('orders', {}).items():
-            if order.get('send_state') == 'UNKNOWN' and not terminal(order):
+            if order.get('send_state') == 'UNKNOWN' and not execution_resolved(order):
                 active_unknown.add(child_id)
                 if child_id not in cache:
                     err = order.get('last_dispatch_error') if isinstance(order.get('last_dispatch_error'), dict) else {}
@@ -2071,7 +2099,7 @@ class DsvSdkAdapter:
         }
         absent = []
         for child_id, order in state.get('orders', {}).items():
-            if (order.get('send_state') != 'UNKNOWN' or terminal(order)
+            if (order.get('send_state') != 'UNKNOWN' or execution_resolved(order)
                     or order.get('native_id') is not None or order.get('filled_qty')
                     or order.get('broker_state') not in {None, 'NOT_SEEN'}):
                 continue
@@ -2126,7 +2154,7 @@ class DsvSdkAdapter:
                 if order is None or self._is_broker_presence_known(child_id, order):
                     continue
                 if (order.get('send_state') not in {'UNKNOWN', 'CALL_RETURNED'}
-                        or terminal(order)
+                        or execution_resolved(order)
                         or order.get('native_id') is not None
                         or order.get('filled_qty')
                         or order.get('broker_state') not in {None, 'NOT_SEEN'}):
@@ -2585,7 +2613,7 @@ class DsvSdkAdapter:
                 or order.get('native_id') is not None
                 or order.get('broker_state') not in {None, 'NOT_SEEN'}
                 or order.get('filled_qty')
-                or terminal(order)
+                or execution_resolved(order)
             ):
                 continue
             order_day = order.get('native_trading_day') or day
@@ -2822,7 +2850,7 @@ class DsvSdkAdapter:
         for children in pending_map.values():
             for child_id in children:
                 order = orders_map.get(child_id)
-                if order is None or terminal(order):
+                if order is None or execution_resolved(order):
                     continue
                 order_day = order.get('native_trading_day')
                 if order_day != day:
@@ -3036,7 +3064,7 @@ class DsvSdkAdapter:
             return False
         if any(row.get('position') is not None for row in state.get('symbols', {}).values()):
             return False
-        if any(not terminal(order) for order in state.get('orders', {}).values()):
+        if any(not execution_resolved(order) for order in state.get('orders', {}).values()):
             return False
         if state.get('sync_pending_by_contract'):
             return False
@@ -3389,6 +3417,7 @@ class DsvSdkAdapter:
                               'native_candle_ns': None if tick is None else tick['native_candle_ns']})
         for field, native in _POSITION.items():
             result[field] = native_integer(getattr(position, native))
+        result.update(_close_freezes(position))
         if active:
             if self.grant is not None and previous.get('position'):
                 result['max_order_qty'] = self.grant.value['max_order_quantity']
@@ -3420,7 +3449,8 @@ class DsvSdkAdapter:
         # invisible to the SDK reserve local margin until they are reconciled.
         pending = '0'
         for order in orders.values():
-            if order['effect'] == 'OPEN' and not terminal(order) and order['send_state'] != 'NATIVE_SEEN':
+            if (order['effect'] == 'OPEN' and order['send_state'] != 'NATIVE_SEEN'
+                    and order_risk(order).reservation_qty):
                 pending = None
                 break
         result['pending_margin'] = pending
@@ -3473,7 +3503,7 @@ class DsvSdkAdapter:
         for order in (orders or {}).values():
             if (order.get('contract_id') == code
                     and order.get('effect') == 'OPEN'
-                    and not terminal(order)
+                    and not execution_resolved(order)
                     and order.get('native_trading_day', day) == day):
                 opened += max(0, int(order.get('original_qty', 0)) - int(order.get('filled_qty', 0)))
         return opened
@@ -3839,7 +3869,7 @@ class DsvSdkAdapter:
         per_lot = Decimal(spec['stop_offset']) * Decimal(multiplier)
         held_risk = sum((Decimal(row['position']['stop']) * Decimal(row['position']['sdk_multiplier']) *
                          (row['position']['owned'] if row['position']['entry_stopped']
-                          and all(terminal(state['orders'][child]) for child in row['position']['children'])
+                          and all(execution_resolved(state['orders'][child]) for child in row['position']['children'])
                           else row['position']['quantity'])
                          for row in state['symbols'].values() if row['position']), Decimal(0))
         available = max(Decimal(0), Decimal(value['risk_budget']) - held_risk)

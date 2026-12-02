@@ -18,7 +18,9 @@ from online_trader.dsv_core.entry_rules import trigger_prices
 from online_trader.dsv_core.month_stop import observe_month_stop
 from online_trader.dsv_core.transition import continuation_entry, ordinary_entry, price_value, protect
 from online_trader.dsv_core.price_rules import scheduled_close_mode
-from online_trader.dsv_runtime.controller import ExplicitOrderController, terminal, tighten_target
+from online_trader.dsv_runtime.controller import ExplicitOrderController, tighten_target
+from online_trader.dsv_runtime.execution_planner import SymbolExecution, plan_execution_round
+from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.dsv_runtime.market_permissions import infer_offline_market_permission
 from online_trader.dsv_runtime.order_diagnostics import OrderDiagnosticTracker
 from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
@@ -41,6 +43,21 @@ _PRICE_FIELDS = ('last', 'open', 'day_high', 'day_low', 'bid1', 'ask1', 'tick_si
 _FUNDS_FIELDS = ('available', 'margin_per_lot', 'multiplier', 'equity', 'risk_ratio', 'margin',
                  'frozen_margin', 'pending_margin', 'symbol_margin')
 _BUCKETS = ('long_today', 'long_historical', 'short_today', 'short_historical')
+_CLOSE_FROZEN_FIELDS = tuple(f'{side}_frozen_{field}' for side in ('long', 'short')
+                             for field in ('qty', 'today', 'historical'))
+
+
+def _validate_close_evidence(market: dict) -> None:
+    for field in _CLOSE_FROZEN_FIELDS:
+        if field in market:
+            quantity(market[field])
+    orders = market.get('active_close_order_qty', {})
+    if not isinstance(orders, dict):
+        raise TraderError('E_DSV_ROUND', 'Active close evidence must identify native orders')
+    for native_id, remaining_qty in orders.items():
+        if not isinstance(native_id, str) or not native_id:
+            raise TraderError('E_DSV_ROUND', 'Active close evidence requires a native order ID')
+        quantity(remaining_qty)
 
 
 def _day(value):
@@ -407,7 +424,7 @@ class DsvSession:
         return self._run('COMMAND', {'id': 'sdk-clock-stop-' + uuid4().hex, 'action': 'STOP'}, pause)
 
     def clock_resume_native_safe(self, state, markets):
-        if any(not terminal(order) or order.get('terminal_conflict') for order in state['orders'].values()):
+        if any(not execution_resolved(order) or order.get('terminal_conflict') for order in state['orders'].values()):
             return False
         for code, row in state['symbols'].items():
             market = markets[code]
@@ -447,7 +464,7 @@ class DsvSession:
     def prepare_shutdown(self):
         """Report unresolved child identities and activated owned lots without issuing commands."""
         self._check_owner()
-        orders = [order['child_order_id'] for order in self._state['orders'].values() if not terminal(order)]
+        orders = [order['child_order_id'] for order in self._state['orders'].values() if not execution_resolved(order)]
         conv_cancels = [
             str(nid) for nid, rec in (self._state.get('convergence_cancels') or {}).items()
             if isinstance(rec, dict) and rec.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
@@ -563,7 +580,7 @@ class DsvSession:
 
     @staticmethod
     def _position_sensitive_activity(state):
-        if any(not terminal(order) for order in state['orders'].values()):
+        if any(not execution_resolved(order) for order in state['orders'].values()):
             return True
         return any(row.get('position') is not None or row.get('detached_positions')
                    or row.get('native_conflicts') or row.get('ownership_conflict')
@@ -727,6 +744,7 @@ class DsvSession:
         if {row['contract_id'] for row in frame['market']} != set(self._symbols):
             raise TraderError('E_DSV_SCOPE', 'A round must supply the configured contracts in this account')
         for market in frame['market']:
+            _validate_close_evidence(market)
             for key in ('long_qty', 'short_qty'):
                 quantity(market[key])
             if any(key in market for key in _BUCKETS):
@@ -808,6 +826,7 @@ class DsvSession:
                 raise TraderError('E_DSV_ROUND', 'Unconfigured markets must be an ordered list')
             seen_unconf = set()
             for market in unconf:
+                _validate_close_evidence(market)
                 cid = market.get('contract_id')
                 if not cid or cid in self._symbols or cid in seen_unconf:
                     raise TraderError('E_DSV_SCOPE', 'Unconfigured market must uniquely identify an unconfigured contract')
@@ -873,15 +892,15 @@ class DsvSession:
         sync_required = {
             child
             for child in frame.get('sync_required_orders', ())
-            if child in state['orders'] and not terminal(state['orders'][child])
+            if child in state['orders'] and not execution_resolved(state['orders'][child])
         }
         pending = (
-            {child for child, order in state['orders'].items() if not terminal(order)}
+            {child for child, order in state['orders'].items() if not execution_resolved(order)}
             if needs_sync else {
                 child
                 for children in pending_map.values()
                 for child in children
-                if child in state['orders'] and not terminal(state['orders'][child])
+                if child in state['orders'] and not execution_resolved(state['orders'][child])
             } | sync_required
         )
         self._controller.accept_native(state, frame['native'])
@@ -943,7 +962,11 @@ class DsvSession:
                         position.update(entry_stopped=True, preserve_open_on_stop=False)
         market_rows = {market['contract_id']: market for market in frame['market']}
         observed_configured = {}
-        decisions, effects = [], []
+        ext_orders = frame.get('non_strategy_orders', ())
+        external_by_contract = {}
+        for order in ext_orders:
+            external_by_contract.setdefault(order['contract_id'], []).append(order)
+        decisions, execution_work = [], []
         for contract, spec in self._symbols.items():
             row = state['symbols'][contract]
             market = market_rows[contract]
@@ -975,7 +998,7 @@ class DsvSession:
             if (tick is not None and market.get('native_coverage') is True and
                     not _utc(market['session_open']) <= _utc(tick['native_time']) < _utc(market['session_close'])):
                 tick = None
-            observed = market | {'tick': tick}
+            observed = market | {'tick': tick, 'external_order_reservations': external_by_contract.get(contract, ())}
             if timing:
                 self._identify_legacy_timers(row, contract, timing)
                 timing.recover(row, contract)
@@ -1043,60 +1066,30 @@ class DsvSession:
                                  and not state['running'])
             if timing:
                 if not frozen_plan_b:
-                    self._plan_timed_symbol(state, row, observed, timing, values, effects)
+                    execution_work.append(self._timed_symbol_execution(state, row, observed, timing, values))
             decisions.extend({'contract_id': contract, 'decision_id': f"{frame['id']}:{contract}:{i}",
                               **value} for i, value in enumerate(values))
             if timing or frozen_plan_b:
                 continue
-            if self._in_session(symbol_frame, observed) and perm['continuous_matching']:
-                self._diag().observe_block(('exit_session_gate', contract), active=False, contract_id=contract)
-                now = _utc(observed.get('wall_reads', {}).get('pending', symbol_frame['wall_time'])).timestamp()
-                mono_s = int(mono) / 1000.0
-                if tick is None:
-                    if perm['can_cancel'] and callable(getattr(self._controller, 'plan_maintenance', None)):
-                        maint, _ = self._controller.plan_maintenance(
-                            state, row, observed, wall_time=now, mono_time=mono_s,
-                        )
-                        effects.extend(maint)
-                    self._controller.settle(state, row)
-                else:
-                    gap = row['position'] and row['position'].get('gap_exit')
-                    if gap and not self._fresh_after_gap(observed, gap):
-                        observed = observed | {'allow_new_order': False, 'allow_new_entry': False, 'allow_protective_exit': False}
-                        self._diag().observe_block(
-                            ('gap_gate', contract), active=True, contract_id=contract,
-                            position_id=row['position']['id'], reason='GAP_WAIT_FRESH_TICK',
-                            detail='STALE_AFTER_GAP')
-                    else:
-                        self._diag().observe_block(('gap_gate', contract), active=False, contract_id=contract)
-                    effects.extend(self._controller.plan(state, row, observed, now, mono_time=mono_s))
-            else:
-                if row['position'] is not None and row['position']['owned']:
-                    gate_reason = perm.get('wait_reason') or 'OUTSIDE_SESSION'
-                    if gate_reason == 'DEFERRED_OUTSIDE_SESSION':
-                        gate_reason = 'OUTSIDE_SESSION'
-                    self._diag().observe_block(
-                        ('exit_session_gate', contract), active=True, contract_id=contract,
-                        position_id=row['position']['id'], reason=gate_reason,
-                        detail='POSITION_WAITING_FOR_MARKET')
-                else:
-                    self._diag().observe_block(('exit_session_gate', contract), active=False, contract_id=contract)
-                if perm['can_cancel']:
-                    maint_now = _utc(observed.get('wall_reads', {}).get('pending', symbol_frame['wall_time'])).timestamp()
-                    mono_s = int(mono) / 1000.0
-                    maint, _ = self._controller.plan_maintenance(
-                        state, row, observed, wall_time=maint_now, mono_time=mono_s,
-                    )
-                    effects.extend(maint)
-                    if self._sdk_port is not None:
-                        position = row['position']
-                        if position is not None and position['entry_stopped'] and not position.get('preserve_open_on_stop'):
-                            for order in self._controller.child_orders(state, position, 'OPEN'):
-                                if request := self._controller.cancel(
-                                    order, 'TARGET_REDUCED', wall_time=maint_now, mono_time=mono_s,
-                                ):
-                                    effects.append(request)
-                self._controller.settle(state, row)
+            continuous = self._in_session(symbol_frame, observed) and perm['continuous_matching']
+            position = row['position']
+            self._diag().observe_block(
+                ('exit_session_gate', contract), active=bool(not continuous and position and position['owned']),
+                contract_id=contract, reason=perm.get('wait_reason') or 'OUTSIDE_SESSION',
+                detail='POSITION_WAITING_FOR_MARKET',
+            )
+            gap = position and position.get('gap_exit')
+            gap_blocked = bool(gap and (tick is None or not self._fresh_after_gap(observed, gap)))
+            self._diag().observe_block(
+                ('gap_gate', contract), active=gap_blocked, contract_id=contract,
+                position_id=position['id'] if position else None,
+                reason='GAP_WAIT_FRESH_TICK', detail='STALE_AFTER_GAP',
+            )
+            now = _utc(observed.get('wall_reads', {}).get('pending', symbol_frame['wall_time'])).timestamp()
+            execution_work.append(SymbolExecution(
+                row, observed, now, int(mono) / 1000.0, allow_pricing=continuous and not gap_blocked,
+            ))
+        converge = None
         if getattr(self, '_standalone_convergence', False) and state['synchronized']:
             unconfigured_observed = []
             for um in frame.get('unconfigured_markets', ()):
@@ -1105,25 +1098,27 @@ class DsvSession:
                 uticks = um.get('ticks') or ()
                 utick = uticks[-1] if (uticks and um_perm['continuous_matching']) else None
                 unconfigured_observed.append(um | {'tick': utick, 'market_permission': um_perm})
-            ext_orders = frame.get('non_strategy_orders', ())
-            conv_mono_s = int(mono) / 1000.0
-            if state['running']:
-                conv_effects, conv_status, conv_events = self._controller.plan_convergence(
+            def converge():
+                conv_mono_s = int(mono) / 1000.0
+                conv_wall_s = _utc(frame['wall_time']).timestamp()
+                if state['running']:
+                    effects, statuses, events = self._controller.plan_convergence(
+                        state, observed_configured, unconfigured_observed, ext_orders,
+                        conv_wall_s, wall_iso=frame['wall_time'], mono_time=conv_mono_s,
+                    )
+                    state['convergence_status'] = statuses
+                    self._emit_convergence_diagnostics(statuses, events)
+                    return effects
+                effects = self._controller.reconcile_stopped_convergence(
                     state, observed_configured, unconfigured_observed, ext_orders,
-                    _utc(frame['wall_time']).timestamp(), wall_iso=frame['wall_time'], mono_time=conv_mono_s)
-                effects.extend(conv_effects)
-                state['convergence_status'] = conv_status
-                self._emit_convergence_diagnostics(conv_status, conv_events)
-            else:
-                conv_effects = self._controller.reconcile_stopped_convergence(
-                    state, observed_configured, unconfigured_observed, ext_orders,
-                    wall_time=_utc(frame['wall_time']).timestamp(),
-                    wall_iso=frame['wall_time'],
-                    mono_time=conv_mono_s)
-                effects.extend(conv_effects)
+                    wall_time=conv_wall_s, wall_iso=frame['wall_time'], mono_time=conv_mono_s,
+                )
                 state['convergence_status'] = self._compute_convergence_preview(
                     state, observed_configured, unconfigured_observed, ext_orders,
-                    wall_iso=frame['wall_time'], clock_unverified=bool(state.get('clock_recovery_required')))
+                    wall_iso=frame['wall_time'], clock_unverified=bool(state.get('clock_recovery_required')),
+                )
+                return effects
+        effects = plan_execution_round(self._controller, state, execution_work, converge=converge)
         return decisions, effects
 
     def _infer_startup_targets(self, state, frame, day):
@@ -1327,14 +1322,14 @@ class DsvSession:
                 [state['orders'][oid] for oid in pos.get('children', ()) if oid in state.get('orders', {})]
                 if pos is not None else ()
             )
-            t_long, t_short = effective_position_target(pos, orders=pos_orders, terminal=terminal)
+            t_long, t_short = effective_position_target(pos, orders=pos_orders)
             a_long = int(m.get('long_qty') or 0)
             a_short = int(m.get('short_qty') or 0)
             ex_long = max(0, a_long - t_long)
             ex_short = max(0, a_short - t_short)
             def_long = max(0, t_long - a_long)
             def_short = max(0, t_short - a_short)
-            pending = contract_pending_summary(all_orders, cid, terminal)
+            pending = contract_pending_summary(all_orders, cid)
             has_ext = cid in ext_contracts
             if m.get('position_known') is False:
                 st_name = 'DEFERRED_FACTS_INCOMPLETE'
@@ -1382,7 +1377,7 @@ class DsvSession:
                 m, wall_iso, clock_unverified=clock_unverified)
             a_long = int(m.get('long_qty') or 0)
             a_short = int(m.get('short_qty') or 0)
-            pending = contract_pending_summary(all_orders, cid, terminal)
+            pending = contract_pending_summary(all_orders, cid)
             has_ext = cid in ext_contracts
             if m.get('position_known') is False:
                 st_name = 'DEFERRED_FACTS_INCOMPLETE'
@@ -1474,14 +1469,14 @@ class DsvSession:
         claimed = set(frame.get('sync_orders', []))
         return (state['synchronized'] and all(child in claimed and order['send_state'] == 'NATIVE_SEEN'
                     and not order.get('terminal_conflict') and order['reported_fill_qty'] == order['filled_qty']
-                    for child, order in state['orders'].items() if not terminal(order))
+                    for child, order in state['orders'].items() if not execution_resolved(order))
                 and all(not row.get('native_conflicts') and not row.get('detached_positions')
                         and (row['position'] is None or self._controller.proves_position(
                             state, row['position'], market,
                             for_effect='REDUCE' if market.get('standalone_external_model') else None))
                         for market in frame['market'] if (row := state['symbols'][market['contract_id']]) is not None))
 
-    def _plan_timed_symbol(self, state, row, market, timing, values, effects):
+    def _timed_symbol_execution(self, state, row, market, timing, values) -> SymbolExecution:
         position = row['position']
         if position and position.get('gap_exit') and (
                 market['tick'] is None or not self._fresh_after_gap(market, position['gap_exit'])):
@@ -1496,15 +1491,6 @@ class DsvSession:
             if seconds := {'AGGR1': 60, 'MARKET': 120}.get(mode):
                 age = timing.elapsed(position, 'close_refresh')
                 market['close_price_mode'] = mode if age is not None and age <= seconds * NS_PER_SECOND else 'ACTIVE'
-        effects.extend(
-            self._controller.plan(
-                state,
-                row,
-                market,
-                timing.sample.utc.timestamp(),
-                mono_time=timing.sample.monotonic / NS_PER_SECOND,
-            )
-        )
         active_exit = position and position['exit_target'] is not None and position['owned'] > position['exit_target']
         reason = None
         if active_exit:
@@ -1533,6 +1519,7 @@ class DsvSession:
         unresolved = [timer['kind'] for responsibility in (row, row['position']) if responsibility
                       for timer in responsibility.get('timers', {}).values() if timer['phase'] == 'RECOVERY_UNCERTAIN']
         row['timer_recovery_uncertain'] = unresolved
+        return SymbolExecution(row, market, timing.sample.utc.timestamp(), timing.sample.monotonic / NS_PER_SECOND)
 
     def _identify_legacy_timers(self, row, contract, timing):
         if (row.get('last_stop') or {}).get('until') is not None:
@@ -1763,7 +1750,7 @@ class DsvSession:
         claimed = set(frame.get('sync_orders', []))
         if not claimed <= seen:
             raise TraderError('E_DSV_SYNC', 'Synchronization lists an order without an original snapshot in this round')
-        missing = sorted(child for child in pending if child not in claimed and not terminal(state['orders'][child]))
+        missing = sorted(child for child in pending if child not in claimed and not execution_resolved(state['orders'][child]))
         missing_by_contract = {}
         for child in missing:
             missing_by_contract.setdefault(state['orders'][child]['contract_id'], []).append(child)
@@ -1793,9 +1780,6 @@ class DsvSession:
                 reason='SYNCHRONIZE_PENDING_CHILDREN_MISSING',
                 detail=f'missing={",".join(missing)};unknown={",".join(unknown_missing)}',
             )
-            if state['symbols'] and all(contract in missing_by_contract for contract in state['symbols']):
-                state['synchronized'] = False
-                return
         else:
             self._diag().observe_block(('synchronize', 'ACCOUNT'), active=False)
         for market in frame['market']:
@@ -1898,14 +1882,14 @@ class DsvSession:
                 row, position, market, frame, pos_spec,
                 timing=timing, trade=pos_trade, trading_day=state['trading_day'],
             )
-        if any(order['contract_id'] == market['contract_id'] and not terminal(order)
+        if any(order['contract_id'] == market['contract_id'] and not execution_resolved(order)
                and not order.get('convergence_order') for order in state['orders'].values()):
             return [{'reason': 'UNRESOLVED_PRIOR_CHILD', 'rule_ids': ['I02']}]
         if not state['running']:
             return [{'reason': 'USER_STOPPED', 'rule_ids': ['D14']}]
         if market.get('standalone_external_model'):
             has_conv_pending = any(
-                o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not terminal(o)
+                o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not execution_resolved(o)
                 for o in state['orders'].values()
             )
             if market.get('external_active_orders') or market['long_qty'] or market['short_qty'] or has_conv_pending:
@@ -1947,7 +1931,7 @@ class DsvSession:
             return [{'reason': 'FEED_HEALTH_BLOCK', 'rule_ids': ['D01', 'I02']}]
         if market.get('standalone_external_model'):
             has_conv_pending = any(
-                o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not terminal(o)
+                o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not execution_resolved(o)
                 for o in state['orders'].values()
             )
             if market.get('external_active_orders') or market['long_qty'] or market['short_qty'] or has_conv_pending:
@@ -2037,7 +2021,7 @@ class DsvSession:
                       if market.get('standalone_external_model') else market.get('external_orders'))
         native_flat = not market['long_qty'] and not market['short_qty'] and not ext_orders
         children = self._controller.child_orders(state, position)
-        all_terminal = all(terminal(order) for order in children)
+        all_terminal = all(execution_resolved(order) for order in children)
         # _run line 6236 guards the account read for five seconds. The
         # position mismatch (booked side versus native flat) takes the
         # reconciliation branch regardless of POSITION_ACT_GRACE.
@@ -2398,7 +2382,7 @@ class DsvSession:
         return None
 
     def _manual_cancel_order(self, order, *, wall_time=None, mono_time=None):
-        if terminal(order) or order.get('terminal_conflict'):
+        if execution_resolved(order) or order.get('terminal_conflict'):
             return None, 'CANCEL_UNAVAILABLE'
         min_interval = self._controller._CANCEL_RETRY_INTERVAL_SECONDS
         elapsed = self._controller._cancel_elapsed_seconds(order, mono_time=mono_time, wall_time=wall_time)
@@ -2567,7 +2551,7 @@ class DsvSession:
             current = {row['position']['id']: row['position'] for row in state['symbols'].values()
                        if row['position'] is not None
                        and (action == 'FLATTEN_STOP' or row['position']['owned'])}
-            unresolved_orders = any(not terminal(order) for order in state['orders'].values())
+            unresolved_orders = any(not execution_resolved(order) for order in state['orders'].values())
             conflicts = any(
                 row.get('native_conflicts') or row.get('detached_positions')
                 for row in state['symbols'].values()

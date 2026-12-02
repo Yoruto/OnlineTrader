@@ -7,7 +7,7 @@ Replacement/offline protocol to the product UI.
 from online_trader.configuration.dsv import DsvProfile
 from online_trader.configuration.offsets import dsv_startup_profile
 from online_trader.domain.values import identifier, sequence
-from online_trader.dsv_runtime.controller import terminal
+from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.errors import TraderError
 
 
@@ -73,7 +73,7 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
                 if parameters.get('include_exits') not in {None, False, True}:
                     raise TraderError('E_DSV_COMMAND', 'Owned-order cancellation needs an explicit exit switch')
                 children = [child for child, order in snapshot['orders'].items()
-                            if not terminal(order) and (
+                            if not execution_resolved(order) and (
                                 parameters.get('include_exits') is True or order['effect'] == 'OPEN')]
         if operation == 'CANCEL_SELECTED' and (
                 scope.get('scope_type') != 'SELECTED_ORDERS'

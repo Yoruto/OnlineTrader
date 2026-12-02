@@ -35,8 +35,8 @@ def snapshot(session, *, detail=False):
     state = session.snapshot()
     if not detail:
         # Use the original quantity/UNKNOWN rules, not a second terminal policy.
-        from online_trader.dsv_runtime.controller import terminal
-        state['orders'] = {key: order for key, order in state['orders'].items() if not terminal(order)}
+        from online_trader.dsv_runtime.order_risk import execution_resolved
+        state['orders'] = {key: order for key, order in state['orders'].items() if not execution_resolved(order)}
         for row in state['symbols'].values():
             if row['position']:
                 row['position'].pop('fills', None)

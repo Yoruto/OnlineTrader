@@ -14,8 +14,16 @@ from online_trader.dsv_core.price_rules import strategy_price
 from online_trader.dsv_core.transition import entry_price, price_value
 from online_trader.dsv_runtime.market_permissions import infer_offline_market_permission
 from online_trader.dsv_runtime.order_diagnostics import OrderDiagnosticTracker
+from online_trader.dsv_runtime.execution_planner import (
+    SymbolExecution, allow_cancel, cancel_retry_due, external_may_cross, plan_execution_round,
+    plan_excess_cancellations, protection_priority,
+)
+from online_trader.dsv_runtime.order_risk import (
+    PENDING_CANCEL, cancel_risk_blocked, execution_resolved, order_risk, terminal as terminal,
+)
 from online_trader.dsv_runtime.target_execution import (
     account_target,
+    close_budget,
     contract_pending_summary,
     effective_position_target,
 )
@@ -92,38 +100,6 @@ class CancelNotAttempted(NamedTuple):
     exception: dict
 
 
-def terminal(order):
-    resolution = order.get('cross_day_manual_resolution')
-    if isinstance(resolution, dict):
-        order_day = order.get('native_trading_day')
-        resolved_day = resolution.get('resolved_on_day')
-        # Restricted cross-day manual resolution NEVER overrides real broker facts,
-        # native identity, observed broker presence, fills, or terminal conflicts.
-        if (
-            resolution.get('operator_confirmed') is True
-            and not resolution.get('superseded_by_native')
-            and not resolution.get('superseded_by_broker_presence')
-            and isinstance(order_day, str)
-            and resolution.get('original_trading_day') == order_day
-            and isinstance(resolved_day, str)
-            and resolved_day > order_day
-            and bool(resolution.get('command_id'))
-            and order.get('send_state') in {'UNKNOWN', 'CALL_RETURNED'}
-            and order.get('native_id') is None
-            and order.get('broker_state') in {None, 'NOT_SEEN'}
-            and int(order.get('filled_qty') or 0) == 0
-            and not bool(order.get('broker_presence_observed'))
-            and not bool(order.get('terminal_conflict'))
-        ):
-            return True
-    if order['send_state'] == 'DEFINITELY_NOT_SENT':
-        proof = order.get('local_send_rejection', {})
-        return (proof.get('effect_id') == order['child_order_id'] + '-send'
-                and order.get('native_id') is None and order['filled_qty'] == 0)
-    return (order['terminal_confirmed'] and order['reported_fill_qty'] == order['filled_qty']
-            and order['send_state'] not in {'UNKNOWN', 'SEND_POSSIBLE'})
-
-
 def cross_day_unresolved_orders(state: dict) -> list[dict]:
     """Return non-terminal child orders whose native trading day precedes the active day."""
     current_day = state.get('trading_day')
@@ -131,7 +107,7 @@ def cross_day_unresolved_orders(state: dict) -> list[dict]:
         return []
     result = []
     for child_id, order in sorted((state.get('orders') or {}).items()):
-        if terminal(order):
+        if execution_resolved(order):
             continue
         order_day = order.get('native_trading_day')
         if isinstance(order_day, str) and order_day and order_day < current_day:
@@ -470,7 +446,7 @@ class ExplicitOrderController:
             order = state['orders'].get(child_id)
             if order is None:
                 raise TraderError('E_DSV_NATIVE_ID', f'Unknown child order for cross-day resolution: {child_id}')
-            if terminal(order):
+            if execution_resolved(order):
                 raise TraderError('E_DSV_NATIVE_FACT', f'Child order is already terminal: {child_id}')
             order_day = order.get('native_trading_day')
             if not isinstance(order_day, str) or order_day >= current_day:
@@ -616,7 +592,7 @@ class ExplicitOrderController:
             position = None if row is None else row.get('position')
             if position is None:
                 continue
-            if position['owned'] == 0 and all(terminal(o) for o in self.child_orders(state, position)):
+            if position['owned'] == 0 and all(execution_resolved(o) for o in self.child_orders(state, position)):
                 position.pop('close_request_at', None)
                 position.pop('protection_request_quote', None)
                 if isinstance(position.get('timers'), dict):
@@ -1068,17 +1044,7 @@ class ExplicitOrderController:
         )
         return effect_record
 
-    @staticmethod
-    def _is_cancel_risk_blocked(order) -> bool:
-        if 'cancel_risk_blocked' in order:
-            return bool(order['cancel_risk_blocked'])
-        last_dispatch = order.get('last_cancel_dispatch')
-        if isinstance(last_dispatch, dict):
-            return (
-                last_dispatch.get('result') == 'DEFINITELY_NOT_SENT'
-                and last_dispatch.get('error_code') == 'E_DSV_SDK_CANCEL_RISK'
-            )
-        return order.get('local_cancel_rejection', {}).get('error_code') == 'E_DSV_SDK_CANCEL_RISK'
+    _is_cancel_risk_blocked = staticmethod(cancel_risk_blocked)
 
     @staticmethod
     def _cancel_elapsed_seconds(order, *, mono_time=None, wall_time=None) -> float | None:
@@ -1091,14 +1057,12 @@ class ExplicitOrderController:
         return None
 
     def cancel(self, order, reason, *, retry_risk_refusal=False, wall_time=None, mono_time=None):
-        identity = None
-        if order['send_state'] == 'NATIVE_SEEN':
-            identity = order['native_id']
-        elif order['send_state'] == 'CALL_RETURNED':
-            identity = order.get('local_order_id')
-        if order['terminal_confirmed'] or order['cancel_status'] or identity is None:
-            return None
-        if not retry_risk_refusal and self._is_cancel_risk_blocked(order):
+        risk = order_risk(order)
+        identity = risk.cancel_identity
+        if risk.cancel_capability != 'READY' and not (
+            retry_risk_refusal and risk.cancel_capability == 'RISK_REFUSED'
+            and identity is not None and not order.get('cancel_status')
+        ):
             return None
         order['cancel_seq'] = order.get('cancel_seq', order.get('cancel_attempt', 0)) + 1
         order['cancel_attempt'] = order.get('cancel_attempt', 0) + 1
@@ -1145,6 +1109,8 @@ class ExplicitOrderController:
 
     @staticmethod
     def _position_proof_reason(state, position, market, *, for_effect=None):
+        if market.get('position_known') is False:
+            return 'POSITION_FACTS_UNAVAILABLE'
         own = 'long_qty' if position['direction'] == 'LONG' else 'short_qty'
         other = 'short_qty' if own == 'long_qty' else 'long_qty'
         if market.get('standalone_external_model'):
@@ -1205,95 +1171,84 @@ class ExplicitOrderController:
         return {'today': today, 'historical': sum(lot['quantity'] for lot in lots) - today}
 
     @staticmethod
-    def _reduction_routes_with_reason(state, position, market, needed, *, include_pending_orders=True):
-        day = state['trading_day']
+    def _reduction_routes_with_reason(state, position, market, needed, *, include_pending_orders=True,
+                                      positions=None):
+        day, contract = state['trading_day'], market['contract_id']
         side = position['direction'].lower()
-        today = market.get(f'{side}_today')
-        historical = market.get(f'{side}_historical')
+        if market.get('position_known') is False:
+            return [], 'POSITION_FACTS_UNAVAILABLE'
+        if (include_pending_orders and market.get('external_active_orders')
+                and not market.get('external_order_reservations')):
+            return [], 'EXTERNAL_ORDER_DETAILS_UNAVAILABLE'
+        today, historical = market.get(f'{side}_today'), market.get(f'{side}_historical')
         if today is None or historical is None:
-            if position['open_day'] != day or any(fill['trading_day'] != day for fill in position['fills']):
+            if positions is not None or position['open_day'] != day or any(
+                fill['trading_day'] != day for fill in position['fills']
+            ):
                 return [], 'MISSING_TODAY_HIS_BUCKETS'
             today, historical = position['owned'], 0
-        fills = ExplicitOrderController._position_fills(position, market['contract_id'])
-        pending_orders = []
-        target_quantity = needed
-        native_today, native_hist = today, historical
-        if include_pending_orders and 'orders' in state:
-            pending_orders = [
-                order | {'contract_id': market['contract_id'], 'direction': position['direction'],
-                         'trading_day': order.get('native_trading_day', day)}
-                for child_id in position.get('children', ())
-                if (order := state['orders'].get(child_id)) is not None
-                and order['effect'] == 'REDUCE' and not terminal(order)
+            market = market | {f'{side}_today': today, f'{side}_historical': historical}
+        if positions is None:
+            fills = ExplicitOrderController._position_fills(position, contract)
+        else:
+            same_side = [candidate for candidate in positions if candidate['direction'] == position['direction']]
+            fills = [
+                fill | {'position_cycle_id': candidate['id'], 'event_seq': index}
+                for index, (candidate, fill) in enumerate(
+                    (candidate, fill) for candidate in same_side
+                    for fill in ExplicitOrderController._position_fills(candidate, contract)
+                )
             ]
-            if pending_orders and position.get('exit_target') is not None:
-                target_quantity = max(needed, position['owned'] - position['exit_target'])
-            # Account for active convergence close orders on the same contract/side
-            # so strategy reductions and convergence closes never double-spend broker buckets.
-            close_dir = 'SELL' if position['direction'] == 'LONG' else 'BUY'
-            conv_today = conv_hist = 0
-            for order in state['orders'].values():
-                if (order.get('convergence_order')
-                        and order.get('contract_id') == market['contract_id']
-                        and order.get('effect') == 'REDUCE'
-                        and order.get('direction') == close_dir
-                        and not terminal(order)):
-                    rem = max(0, int(order['original_qty']) - int(order['filled_qty']))
-                    if order.get('native_offset') == 'CLOSETODAY':
-                        conv_today += rem
-                    else:
-                        conv_hist += rem
-            if conv_today or conv_hist:
-                if market['contract_id'].split('.')[0] in {'SHFE', 'INE'}:
-                    native_today = max(0, today - conv_today)
-                    native_hist = max(0, historical - conv_hist)
-                else:
-                    rem_comb = conv_today + conv_hist
-                    take_hist = min(native_hist, rem_comb)
-                    native_hist -= take_hist
-                    rem_comb -= take_hist
-                    native_today = max(0, native_today - rem_comb)
         try:
-            result = close_routes(contract_id=market['contract_id'], direction=position['direction'], current_day=day,
-                                  fills=fills, native={'today': native_today, 'historical': native_hist,
-                                                       'total': native_today + native_hist},
-                                  orders=pending_orders, target_quantity=target_quantity,
-                                  allow_external=bool(market.get('standalone_external_model')),
-                                  historical_first_on_combined=True)
+            result = close_routes(
+                contract_id=contract, direction=position['direction'], current_day=day, fills=fills,
+                native={'today': today, 'historical': historical, 'total': today + historical},
+                orders=[], target_quantity=position['owned'],
+                position_cycle_id=None if positions is None else position['id'],
+                allow_external=bool(market.get('standalone_external_model')) and positions is None,
+                historical_first_on_combined=True,
+            )
         except TraderError as error:
             if error.code in {'E_OWNERSHIP', 'E_FACT_BARRIER'}:
                 return [], error.code
             raise
-        if not result['routes']:
-            return [], 'EMPTY_CLOSE_ROUTES'
-        return result['routes'], None
-
-    @staticmethod
-    def _reduction_routes(state, position, market, needed, *, include_pending_orders=True):
-        routes, _ = ExplicitOrderController._reduction_routes_with_reason(
-            state, position, market, needed, include_pending_orders=include_pending_orders)
-        return routes
+        budget = close_budget(
+            market=market, orders=state.get('orders', {}).values(), direction=position['direction'],
+            trading_day=day,
+        ) if include_pending_orders else None
+        routes = []
+        for route in result['routes']:
+            offset, owned_qty = route['native_offset'], route['quantity']
+            free = owned_qty if budget is None else budget.owned_available(
+                offset=offset, position_id=position['id'], owned_qty=owned_qty,
+            )
+            qty = min(free, needed)
+            if qty:
+                routes.append({'native_offset': offset, 'quantity': qty})
+                needed -= qty
+        if not routes:
+            return [], 'CLOSE_BUDGET_EXHAUSTED' if result['routes'] else 'EMPTY_CLOSE_ROUTES'
+        return routes, None
 
     def plan_detached(self, state, row, market, wall_time):
-        positions = [state['retired_positions'][identity] for identity in row.get('detached_positions', [])]
+        if (row.get('native_conflicts') or market.get('external_orders') or market.get('tick') is None
+                or not market.get('allow_protective_exit', market.get('allow_new_order', True))):
+            return []
+        positions = [state['retired_positions'][identity] for identity in row['detached_positions']]
         if row['position'] is not None:
             positions.append(row['position'])
-        children = [order for position in positions for order in self.child_orders(state, position) if not terminal(order)]
-        if children or row.get('native_conflicts') or market.get('external_orders'):
-            return []
-        contract, day = market['contract_id'], state['trading_day']
-        buckets = {key: 0 for key in ('long_today', 'long_historical', 'short_today', 'short_historical')}
-        for position in positions:
-            for bucket, count in self.position_buckets(state, position, contract).items():
-                buckets[position['direction'].lower() + '_' + bucket] += count
-        if any(market.get(bucket) != quantity for bucket, quantity in buckets.items()):
-            return []
-        for position in positions:
+        effects = []
+        for position in sorted(positions, key=protection_priority):
             target = position.get('reviewed_exit_target')
+            if position is row['position'] and target is None:
+                target = position['exit_target']
             if target is None or target >= position['owned']:
                 continue
+            accounting = self.target_accounting(state, position, 'REDUCE')
+            if accounting.needed_qty <= 0:
+                continue
             old = self.child_orders(state, position, 'REDUCE')
-            if old and old[-1]['filled_qty'] < old[-1]['original_qty']:
+            if old and execution_resolved(old[-1]) and old[-1]['filled_qty'] < old[-1]['original_qty']:
                 last = old[-1]
                 newer_target = position.get('exit_revision', 0) > last.get('exit_revision', 0)
                 rejected_retry = self._retry_broker_exit_failure(
@@ -1301,23 +1256,16 @@ class ExplicitOrderController:
                 if not rejected_retry and not self._retry_unsent_exit(last, market, newer_target) and (
                         last['broker_state'] != 'CANCELLED' or not newer_target):
                     continue
-            side = position['direction'].lower()
-            fills = [fill | {'position_cycle_id': candidate['id'], 'event_seq': index}
-                     for index, (candidate, fill) in enumerate(
-                         (candidate, fill) for candidate in positions if candidate['direction'] == position['direction']
-                         for fill in self._position_fills(candidate, contract))]
-            native = {bucket: buckets[f'{side}_{bucket}'] for bucket in ('today', 'historical')}
-            native['total'] = native['today'] + native['historical']
-            result = close_routes(contract_id=contract, direction=position['direction'], current_day=day, fills=fills,
-                                  native=native, orders=[], target_quantity=position['owned'] - target,
-                                  position_cycle_id=position['id'], historical_first_on_combined=True)
+            routes, _ = self._reduction_routes_with_reason(
+                state, position, market, accounting.needed_qty, positions=positions,
+            )
             desired = self._desired(position, market, 'REDUCE', wall_time)
-            if result['routes'] and desired is not None:
-                route = result['routes'][0]
-                return [self.new_order(state, position, market, 'REDUCE',
-                                       min(route['quantity'], market.get('max_order_qty', 2_147_483_647)),
-                                       desired, route['native_offset'])]
-        return []
+            if routes and desired is not None:
+                route = routes[0]
+                effects.append(self.new_order(state, position, market, 'REDUCE',
+                                              min(route['quantity'], market.get('max_order_qty', 2_147_483_647)),
+                                              desired, route['native_offset']))
+        return effects
 
     @staticmethod
     def _has_fresh_quote_for_order(order, market):
@@ -1539,8 +1487,7 @@ class ExplicitOrderController:
             entry_stopped = bool(position['entry_stopped']) or not bool(state.get('running', True))
             if (position['entry_stopped'] and position.get('preserve_open_on_stop')
                     and position.get('exit_target') is None):
-                pending_open = sum(max(0, int(order['original_qty']) - int(order['filled_qty']))
-                                   for order in orders if not terminal(order))
+                pending_open = sum(order_risk(order).reservation_qty for order in orders)
                 target = min(position['quantity'], position['entry_filled'] + pending_open)
             else:
                 target = position['entry_filled'] if entry_stopped else position['quantity']
@@ -1549,7 +1496,7 @@ class ExplicitOrderController:
             confirmed = 0
             target = 0 if position['exit_target'] is None else position['owned'] - position['exit_target']
         return account_target(confirmed_qty=confirmed, target_qty=target,
-                              orders=orders, terminal=terminal)
+                              orders=orders)
 
     def target_projection(self, state, row):
         """Build the read-only execution projection consumed by Runtime views."""
@@ -1607,181 +1554,83 @@ class ExplicitOrderController:
             'exit_revision': position.get('exit_revision', 0),
         }
 
-    _CANCEL_RETRY_INTERVAL_SECONDS = 5.0
-    _MAX_CANCEL_ATTEMPTS = 4
-    _CANCEL_RECOVERY_PROBE_INTERVAL_SECONDS = 120.0
-    _MAX_CANCEL_TOTAL_ATTEMPTS = 12
-
-    def _retry_stale_cancellations(
-        self, state, contract_id, *, allow_cancel, wall_time, mono_time=None, convergence=False,
+    def _plan_owned_cancellations(
+        self, state, orders, *, excess_qty, permitted, wall_time, mono_time, reason='TARGET_REDUCED',
     ):
-        if mono_time is None and wall_time is None:
+        if not permitted:
             return []
+        def request(order):
+            return self.cancel(order, reason, wall_time=wall_time, mono_time=mono_time)
+
         effects = []
-        sync_missing = set((state.get('sync_pending_by_contract') or {}).get(contract_id) or ())
-        for order in state['orders'].values():
-            if (order['contract_id'] != contract_id or terminal(order)
-                    or bool(order.get('convergence_order')) != bool(convergence)
-                    or order.get('terminal_conflict')
-                    or order['child_order_id'] in sync_missing):
+        for order in orders:
+            risk = order_risk(order)
+            if (risk.cancel_capability != 'IN_FLIGHT' or order['cancel_status'] == 'SEND_POSSIBLE'
+                    or order.get('broker_state') != 'ALIVE'):
                 continue
-            if order.get('cancel_status') not in {'CALL_RETURNED', 'UNKNOWN'}:
+            missing = (state.get('sync_pending_by_contract') or {}).get(order['contract_id'], ())
+            if risk.child_order_id in missing or not cancel_retry_due(
+                order, diag=self._diag(), contract_id=order['contract_id'], identity=risk.child_order_id,
+                external=False, wall_time=wall_time, mono_time=mono_time,
+            ):
                 continue
-            if order.get('broker_state') != 'ALIVE':
-                continue
-            elapsed = self._cancel_elapsed_seconds(order, mono_time=mono_time, wall_time=wall_time)
-            if elapsed is None:
-                if mono_time is not None and order.get('cancel_throttled_mono_s') is None:
-                    order['cancel_throttled_mono_s'] = str(float(mono_time))
-                elif wall_time is not None and order.get('cancel_requested_at') is None:
-                    order['cancel_requested_at'] = str(float(wall_time))
-                continue
-            if not allow_cancel or elapsed < self._CANCEL_RETRY_INTERVAL_SECONDS:
-                continue
-            attempt = int(order.get('cancel_attempt') or 1)
-            if attempt >= self._MAX_CANCEL_ATTEMPTS:
-                self._diag().emit_transition(
-                    ('cancel_timeout', order['child_order_id']),
-                    attempt,
-                    'ORDER_CANCEL_TIMEOUT_EXHAUSTED',
-                    level=logging.WARNING,
-                    contract_id=contract_id,
-                    position_id=order.get('position_id'),
-                    child_order_id=order['child_order_id'],
-                    attempt=attempt,
-                    cancel_status=order.get('cancel_status'),
-                )
-                if (attempt >= self._MAX_CANCEL_TOTAL_ATTEMPTS
-                        or elapsed < self._CANCEL_RECOVERY_PROBE_INTERVAL_SECONDS):
-                    continue
-            reason = order.get('cancel_reason') or 'CANCEL_TIMEOUT_RETRY'
             prior_status = order['cancel_status']
-            order['prior_cancel_status'] = prior_status
-            order['cancel_status'] = None
-            request = self.cancel(order, reason, wall_time=wall_time, mono_time=mono_time)
-            if request is not None:
-                effects.append(request)
+            order.update(prior_cancel_status=prior_status, cancel_status=None)
+            effect = self.cancel(order, order.get('cancel_reason') or 'CANCEL_TIMEOUT_RETRY',
+                                 wall_time=wall_time, mono_time=mono_time)
+            if effect is not None:
+                effects.append(effect)
             else:
-                order.pop('prior_cancel_status', None)
+                order.pop('prior_cancel_status')
                 order['cancel_status'] = prior_status
+        effects.extend(plan_excess_cancellations(
+            orders, excess_qty=excess_qty, allow_cancel=permitted, request=request,
+        ))
         return effects
 
-    @staticmethod
-    def _order_has_remaining_exposure(order) -> bool:
-        """Return whether a non-terminal order still carries unresolved remaining quantity risk.
-
-        Does NOT alter ``terminal(order)``: a fully-filled ``NATIVE_SEEN`` order missing only
-        its ``ORDER`` terminal ack remains non-terminal for audit/settlement, yet carries 0
-        remaining open/reduce exposure and must not block protective exits on confirmed lots.
-        """
-        if terminal(order):
-            return False
-        original = int(order.get('original_qty') or 0)
-        filled = int(order.get('filled_qty') or 0)
-        if (
-            order.get('send_state') == 'NATIVE_SEEN'
-            and order.get('native_id') is not None
-            and not order.get('terminal_conflict')
-            and original > 0
-            and filled >= original
-        ):
-            return False
-        return True
-
-    def plan_maintenance(self, state, row, market, *, wall_time=None, mono_time=None):
-        """Cancel provably owned residual orders using identity and quantity alone."""
-        allow_cancel = market.get('allow_cancel', True) and (
-            market.get('market_permission') or {}).get('can_cancel', True)
-        retry_effects = self._retry_stale_cancellations(
-            state, market['contract_id'], allow_cancel=allow_cancel, wall_time=wall_time, mono_time=mono_time)
+    def plan_maintenance(self, state, row, market, *, wall_time=None, mono_time=None) -> list[dict]:
+        """Plan cancellations independently of market pricing and settlement."""
+        permitted = allow_cancel(market)
+        if not permitted:
+            return []
         position = row['position']
-        prior = [
+        contract = market['contract_id']
+        orders = [
             order for order in state['orders'].values()
-            if order['contract_id'] == market['contract_id'] and not terminal(order)
-            and not order.get('convergence_order')
-            and (position is None or order['position_id'] != position['id'])]
-        if prior:
-            if not allow_cancel:
-                return retry_effects, False
-            current = [] if position is None else self.child_orders(state, position)
-            cancel_targets = [
-                order for order in prior
-                if order['effect'] in {'OPEN', 'REDUCE'} and not order.get('terminal_conflict')
-            ] + [
-                order for order in current
-                if order['effect'] == 'OPEN' and not order.get('terminal_conflict')
-            ]
-            return retry_effects + [
-                request for order in cancel_targets
-                if (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time))
-            ], False
-        if row.get('detached_positions') or row.get('native_conflicts'):
-            if not allow_cancel:
-                return retry_effects, False
-            owners = [state['retired_positions'][identity] for identity in row.get('detached_positions', [])]
-            if position is not None:
-                owners.append(position)
-            opening = [order for owner in owners for order in self.child_orders(state, owner, 'OPEN')
-                       if not terminal(order)]
-            return retry_effects + [request for order in opening if not order.get('terminal_conflict')
-                    and (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time))], not opening and not row.get('native_conflicts')
-        if position is None:
-            return retry_effects, False
-        children = self.child_orders(state, position)
-        has_cross_day_exposure = any(
-            order['native_trading_day'] != state['trading_day']
-            and self._order_has_remaining_exposure(order)
-            for order in children
+            if order['contract_id'] == contract and not order.get('convergence_order')
+            and not execution_resolved(order)
+        ]
+        current = [] if position is None else self.child_orders(state, position)
+        prior = [order for order in orders if position is None or order['position_id'] != position['id']]
+        # A detached exit may remain authorized after its original cycle was retired.
+        detached = state.get('retired_positions', {})
+        retire = [
+            order for order in prior if order['effect'] == 'OPEN'
+            or detached.get(order['position_id'], {}).get('reviewed_exit_target') is None
+        ]
+        effects = self._plan_owned_cancellations(
+            state, retire, excess_qty=sum(order_risk(order).reservation_qty for order in retire), permitted=permitted,
+            wall_time=wall_time, mono_time=mono_time,
         )
-        if any(order.get('terminal_conflict') and not terminal(order) for order in children):
-            if not allow_cancel:
-                return retry_effects, False
-            return retry_effects + [request for order in children if not order.get('terminal_conflict')
-                    and (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time))], False
-        effects = list(retry_effects)
+        reviewed = [order for order in prior if order not in retire]
+        effects.extend(self._plan_owned_cancellations(
+            state, reviewed, excess_qty=0, permitted=permitted, wall_time=wall_time, mono_time=mono_time,
+        ))
+        if position is None:
+            return effects
         for effect in ('OPEN', 'REDUCE'):
+            candidates = [order for order in current if order['effect'] == effect]
             accounting = self.target_accounting(state, position, effect)
             excess = accounting.excess_pending_qty
-            if not excess:
-                continue
-            if not allow_cancel:
-                continue
-            # A cancellation does not release capacity. Cancel newest children
-            # first and let later native facts drive a fresh calculation.
-            # Only count orders that either emitted a cancel request now OR
-            # have an active (non-exhausted) in-flight cancel toward shrinking excess;
-            # uncancellable orders (UNKNOWN lacking native_id, cancel_risk_blocked,
-            # or cancel retries exhausted at _MAX_CANCEL_TOTAL_ATTEMPTS) must NOT
-            # consume excess and skip older cancellable ALIVE orders (while never
-            # releasing their own reservation).
-            for order in reversed(self.child_orders(state, position, effect)):
-                if terminal(order):
-                    continue
-                remaining = max(0, int(order['original_qty']) - int(order['filled_qty']))
-                if not remaining:
-                    continue
-                cancel_status = order.get('cancel_status')
-                cancel_exhausted = (
-                    cancel_status in {'CALL_RETURNED', 'UNKNOWN'}
-                    and int(order.get('cancel_attempt') or 0) >= self._MAX_CANCEL_TOTAL_ATTEMPTS
-                )
-                already_cancelling = (
-                    cancel_status in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
-                    and not cancel_exhausted
-                )
-                request = None if (already_cancelling or cancel_exhausted) else self.cancel(
-                    order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time,
-                )
-                if request is not None:
-                    effects.append(request)
-                    position['execution_reason'] = 'TARGET_REDUCED'
-                if request is not None or already_cancelling:
-                    excess -= remaining
-                    if excess <= 0:
-                        break
-        if has_cross_day_exposure:
-            return effects, False
-        return effects, True
+            if row.get('native_conflicts') or (effect == 'OPEN' and (prior or row.get('detached_positions'))):
+                excess = accounting.pending_qty
+            requests = self._plan_owned_cancellations(
+                state, candidates, excess_qty=excess, permitted=permitted, wall_time=wall_time, mono_time=mono_time,
+            )
+            if requests and excess:
+                position['execution_reason'] = 'TARGET_REDUCED'
+            effects.extend(requests)
+        return effects
 
     def _decide_algo_open(self, state, position, market, accounting, outstanding, wall_time) -> _AlgoOpenDecision:
         """Consult the optional algorithm supervisor for ordinary NORMAL_ENTRY OPEN targets only.
@@ -2048,61 +1897,71 @@ class ExplicitOrderController:
                 duration_ms=summary['duration_ms'],
             )
 
-    def plan_priced_effects(self, state, row, market, wall_time, *, mono_time=None):
+    def plan_protective(self, state: dict, item: SymbolExecution) -> list[dict]:
+        return self.plan_priced_effects(state, item.row, item.market, item.wall_time,
+                                        mono_time=item.mono_time, only='REDUCE')
+
+    def plan_opening(self, state: dict, item: SymbolExecution) -> list[dict]:
+        return self.plan_priced_effects(state, item.row, item.market, item.wall_time,
+                                        mono_time=item.mono_time, only='OPEN')
+
+    def plan_priced_effects(self, state, row, market, wall_time, *, mono_time=None, only=None):
+        if row.get('native_conflicts'):
+            return []
         if row.get('detached_positions'):
-            return self.plan_detached(state, row, market, wall_time)
+            return [] if only == 'OPEN' else self.plan_detached(state, row, market, wall_time)
         position = row['position']
+        if position is None:
+            return []
         effects = []
-        for effect in ('OPEN', 'REDUCE'):
+        for effect in (('REDUCE', 'OPEN') if only is None else (only,)):
             opening = effect == 'OPEN'
             contract_id = market['contract_id']
             diag = self._diag()
             block_key = ('controller', contract_id, effect)
-            has_cross_day_unconfirmed = any(
-                o['native_trading_day'] != state['trading_day'] and not terminal(o)
-                for o in self.child_orders(state, position)
-            )
-            if opening and ((state.get('sync_pending_by_contract') or {}).get(contract_id)
-                            or has_cross_day_unconfirmed
-                            or market.get('feed_entry_blocked')
-                            or not market.get('allow_new_entry', market.get('allow_new_order', True))):
-                accounting = self.target_accounting(state, position, effect)
-                self._sync_algo_open_progress(state, position, contract_id, accounting, diag)
-                self._observe_algo_market_pause(state, position, market)
-                sync_blocked = bool((state.get('sync_pending_by_contract') or {}).get(contract_id))
-                feed_blocked = bool(market.get('feed_entry_blocked', False))
-                fresh_reason = market.get('quote_fresh_reason') if not self._is_quote_fresh_for_open(market) else None
-                if sync_blocked:
+            accounting = self.target_accounting(state, position, effect)
+            block_detail = None
+            if opening:
+                if not state.get('running', True):
+                    block_detail = 'ENTRY_NOT_ARMED'
+                elif (state.get('sync_pending_by_contract') or {}).get(contract_id):
                     block_detail = 'SYNCHRONIZE_PENDING_CHILDREN_MISSING'
-                elif has_cross_day_unconfirmed:
-                    block_detail = 'CROSS_DAY_UNCONFIRMED_ORDER_PENDING'
-                elif feed_blocked:
+                elif market.get('feed_entry_blocked'):
                     feed_status = market.get('feed_health_status')
                     block_detail = f'FEED_HEALTH_BLOCK:{feed_status}' if feed_status else 'FEED_HEALTH_BLOCK'
-                else:
-                    block_detail = fresh_reason or 'ALLOW_NEW_ENTRY_FALSE'
+                elif not market.get('allow_new_entry', market.get('allow_new_order', True)):
+                    block_detail = market.get('quote_fresh_reason') or 'ALLOW_NEW_ENTRY_FALSE'
+                elif any(
+                    order['contract_id'] == contract_id and not order.get('convergence_order')
+                    and order_risk(order).reservation_qty
+                    and (order['position_id'] != position['id']
+                         or order['native_trading_day'] != state['trading_day'])
+                    for order in state['orders'].values()
+                ):
+                    block_detail = 'UNRESOLVED_ORDER_EXPOSURE'
+            elif not market.get('allow_protective_exit', market.get('allow_new_order', True)):
+                block_detail = 'ALLOW_PROTECTIVE_EXIT_FALSE'
+            if block_detail is None and market.get('tick') is None:
+                block_detail = 'TICK_MISSING'
+            if block_detail is not None:
+                if opening:
+                    self._sync_algo_open_progress(state, position, contract_id, accounting, diag)
+                    self._observe_algo_market_pause(state, position, market)
+                reason = ('NO_LEGAL_PRICE' if block_detail == 'TICK_MISSING' else
+                          'ENTRY_NOT_ALLOWED' if opening else 'PROTECTIVE_EXIT_NOT_ALLOWED')
+                if accounting.needed_qty and reason == 'NO_LEGAL_PRICE':
+                    position['execution_reason'] = reason
                 diag.observe_block(
                     block_key, active=accounting.needed_qty > 0, contract_id=contract_id,
-                    position_id=position['id'], effect=effect, reason='ENTRY_NOT_ALLOWED',
-                    detail=block_detail,
-                    needed_qty=accounting.needed_qty)
-                continue
-            if not opening and ((state.get('sync_pending_by_contract') or {}).get(contract_id)
-                                or not market.get('allow_protective_exit', market.get('allow_new_order', True))):
-                accounting = self.target_accounting(state, position, effect)
-                sync_blocked = bool((state.get('sync_pending_by_contract') or {}).get(contract_id))
-                diag.observe_block(
-                    block_key, active=accounting.needed_qty > 0, contract_id=contract_id,
-                    position_id=position['id'], effect=effect, reason='PROTECTIVE_EXIT_NOT_ALLOWED',
-                    detail='SYNCHRONIZE_PENDING_CHILDREN_MISSING' if sync_blocked else 'ALLOW_PROTECTIVE_EXIT_FALSE',
-                    needed_qty=accounting.needed_qty)
+                    position_id=position['id'], effect=effect, reason=reason, detail=block_detail,
+                    needed_qty=accounting.needed_qty,
+                )
                 continue
             proven_position = self.proves_position(state, position, market, for_effect=effect)
             proof_reason = (None if proven_position else
                             self._position_proof_reason(state, position, market, for_effect=effect))
             previous = self.child_orders(state, position, effect)
-            outstanding = [order for order in previous if not terminal(order)]
-            accounting = self.target_accounting(state, position, effect)
+            outstanding = [order for order in previous if not execution_resolved(order)]
             needed = accounting.needed_qty
             if opening:
                 self._sync_algo_open_progress(state, position, contract_id, accounting, diag)
@@ -2122,16 +1981,10 @@ class ExplicitOrderController:
                         algo_execution_active=False,
                         execution_reason=stop_reason,
                     )
-                    allow_cancel = market.get('allow_cancel', True) and (
-                        market.get('market_permission') or {}).get('can_cancel', True)
-                    if allow_cancel:
-                        for order in reversed(outstanding):
-                            if not order.get('terminal_conflict') and (
-                                request := self.cancel(
-                                    order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time,
-                                )
-                            ):
-                                effects.append(request)
+                    effects.extend(self._plan_owned_cancellations(
+                        state, outstanding, excess_qty=accounting.pending_qty, permitted=allow_cancel(market),
+                        wall_time=wall_time, mono_time=mono_time,
+                    ))
                     diag.observe_block(
                         block_key, active=needed > 0, contract_id=contract_id,
                         position_id=position['id'], effect=effect, reason=stop_reason,
@@ -2172,7 +2025,7 @@ class ExplicitOrderController:
                 )
             if can_reprice:
                 for order in outstanding:
-                    pending = order['original_qty'] - order['filled_qty']
+                    pending = order_risk(order).reservation_qty
                     current = Decimal(order['limit_price'])
                     proposed = Decimal(desired)
                     worse = proposed > current if order['direction'] == 'BUY' else proposed < current
@@ -2211,8 +2064,8 @@ class ExplicitOrderController:
                         block_key, active=needed > 0, contract_id=contract_id,
                         position_id=position['id'], effect=effect, reason='NO_LEGAL_PRICE',
                         detail='TICK_OR_LIMIT_INVALID', needed_qty=needed)
-            if (not proven_position or desired is None or accounting.cancel_pending_children
-                    or accounting.uncertain_children or repricing):
+            if (not proven_position or desired is None or repricing
+                    or opening and (accounting.cancel_pending_children or accounting.uncertain_children)):
                 if proven_position and desired is not None and needed > 0:
                     if accounting.uncertain_children:
                         diag.observe_block(
@@ -2264,7 +2117,7 @@ class ExplicitOrderController:
                 cross_day_resolved_exit = (
                     rolled_exit
                     and bool(old.get('cross_day_manual_resolution'))
-                    and terminal(old)
+                    and execution_resolved(old)
                 )
                 newer_target = not opening and position.get('exit_revision', 0) > old.get('exit_revision', 0)
                 local_retry = self._retry_unsent_open(old, market) if opening else self._retry_unsent_exit(old, market, newer_target)
@@ -2353,7 +2206,12 @@ class ExplicitOrderController:
                         int(position.get('target_revision', 1)),
                     )
             else:
-                routes = self._reduction_routes(state, position, market, needed)
+                close_direction = 'SELL' if position['direction'] == 'LONG' else 'BUY'
+                if any(external_may_cross(order, close_direction, desired)
+                       for order in market.get('external_order_reservations', ())):
+                    routes, route_reason = [], 'EXTERNAL_ORDER_PRICE_CONFLICT'
+                else:
+                    routes, route_reason = self._reduction_routes_with_reason(state, position, market, needed)
                 if routes:
                     diag.observe_block(block_key, active=False, contract_id=contract_id,
                                        position_id=position['id'], effect=effect)
@@ -2364,7 +2222,6 @@ class ExplicitOrderController:
                     effects.append(self.new_order(state, position, market, effect,
                                                   min(route['quantity'], maximum), desired, route['native_offset']))
                 else:
-                    _, route_reason = self._reduction_routes_with_reason(state, position, market, needed)
                     position['execution_reason'] = 'REDUCTION_ROUTE_UNAVAILABLE'
                     diag.observe_block(
                         block_key, active=True, contract_id=contract_id,
@@ -2375,64 +2232,17 @@ class ExplicitOrderController:
         return effects
 
     def plan(self, state, row, market, wall_time, *, mono_time=None):
-        if row.get('position') is not None:
-            row['position'].pop('execution_reason', None)
-        maintenance, can_price = self.plan_maintenance(
-            state, row, market, wall_time=wall_time, mono_time=mono_time,
-        )
-        contract_id = market['contract_id']
-        diag = self._diag()
-        pos = row.get('position')
-        allow_any = (market.get('allow_new_order', True)
-                     or market.get('allow_new_entry', False)
-                     or market.get('allow_protective_exit', False))
-        if pos is not None:
-            pending_needed = {
-                eff: self.target_accounting(state, pos, eff).needed_qty
-                for eff in ('OPEN', 'REDUCE')
-            }
-            if can_price and market.get('tick') is None and any(pending_needed.values()):
-                pos['execution_reason'] = 'NO_LEGAL_PRICE'
-                diag.observe_block(
-                    ('plan_gate', contract_id), active=True, contract_id=contract_id,
-                    position_id=pos['id'], reason='NO_LEGAL_PRICE', detail='TICK_MISSING',
-                    open_needed=pending_needed['OPEN'], reduce_needed=pending_needed['REDUCE'])
-            elif not can_price and any(pending_needed.values()):
-                diag.observe_block(
-                    ('plan_gate', contract_id), active=True, contract_id=contract_id,
-                    position_id=pos['id'], reason='MAINTENANCE_GATE_BLOCKED',
-                    detail='PRIOR_OR_CONFLICT_OR_DAY_ROLLOVER',
-                    open_needed=pending_needed['OPEN'], reduce_needed=pending_needed['REDUCE'])
-            elif can_price and not allow_any and any(pending_needed.values()):
-                diag.observe_block(
-                    ('plan_gate', contract_id), active=True, contract_id=contract_id,
-                    position_id=pos['id'], reason='ORDER_POLICY_DISALLOWED',
-                    detail='ALLOW_NEW_ORDER_FALSE',
-                    open_needed=pending_needed['OPEN'], reduce_needed=pending_needed['REDUCE'])
-            else:
-                diag.observe_block(('plan_gate', contract_id), active=False,
-                                   contract_id=contract_id, position_id=pos['id'])
-        else:
-            diag.observe_block(('plan_gate', contract_id), active=False, contract_id=contract_id)
-            for eff in ('OPEN', 'REDUCE'):
-                diag.observe_block(('controller', contract_id, eff), active=False, contract_id=contract_id)
-        if can_price and market.get('tick') is not None and allow_any:
-            maintenance.extend(self.plan_priced_effects(state, row, market, wall_time, mono_time=mono_time))
-        elif pos is not None:
-            self._observe_algo_market_pause(state, pos, market)
-        if can_price and not row.get('detached_positions'):
-            self.settle(state, row)
-        return maintenance
+        return plan_execution_round(self, state, (SymbolExecution(row, market, wall_time, mono_time),))
 
     def settle(self, state, row):
         position = row['position']
-        if position is None or row.get('native_conflicts') or 'close_request_at' in position:
+        if position is None or row.get('native_conflicts') or row.get('detached_positions') or 'close_request_at' in position:
             return
         if position['owned'] == 0 and position['entry_stopped'] and not position['children']:
             row['position'] = None
             return
         if (position['owned'] == 0 and position['children']
-                and all(terminal(order) for order in self.child_orders(state, position))):
+                and all(execution_resolved(order) for order in self.child_orders(state, position))):
             opens = self.child_orders(state, position, 'OPEN')
             retryable_open_unsent = (
                 opens and not position['entry_filled'] and not position['entry_stopped']
@@ -2440,7 +2250,7 @@ class ExplicitOrderController:
                 and opens[-1].get('local_send_rejection', {}).get('rejection_reason') in self._RETRYABLE_UNSENT_OPEN_REASONS)
             if not retryable_open_unsent and (
                     position['entry_filled'] or position['entry_stopped'] or
-                    opens[-1]['cancel_reason'] != 'REPRICE' or opens[-1]['broker_state'] != 'CANCELLED'):
+                    not opens or opens[-1]['cancel_reason'] != 'REPRICE' or opens[-1]['broker_state'] != 'CANCELLED'):
                 if position.get('gap_exit', {}).get('day_stop'):
                     row['day_stop'] = True
                 state['retired_positions'][position['id']] = position
@@ -2553,41 +2363,17 @@ class ExplicitOrderController:
         rec = cancels.get(native_id)
         prior_status = None
         if rec is not None:
-            if rec.get('cancel_status') == 'SEND_POSSIBLE':
+            status = rec.get('cancel_status')
+            if (status == 'SEND_POSSIBLE' or self._is_cancel_risk_blocked(rec)
+                    or int(rec.get('cancel_failure_count') or 0) >= 3):
                 return None
-            if self._is_cancel_risk_blocked(rec):
-                return None
-            fail_count = int(rec.get('cancel_failure_count') or 0)
-            if fail_count >= 3:
-                return None
-            if rec.get('cancel_status') in {'CALL_RETURNED', 'UNKNOWN'}:
-                if mono_time is None and wall_time is None:
+            if status in PENDING_CANCEL:
+                if not cancel_retry_due(
+                    rec, diag=self._diag(), contract_id=ext_order['contract_id'], identity=native_id,
+                    external=True, wall_time=wall_time, mono_time=mono_time,
+                ):
                     return None
-                elapsed = self._cancel_elapsed_seconds(rec, mono_time=mono_time, wall_time=wall_time)
-                if elapsed is None:
-                    if mono_time is not None and rec.get('cancel_throttled_mono_s') is None:
-                        rec['cancel_throttled_mono_s'] = str(float(mono_time))
-                    elif wall_time is not None and rec.get('cancel_requested_at') is None:
-                        rec['cancel_requested_at'] = str(float(wall_time))
-                    return None
-                if elapsed < self._CANCEL_RETRY_INTERVAL_SECONDS:
-                    return None
-                attempt = int(rec.get('cancel_attempt') or 1)
-                if attempt >= self._MAX_CANCEL_ATTEMPTS:
-                    self._diag().emit_transition(
-                        ('ext_cancel_timeout', native_id),
-                        attempt,
-                        'ORDER_CANCEL_TIMEOUT_EXHAUSTED',
-                        level=logging.WARNING,
-                        contract_id=ext_order['contract_id'],
-                        native_order_id=native_id,
-                        attempt=attempt,
-                        cancel_status=rec.get('cancel_status'),
-                    )
-                    if (attempt >= self._MAX_CANCEL_TOTAL_ATTEMPTS
-                            or elapsed < self._CANCEL_RECOVERY_PROBE_INTERVAL_SECONDS):
-                        return None
-                prior_status = rec['cancel_status']
+                prior_status = status
         seq = (0 if rec is None else int(rec.get('cancel_seq', rec.get('cancel_attempt', 0)))) + 1
         fail_count = 0 if rec is None else int(rec.get('cancel_failure_count') or 0)
         next_attempt = (0 if rec is None else int(rec.get('cancel_attempt') or 0)) + 1
@@ -2685,27 +2471,17 @@ class ExplicitOrderController:
             cid = market['contract_id']
             perm_by_cid[cid] = market.get('market_permission') or infer_offline_market_permission(
                 market, wall_iso, clock_unverified=bool(state.get('clock_recovery_required')))
-        active_conv_cids = {
-            order['contract_id']
-            for order in state['orders'].values()
-            if order.get('convergence_order') and not terminal(order)
-        }
-        for cid in sorted(active_conv_cids):
-            perm = perm_by_cid.get(cid)
-            if perm is None:
-                continue
-            effects.extend(self._retry_stale_cancellations(
-                state, cid, allow_cancel=bool(perm.get('can_cancel', False)),
-                wall_time=wall_time, mono_time=mono_time, convergence=True,
+        for cid, perm in perm_by_cid.items():
+            orders = [
+                order for order in state['orders'].values()
+                if order.get('convergence_order') and order['contract_id'] == cid
+                and not execution_resolved(order)
+            ]
+            effects.extend(self._plan_owned_cancellations(
+                state, orders, excess_qty=sum(order_risk(order).reservation_qty for order in orders),
+                permitted=bool(perm.get('can_cancel')), wall_time=wall_time, mono_time=mono_time,
+                reason='USER_STOPPED',
             ))
-        for order in state['orders'].values():
-            if not order.get('convergence_order') or terminal(order):
-                continue
-            perm = perm_by_cid.get(order['contract_id'])
-            if perm is None or not perm.get('can_cancel', False):
-                continue
-            if req := self.cancel(order, 'USER_STOPPED', wall_time=wall_time, mono_time=mono_time):
-                effects.append(req)
         return effects
 
     def plan_convergence(self, state, configured_markets, unconfigured_markets, non_strategy_orders, wall_time,
@@ -2760,16 +2536,13 @@ class ExplicitOrderController:
                         'volume_left': ext_order.get('volume_left'),
                     })
 
-        separated_exchanges = {'SHFE', 'INE'}
         all_orders = list(state['orders'].values())
         for cid, market, is_configured in all_targets:
             perm = perm_by_cid[cid]
             pos = state['symbols'][cid]['position'] if (is_configured and cid in state['symbols']) else None
             pos_orders = self.child_orders(state, pos) if pos is not None else ()
             target_long, target_short = effective_position_target(
-                pos, orders=pos_orders, terminal=terminal)
-            owned_long = pos['owned'] if (pos is not None and pos['direction'] == 'LONG') else 0
-            owned_short = pos['owned'] if (pos is not None and pos['direction'] == 'SHORT') else 0
+                pos, orders=pos_orders)
             actual_long = int(market.get('long_qty') or 0)
             actual_short = int(market.get('short_qty') or 0)
             # Desired-based excess/deficit for unified Account vs Desired reporting.
@@ -2780,13 +2553,21 @@ class ExplicitOrderController:
             # Convergence only closes holdings above strategy-owned quantity and
             # above active strategy target (e.g. when broker position snapshot
             # leads fill facts during an in-flight open).
-            conv_excess_long = min(excess_long, max(0, actual_long - owned_long))
-            conv_excess_short = min(excess_short, max(0, actual_short - owned_short))
             conv_orders = [
                 o for o in all_orders
-                if o.get('convergence_order') and o['contract_id'] == cid and not terminal(o)
+                if o.get('convergence_order') and o['contract_id'] == cid and not execution_resolved(o)
             ]
-            pending_summary = contract_pending_summary(all_orders, cid, terminal)
+            pending_summary = contract_pending_summary(all_orders, cid)
+            row = state['symbols'].get(cid, {})
+            owned_positions = ([pos] if pos is not None else []) + [
+                state['retired_positions'][position_id] for position_id in row.get('detached_positions', ())
+            ]
+            # A snapshot can lead an opening TRADE. Convergence cannot claim
+            # lots that may still belong to that opening or a detached cycle.
+            conv_excess_long = min(excess_long, max(0, actual_long - pending_summary['open_long'] - sum(
+                p['owned'] for p in owned_positions if p['direction'] == 'LONG')))
+            conv_excess_short = min(excess_short, max(0, actual_short - pending_summary['open_short'] - sum(
+                p['owned'] for p in owned_positions if p['direction'] == 'SHORT')))
             has_ext = cid in ext_by_contract
             perm_meta = {
                 'market_phase': perm.get('market_phase'),
@@ -2811,11 +2592,10 @@ class ExplicitOrderController:
                 'pending_close_long': pending_summary['close_long'],
                 'pending_close_short': pending_summary['close_short'],
             }
-            sync_pending = bool((state.get('sync_pending_by_contract') or {}).get(cid))
-            if market.get('position_known') is False or sync_pending:
+            if market.get('position_known') is False or row.get('native_conflicts'):
                 defer_reason = (
-                    'SYNCHRONIZE_PENDING_CHILDREN_MISSING'
-                    if sync_pending
+                    'NATIVE_POSITION_CONFLICT'
+                    if row.get('native_conflicts')
                     else 'POSITION_FACTS_UNAVAILABLE'
                 )
                 statuses[cid] = {
@@ -2833,64 +2613,35 @@ class ExplicitOrderController:
                 })
                 continue
 
-            stale_conv_cancels = self._retry_stale_cancellations(
-                state, cid, allow_cancel=bool(perm.get('can_cancel', False)),
-                wall_time=wall_time, mono_time=mono_time, convergence=True,
-            )
-            for req in stale_conv_cancels:
-                effects.append(req)
-                events.append({
-                    'event': 'CONVERGENCE_ACTION',
-                    'contract_id': cid,
-                    'action': 'RETRY_STALE_CONVERGENCE_CANCEL',
-                    'child_order_id': req['child_order_id'],
-                    'native_order_id': req.get('native_order_id'),
-                    'cancel_attempt': req.get('cancel_attempt'),
-                })
-
-            # Always check active convergence orders FIRST — even when conv_excess == 0 —
-            # so redundant working close orders are cancelled promptly before alignment.
             excess_cancel_status = None
             excess_cancel_wait = None
             for pos_side, conv_excess in (('LONG', conv_excess_long), ('SHORT', conv_excess_short)):
-                side_orders = [o for o in conv_orders if o.get('convergence_side') == pos_side]
-                if not side_orders:
-                    continue
-                side_pending = sum(max(0, o['original_qty'] - o['filled_qty']) for o in side_orders)
-                if side_pending <= conv_excess:
-                    continue
-                uncertain_side = [
-                    o['child_order_id'] for o in side_orders
-                    if o['send_state'] in {'SEND_POSSIBLE', 'UNKNOWN'}
-                    or o.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
-                ]
-                if uncertain_side:
-                    excess_cancel_status = (
-                        'SEND_RESULT_UNKNOWN'
-                        if any(o['send_state'] in {'SEND_POSSIBLE', 'UNKNOWN'} for o in side_orders)
-                        else 'CANCELLING_EXCESS_CLOSE'
-                    )
-                    continue
-                if perm.get('can_cancel', False):
-                    over = side_pending - conv_excess
-                    for order in reversed(side_orders):
-                        if req := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time):
-                            effects.append(req)
-                            events.append({
-                                'event': 'CONVERGENCE_ACTION',
-                                'contract_id': cid,
-                                'action': 'CANCEL_EXCESS_CONVERGENCE_CLOSE',
-                                'side': pos_side,
-                                'child_order_id': order['child_order_id'],
-                                'native_order_id': order.get('native_id'),
-                            })
-                        over -= max(0, order['original_qty'] - order['filled_qty'])
-                        if over <= 0:
-                            break
-                    excess_cancel_status = 'CANCELLING_EXCESS_CLOSE'
-                else:
-                    excess_cancel_status = self._convergence_deferred_status(perm)
-                    excess_cancel_wait = perm.get('wait_reason')
+                side_orders = [order for order in conv_orders if order.get('convergence_side') == pos_side]
+                risks = [order_risk(order) for order in side_orders]
+                over = sum(risk.reservation_qty for risk in risks) - conv_excess
+                requests = self._plan_owned_cancellations(
+                    state, side_orders, excess_qty=over, permitted=bool(perm.get('can_cancel')),
+                    wall_time=wall_time, mono_time=mono_time,
+                )
+                for request in requests:
+                    effects.append(request)
+                    events.append({
+                        'event': 'CONVERGENCE_ACTION',
+                        'contract_id': cid,
+                        'action': 'CANCEL_EXCESS_CONVERGENCE_CLOSE',
+                        'side': pos_side,
+                        'child_order_id': request['child_order_id'],
+                        'native_order_id': request['native_order_id'],
+                        'cancel_attempt': request.get('cancel_attempt'),
+                    })
+                if over > 0:
+                    if not perm.get('can_cancel'):
+                        excess_cancel_status = self._convergence_deferred_status(perm)
+                        excess_cancel_wait = perm.get('wait_reason')
+                    elif any(risk.send_uncertain for risk in risks) and not requests:
+                        excess_cancel_status = 'SEND_RESULT_UNKNOWN'
+                    else:
+                        excess_cancel_status = 'CANCELLING_EXCESS_CLOSE'
 
             if conv_excess_long == 0 and conv_excess_short == 0 and not has_ext:
                 if excess_cancel_status is not None:
@@ -2917,40 +2668,16 @@ class ExplicitOrderController:
                     **perm_meta,
                 }
                 continue
-            if has_ext:
-                if not perm.get('can_cancel', False):
-                    defer_status = self._convergence_deferred_status(perm)
-                    defer_reason = perm.get('wait_reason') or 'DEFERRED_CANCEL_DISALLOWED'
-                    statuses[cid] = {
-                        'configured': is_configured,
-                        'status': defer_status,
-                        'wait_reason': defer_reason,
-                        'failure_count': 0,
-                        **qty_meta,
-                        **perm_meta,
-                    }
-                    events.append({
-                        'event': 'CONVERGENCE_DEFERRED',
-                        'contract_id': cid,
-                        'reason': defer_reason,
-                        'market_phase': perm.get('market_phase'),
-                        'pending_orders': len(ext_by_contract[cid]),
-                    })
-                else:
-                    statuses[cid] = {
-                        'configured': is_configured,
-                        'status': 'CANCELLING_NON_STRATEGY_ORDERS',
-                        'wait_reason': 'WAITING_NON_STRATEGY_CANCEL',
-                        'failure_count': 0,
-                        **qty_meta,
-                        **perm_meta,
-                    }
-                    events.append({
-                        'event': 'CONVERGENCE_DEFERRED',
-                        'contract_id': cid,
-                        'reason': 'WAITING_NON_STRATEGY_CANCEL',
-                        'pending_orders': len(ext_by_contract[cid]),
-                    })
+            if has_ext and not conv_excess_long and not conv_excess_short:
+                statuses[cid] = {
+                    'configured': is_configured,
+                    'status': 'CANCELLING_NON_STRATEGY_ORDERS' if perm.get('can_cancel')
+                    else self._convergence_deferred_status(perm),
+                    'wait_reason': 'WAITING_NON_STRATEGY_CANCEL' if perm.get('can_cancel') else perm.get('wait_reason'),
+                    'failure_count': 0,
+                    **qty_meta,
+                    **perm_meta,
+                }
                 continue
 
             ticks = market.get('ticks') or ()
@@ -2975,16 +2702,6 @@ class ExplicitOrderController:
                 })
                 continue
 
-            owned_today_bucket = owned_hist_bucket = 0
-            if pos is not None and pos['owned'] > 0:
-                try:
-                    pb = self.position_buckets(state, pos, cid)
-                    owned_today_bucket = int(pb.get('today', 0))
-                    owned_hist_bucket = int(pb.get('historical', 0))
-                except TraderError:
-                    owned_today_bucket = pos['owned']
-                    owned_hist_bucket = 0
-
             contract_status = excess_cancel_status or 'CONVERGING'
             contract_wait_reason = excess_cancel_wait
             contract_failures = 0
@@ -2994,13 +2711,6 @@ class ExplicitOrderController:
                     continue
                 side_orders = [o for o in conv_orders if o.get('convergence_side') == pos_side]
                 close_dir = 'SELL' if pos_side == 'LONG' else 'BUY'
-                # Unified non-terminal close orders for this contract/side (strategy + convergence + UNKNOWN/CancelPending).
-                all_side_close = [
-                    o for o in state['orders'].values()
-                    if o.get('contract_id') == cid and o.get('effect') == 'REDUCE'
-                    and o.get('direction') == close_dir and not terminal(o)
-                ]
-                strat_side_close = [o for o in all_side_close if not o.get('convergence_order')]
                 desired, price_reason = self._convergence_close_price(market, pos_side)
                 if desired is None:
                     contract_status = price_reason
@@ -3014,25 +2724,21 @@ class ExplicitOrderController:
                     })
                     continue
 
-                uncertain = [
-                    o['child_order_id'] for o in side_orders
-                    if o['send_state'] in {'SEND_POSSIBLE', 'UNKNOWN'}
-                    or o.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
-                ]
-                pending_qty = sum(max(0, o['original_qty'] - o['filled_qty']) for o in side_orders)
+                risks = [order_risk(order) for order in side_orders]
+                pending_qty = sum(risk.reservation_qty for risk in risks)
                 if pending_qty > excess_qty:
-                    if uncertain:
-                        contract_status = (
-                            'SEND_RESULT_UNKNOWN'
-                            if any(o['send_state'] in {'SEND_POSSIBLE', 'UNKNOWN'} for o in side_orders)
-                            else 'CANCELLING_EXCESS_CLOSE'
-                        )
-                    else:
-                        contract_status = excess_cancel_status or 'CANCELLING_EXCESS_CLOSE'
+                    continue
+                uncertain = any(risk.reservation_qty and (risk.send_uncertain or risk.cancel_pending or risk.fact_conflict)
+                                for risk in risks)
+                if any(
+                    external_may_cross(order, close_dir, desired) for order in ext_by_contract.get(cid, ())
+                ):
+                    contract_status = 'CANCELLING_NON_STRATEGY_ORDERS'
+                    contract_wait_reason = 'WAITING_NON_STRATEGY_CANCEL'
                     continue
 
                 repricing = False
-                if not uncertain and perm.get('can_cancel', False) and perm.get('continuous_matching', False):
+                if perm.get('can_cancel', False) and perm.get('continuous_matching', False):
                     for order in side_orders:
                         if order.get('native_id') is None or order['broker_state'] != 'ALIVE':
                             continue
@@ -3042,73 +2748,53 @@ class ExplicitOrderController:
                         if worse and (req := self.cancel(order, 'REPRICE', wall_time=wall_time, mono_time=mono_time)):
                             effects.append(req)
                             repricing = True
-                if uncertain or repricing:
-                    contract_status = 'SEND_RESULT_UNKNOWN' if uncertain else 'REPRICING'
+                if repricing:
+                    contract_status = 'REPRICING'
                     continue
 
                 needed = max(0, excess_qty - pending_qty)
                 if needed <= 0:
-                    contract_status = 'CONVERGING_FILL_PENDING'
+                    contract_status = 'SEND_RESULT_UNKNOWN' if uncertain else 'CONVERGING_FILL_PENDING'
                     continue
 
-                side_key = pos_side.lower()
-                actual_side_qty = actual_long if pos_side == 'LONG' else actual_short
-                owned_side_qty = owned_long if pos_side == 'LONG' else owned_short
-                m_today = int(market.get(f'{side_key}_today', actual_side_qty))
-                m_hist = int(market.get(f'{side_key}_historical', 0))
-                res_today = owned_today_bucket if (pos is not None and pos['direction'] == pos_side) else 0
-                res_hist = owned_hist_bucket if (pos is not None and pos['direction'] == pos_side) else 0
-                strat_today = sum(
-                    max(0, o['original_qty'] - o['filled_qty'])
-                    for o in strat_side_close if o.get('native_offset') == 'CLOSETODAY'
+                budget_market = market | {'external_order_reservations': ext_by_contract.get(cid, ())}
+                budget = close_budget(
+                    market=budget_market, orders=state['orders'].values(), direction=pos_side,
+                    trading_day=state['trading_day'],
                 )
-                strat_hist = sum(
-                    max(0, o['original_qty'] - o['filled_qty'])
-                    for o in strat_side_close if o.get('native_offset') != 'CLOSETODAY'
-                )
-                all_today = sum(
-                    max(0, o['original_qty'] - o['filled_qty'])
-                    for o in all_side_close if o.get('native_offset') == 'CLOSETODAY'
-                )
-                all_hist = sum(
-                    max(0, o['original_qty'] - o['filled_qty'])
-                    for o in all_side_close if o.get('native_offset') != 'CLOSETODAY'
-                )
-                keep_today = max(0, res_today - strat_today)
-                keep_hist = max(0, res_hist - strat_hist)
-                free_today = max(0, m_today - all_today - keep_today)
-                free_hist = max(0, m_hist - all_hist - keep_hist)
-                if free_today + free_hist < needed:
-                    keep_total = max(0, owned_side_qty - (strat_today + strat_hist))
-                    rem_total = max(0, m_today + m_hist - (all_today + all_hist) - keep_total)
-                    needed = min(needed, rem_total) if rem_total > 0 else 0
-                if needed <= 0:
+                same_side = [p for p in owned_positions if p['direction'] == pos_side and p['owned']]
+                try:
+                    if budget.separated:
+                        owner_buckets = {p['id']: self.position_buckets(state, p, cid) for p in same_side}
+                        free_today = budget.available('CLOSETODAY', owned_buckets={
+                            identity: lots['today'] for identity, lots in owner_buckets.items()
+                        })
+                        free_hist = budget.available('CLOSE', owned_buckets={
+                            identity: lots['historical'] for identity, lots in owner_buckets.items()
+                        })
+                    else:
+                        free_today = 0
+                        free_hist = budget.available('CLOSE', owned_buckets={p['id']: p['owned'] for p in same_side})
+                except TraderError as error:
+                    if error.code not in {'E_OWNERSHIP', 'E_FACT_BARRIER'}:
+                        raise
+                    free_today = free_hist = 0
+                if not (free_today or free_hist):
+                    contract_status = 'DEFERRED_FACTS_INCOMPLETE'
+                    contract_wait_reason = 'CLOSE_BUDGET_EXHAUSTED'
+                    events.append({
+                        'event': 'CONVERGENCE_DEFERRED',
+                        'contract_id': cid,
+                        'side': pos_side,
+                        'reason': contract_wait_reason,
+                        'needed': needed,
+                        'reserved_qty': sum(item.quantity for item in budget.reservations),
+                    })
                     continue
-
                 min_qty = int(market.get('min_order_qty', 1))
                 max_qty = int(market.get('max_order_qty', 2_147_483_647))
-                is_sep = cid.split('.')[0] in separated_exchanges
-                if is_sep:
-                    if free_hist > 0:
-                        offset = 'CLOSE'
-                        send_qty = min(needed, free_hist, max_qty)
-                    elif free_today > 0:
-                        offset = 'CLOSETODAY'
-                        send_qty = min(needed, free_today, max_qty)
-                    else:
-                        contract_status = 'DEFERRED_FACTS_INCOMPLETE'
-                        contract_wait_reason = 'CLOSE_BUCKET_UNPROVED'
-                        events.append({
-                            'event': 'CONVERGENCE_DEFERRED',
-                            'contract_id': cid,
-                            'side': pos_side,
-                            'reason': 'CLOSE_BUCKET_UNPROVED',
-                            'needed': needed,
-                        })
-                        continue
-                else:
-                    offset = 'CLOSE'
-                    send_qty = min(needed, max_qty)
+                offset = 'CLOSE' if free_hist else 'CLOSETODAY'
+                send_qty = min(needed, free_hist or free_today, max_qty)
                 if send_qty < min_qty:
                     contract_status = 'DEFERRED_BELOW_MIN_QTY'
                     contract_wait_reason = 'BELOW_MIN_ORDER_QTY'
@@ -3132,7 +2818,7 @@ class ExplicitOrderController:
                     if o.get('convergence_order') and o['contract_id'] == cid
                     and o.get('convergence_side') == pos_side
                     and o.get('native_trading_day') == state['trading_day']
-                    and terminal(o)
+                    and execution_resolved(o)
                 ]
                 recent_failures = []
                 for prev in side_history:
@@ -3257,7 +2943,7 @@ class ExplicitOrderController:
                     'configured': is_configured,
                 })
 
-            post_pending = contract_pending_summary(state['orders'].values(), cid, terminal)
+            post_pending = contract_pending_summary(state['orders'].values(), cid)
             statuses[cid] = {
                 'configured': is_configured,
                 'status': contract_status,
