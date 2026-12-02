@@ -243,6 +243,61 @@ class ExplicitOrderController:
             self._diagnostics = tracker
         return tracker
 
+    @staticmethod
+    def _disarm_all_entries(state) -> None:
+        """Globally disarm new entries and stop remaining open targets across every active contract."""
+        state['running'] = False
+        for sym_row in (state.get('symbols') or {}).values():
+            pos = None if sym_row is None else sym_row.get('position')
+            if pos is not None:
+                pos.update(entry_stopped=True, preserve_open_on_stop=False)
+
+    def _supersede_manual_resolution(
+        self,
+        state,
+        order,
+        *,
+        fact_kind: str,
+        native_id: str,
+        source: str | None = None,
+    ) -> None:
+        """Invalidate prior cross-day manual resolution when real broker evidence arrives.
+
+        Restores cancel lifecycle state conservatively and globally disarms remaining opens
+        across all contracts while keeping protective exits and risk-reducing cancels active.
+        """
+        resolution = order.get('cross_day_manual_resolution')
+        if not isinstance(resolution, dict):
+            return
+        flag_key = 'superseded_by_broker_presence' if fact_kind == 'BROKER_PRESENCE' else 'superseded_by_native'
+        if resolution.get(flag_key):
+            return
+        resolution[flag_key] = True
+        if fact_kind != 'BROKER_PRESENCE':
+            resolution['superseded_by_kind'] = fact_kind
+            resolution['superseded_native_order_id'] = native_id
+        # Restore cancel lifecycle so an order revived as ALIVE can still be cancelled or retried.
+        if order.get('cancel_status') == 'NOT_NEEDED':
+            if 'prior_cancel_status' in resolution:
+                restored_cancel = resolution['prior_cancel_status']
+            elif order.get('cancel_seq') or order.get('cancel_attempt'):
+                restored_cancel = 'UNKNOWN'
+            else:
+                restored_cancel = None
+            order['cancel_status'] = restored_cancel
+            resolution['cancel_status_restored'] = True
+        self._disarm_all_entries(state)
+        payload = {
+            'child_order_id': order['child_order_id'],
+            'contract_id': order['contract_id'],
+            'native_order_id': native_id,
+            'fact_kind': fact_kind,
+            'command_id': resolution.get('command_id'),
+        }
+        if source is not None:
+            payload['source'] = source
+        self.journal.event('CROSS_DAY_MANUAL_RESOLUTION_SUPERSEDED', payload)
+
     def record_broker_presence(self, state, observations, *, frame):
         """Persist positive broker existence evidence into the current boot Journal."""
         for obs in observations or ():
@@ -289,21 +344,13 @@ class ExplicitOrderController:
                 'sequence': frame['sequence'],
             }
             order['broker_presence_observed'] = record
-            resolution = order.get('cross_day_manual_resolution')
-            if isinstance(resolution, dict) and not resolution.get('superseded_by_broker_presence'):
-                resolution['superseded_by_broker_presence'] = True
-                state['running'] = False
-                row = state['symbols'].get(order['contract_id'])
-                if row is not None and row.get('position') is not None:
-                    row['position'].update(entry_stopped=True, preserve_open_on_stop=False)
-                self.journal.event('CROSS_DAY_MANUAL_RESOLUTION_SUPERSEDED', {
-                    'child_order_id': child_id,
-                    'contract_id': order['contract_id'],
-                    'native_order_id': native_id,
-                    'fact_kind': 'BROKER_PRESENCE',
-                    'source': source,
-                    'command_id': resolution.get('command_id'),
-                })
+            self._supersede_manual_resolution(
+                state,
+                order,
+                fact_kind='BROKER_PRESENCE',
+                native_id=native_id,
+                source=source,
+            )
             self.journal.event('ORDER_BROKER_PRESENCE_OBSERVED', {
                 'child_order_id': child_id,
                 'contract_id': order['contract_id'],
@@ -456,42 +503,62 @@ class ExplicitOrderController:
             broker_pos = broker_positions_by_contract.get(contract_id)
             if not isinstance(broker_pos, dict) or broker_pos.get('position_known') is False:
                 raise TraderError('E_DSV_SYNC', f'Broker position for {contract_id} is currently unknown')
-            row = state['symbols'].get(contract_id)
-            position = None if row is None else row.get('position')
-            if position is not None:
-                own_key = 'long_qty' if position['direction'] == 'LONG' else 'short_qty'
-                actual_qty = quantity(broker_pos.get(own_key, 0))
-                internal_owned = int(position.get('owned') or 0)
-                buckets = self.position_buckets(state, position, contract_id)
-                if sum(buckets.values()) != internal_owned:
-                    raise TraderError(
-                        'E_DSV_OWNERSHIP',
-                        f'Contract {contract_id} internal lot ledger ({sum(buckets.values())}) disagrees with owned ({internal_owned})',
-                    )
-                if actual_qty != internal_owned:
-                    raise TraderError(
-                        'E_DSV_OWNERSHIP',
-                        f'Contract {contract_id} broker position ({actual_qty}) disagrees with internal ledger ({internal_owned}); '
-                        'manual cross-day resolution forbids rewriting owned quantity',
-                    )
+            resolved_broker_qty = None
+            if order.get('convergence_order'):
+                conv_side = order.get('convergence_side')
+                if conv_side not in {'LONG', 'SHORT'}:
+                    conv_side = 'SHORT' if order['direction'] == 'BUY' else 'LONG'
+                side_key = 'long_qty' if conv_side == 'LONG' else 'short_qty'
+                if side_key not in broker_pos or broker_pos[side_key] is None:
+                    raise TraderError('E_DSV_SYNC', f'Broker position side {side_key} for {contract_id} is unavailable')
+                # Convergence orders reduce unowned/excess broker inventory and carry no strategy lot ledger.
+                # Releasing an unconfirmed prior-day convergence order while globally DISARMED allows
+                # plan_convergence() to recompute fresh excess directly from true live broker positions.
+                resolved_broker_qty = quantity(broker_pos[side_key])
             else:
-                order_is_long = (order['direction'] == 'BUY') == (order['effect'] == 'OPEN')
-                side_key = 'long_qty' if order_is_long else 'short_qty'
-                actual_qty = quantity(broker_pos.get(side_key, 0))
-                if actual_qty != 0:
-                    raise TraderError(
-                        'E_DSV_OWNERSHIP',
-                        f'Contract {contract_id} broker position ({actual_qty}) disagrees with flat internal ledger (0); '
-                        'manual cross-day resolution forbids hiding unbooked broker positions',
-                    )
-            targets.append((child_id, order))
+                row = state['symbols'].get(contract_id)
+                position = None if row is None else row.get('position')
+                if position is not None:
+                    own_key = 'long_qty' if position['direction'] == 'LONG' else 'short_qty'
+                    if own_key not in broker_pos or broker_pos[own_key] is None:
+                        raise TraderError('E_DSV_SYNC', f'Broker position side {own_key} for {contract_id} is unavailable')
+                    actual_qty = quantity(broker_pos[own_key])
+                    resolved_broker_qty = actual_qty
+                    internal_owned = int(position.get('owned') or 0)
+                    buckets = self.position_buckets(state, position, contract_id)
+                    if sum(buckets.values()) != internal_owned:
+                        raise TraderError(
+                            'E_DSV_OWNERSHIP',
+                            f'Contract {contract_id} internal lot ledger ({sum(buckets.values())}) disagrees with owned ({internal_owned})',
+                        )
+                    if actual_qty != internal_owned:
+                        raise TraderError(
+                            'E_DSV_OWNERSHIP',
+                            f'Contract {contract_id} broker position ({actual_qty}) disagrees with internal ledger ({internal_owned}); '
+                            'manual cross-day resolution forbids rewriting owned quantity',
+                        )
+                else:
+                    order_is_long = (order['direction'] == 'BUY') == (order['effect'] == 'OPEN')
+                    side_key = 'long_qty' if order_is_long else 'short_qty'
+                    if side_key not in broker_pos or broker_pos[side_key] is None:
+                        raise TraderError('E_DSV_SYNC', f'Broker position side {side_key} for {contract_id} is unavailable')
+                    actual_qty = quantity(broker_pos[side_key])
+                    resolved_broker_qty = actual_qty
+                    if actual_qty != 0:
+                        raise TraderError(
+                            'E_DSV_OWNERSHIP',
+                            f'Contract {contract_id} broker position ({actual_qty}) disagrees with flat internal ledger (0); '
+                            'manual cross-day resolution forbids hiding unbooked broker positions',
+                        )
+            targets.append((child_id, order, resolved_broker_qty))
 
-        state['running'] = False
+        self._disarm_all_entries(state)
         pending_map = state.get('sync_pending_by_contract') or {}
         resolved_records: list[dict] = []
-        for child_id, order in targets:
+        for child_id, order, resolved_broker_qty in targets:
             order_day = order['native_trading_day']
             contract_id = order['contract_id']
+            prior_cancel_status = order.get('cancel_status')
             record = {
                 'resolved_on_day': current_day,
                 'original_trading_day': order_day,
@@ -500,12 +567,18 @@ class ExplicitOrderController:
                 'note': resolution_note,
                 'prior_send_state': order.get('send_state'),
                 'prior_broker_state': order.get('broker_state'),
+                'prior_cancel_status': prior_cancel_status,
                 'prior_filled_qty': int(order.get('filled_qty') or 0),
                 'broker_presence_observed': False,
+                'convergence_order': bool(order.get('convergence_order')),
+                'resolved_broker_qty': resolved_broker_qty,
             }
+            if order.get('convergence_order'):
+                record['convergence_side'] = order.get('convergence_side')
+                record['baseline_broker_qty'] = order.get('baseline_broker_qty')
             order['cross_day_manual_resolution'] = record
             order.pop('local_order_id', None)
-            if order.get('cancel_status'):
+            if prior_cancel_status:
                 order['cancel_status'] = 'NOT_NEEDED'
             if contract_id in pending_map:
                 remaining = [cid for cid in pending_map[contract_id] if cid != child_id]
@@ -513,10 +586,6 @@ class ExplicitOrderController:
                     pending_map[contract_id] = remaining
                 else:
                     pending_map.pop(contract_id, None)
-            row = state['symbols'].get(contract_id)
-            position = None if row is None else row.get('position')
-            if position is not None and position['id'] == order.get('position_id'):
-                position.update(entry_stopped=True, preserve_open_on_stop=False)
             self.journal.event('CROSS_DAY_ORDER_MANUALLY_RESOLVED', {
                 'child_order_id': child_id,
                 'contract_id': contract_id,
@@ -590,22 +659,12 @@ class ExplicitOrderController:
                 continue
             native_id = _bind_native(order, fact['native_order_id'])
             order.pop('local_order_id', None)
-            resolution = order.get('cross_day_manual_resolution')
-            if isinstance(resolution, dict) and not resolution.get('superseded_by_native'):
-                resolution['superseded_by_native'] = True
-                resolution['superseded_by_kind'] = fact['kind']
-                resolution['superseded_native_order_id'] = native_id
-                state['running'] = False
-                row = state['symbols'].get(order['contract_id'])
-                if row is not None and row.get('position') is not None:
-                    row['position'].update(entry_stopped=True, preserve_open_on_stop=False)
-                self.journal.event('CROSS_DAY_MANUAL_RESOLUTION_SUPERSEDED', {
-                    'child_order_id': child_id,
-                    'contract_id': order['contract_id'],
-                    'native_order_id': native_id,
-                    'fact_kind': fact['kind'],
-                    'command_id': resolution.get('command_id'),
-                })
+            self._supersede_manual_resolution(
+                state,
+                order,
+                fact_kind=fact['kind'],
+                native_id=native_id,
+            )
             if fact['kind'] == 'ORDER':
                 if stamp := fact.get('source_time_ns'):
                     prior_stamp = order.get('native_order_time_ns')
@@ -1463,13 +1522,14 @@ class ExplicitOrderController:
         """Return the single quantity projection used by maintenance and pricing."""
         orders = self.child_orders(state, position, effect)
         if effect == 'OPEN':
+            entry_stopped = bool(position['entry_stopped']) or not bool(state.get('running', True))
             if (position['entry_stopped'] and position.get('preserve_open_on_stop')
                     and position.get('exit_target') is None):
                 pending_open = sum(max(0, int(order['original_qty']) - int(order['filled_qty']))
                                    for order in orders if not terminal(order))
                 target = min(position['quantity'], position['entry_filled'] + pending_open)
             else:
-                target = position['entry_filled'] if position['entry_stopped'] else position['quantity']
+                target = position['entry_filled'] if entry_stopped else position['quantity']
             confirmed = position['entry_filled']
         else:
             confirmed = 0
@@ -1511,7 +1571,8 @@ class ExplicitOrderController:
             status, reason = 'DONE', 'TARGET_ALREADY_COVERED'
         target_owned = position['exit_target']
         if target_owned is None:
-            target_owned = position['entry_filled'] if position['entry_stopped'] else position['quantity']
+            eff_stopped = bool(position['entry_stopped']) or not bool(state.get('running', True))
+            target_owned = position['entry_filled'] if eff_stopped else position['quantity']
         return {
             'target_id': position.get('target_id', position['id']),
             'target_revision': position.get('target_revision', 1),
@@ -1624,8 +1685,10 @@ class ExplicitOrderController:
         if position is None:
             return retry_effects, False
         children = self.child_orders(state, position)
-        if any(order['native_trading_day'] != state['trading_day'] and not terminal(order) for order in children):
-            return retry_effects, False
+        has_cross_day_open = any(
+            order['native_trading_day'] != state['trading_day'] and not terminal(order)
+            for order in children
+        )
         if any(order.get('terminal_conflict') and not terminal(order) for order in children):
             if not allow_cancel:
                 return retry_effects, False
@@ -1650,6 +1713,8 @@ class ExplicitOrderController:
                 excess -= max(0, order['original_qty'] - order['filled_qty'])
                 if excess <= 0:
                     break
+        if has_cross_day_open:
+            return effects, False
         return effects, True
 
     def _decide_algo_open(self, state, position, market, accounting, outstanding, wall_time) -> _AlgoOpenDecision:
@@ -2392,6 +2457,9 @@ class ExplicitOrderController:
             convergence_side=pos_side,
             order_source='CONVERGENCE',
         )
+        baseline_key = 'long_qty' if pos_side == 'LONG' else 'short_qty'
+        if baseline_key in market and market[baseline_key] is not None and market.get('position_known') is not False:
+            order['baseline_broker_qty'] = quantity(market[baseline_key])
         if cond_fp is not None:
             order['convergence_cond_fp'] = cond_fp
         ticks = market.get('ticks') or ()

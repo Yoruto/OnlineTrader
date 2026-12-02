@@ -796,12 +796,12 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
                     self.assertIsNone(session.snapshot()['symbols'][CONTRACT_A]['position'])
 
     def test_02b_cross_day_manual_resolution_forbids_broker_presence_and_yields_to_late_facts(self):
-        """Restricted cross-day resolution forbids broker-present orders and yields immediately to late broker facts."""
-        acct_key = 'DEV:audit-round2-cross-late'
+        """Full-chain Adapter->Runner->Journal test: broker presence veto, late trade-only, cancel restore, excess cancel."""
+        # Part A: Broker presence veto + late TRADE-ONLY (no ORDER image in api.orders!) via DsvSdkAdapter.step().
+        acct_key = 'DEV:audit-round2-cross-late-trade'
         _db, clock, api, adapter, session, _profile, _cal = self._make_env(account_key=acct_key)
         self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
 
-        # Fail close on DAY_1 -> UNKNOWN.
         api.insert_fault_hook = lambda *, symbol, offset, **_kw: (
             (_ for _ in ()).throw(RuntimeError('timeout sending close on day 1'))
             if symbol == CONTRACT_A and offset != 'OPEN'
@@ -815,9 +815,12 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
             e['child_order_id'] for e in rec['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A
         ][0]
         close_oid = adapter.order_id(close_child)
+        close_offset = session.snapshot()['orders'][close_child]['native_offset']
         api.insert_fault_hook = None
 
-        # Roll to DAY_2 with matching broker position (5 long his).
+        day1_trade_ns = int(clock.utc.timestamp()) * 10**9 + 1_000_000
+
+        # Roll to DAY_2 with matching broker position (5 long his), empty broker order/trade books.
         api.orders.clear()
         api.trades.clear()
         api.positions[CONTRACT_A].pos_long = 5
@@ -828,7 +831,7 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0, lowest=1020.0, highest=1088.0)
         adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
 
-        # Part A: If broker_presence_observed is already recorded, manual cross-day resolution MUST fail closed!
+        # If broker_presence_observed is recorded, manual cross-day resolution MUST fail closed!
         state_copy = session.snapshot()
         state_copy['orders'][close_child]['broker_presence_observed'] = {
             'native_order_id': close_oid,
@@ -846,7 +849,7 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
             )
         self.assertEqual(pres_ctx.exception.code, 'E_DSV_SYNC')
 
-        # Part B: Valid restricted cross-day resolution (actual == owned == 5), followed by a late real broker ALIVE/TRADE!
+        # Valid restricted cross-day resolution via adapter.command() -> emits Day 2 replacement close (5 lots).
         adapter.command(
             session,
             {
@@ -857,54 +860,144 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
                 'operator_confirmed': True,
             },
         )
-        self.assertTrue(terminal(session.snapshot()['orders'][close_child]))
+        snap_res = session.snapshot()
+        self.assertTrue(terminal(snap_res['orders'][close_child]))
+        day2_closes = [
+            o for o in snap_res['orders'].values()
+            if o['contract_id'] == CONTRACT_A and o['effect'] == 'REDUCE' and o['native_trading_day'] == DAY_2
+        ]
+        self.assertEqual(len(day2_closes), 1)
+        day2_close_child = day2_closes[0]['child_order_id']
+        day2_close_oid = adapter.order_id(day2_close_child)
+        # Acknowledge Day 2 replacement close as ALIVE (native order accepted on broker).
+        api.orders[day2_close_oid].insert_date_time = int(clock.utc.timestamp()) * 10**9
+        api.orders[day2_close_oid].exchange_order_id = f'ex-{day2_close_oid}'
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1045.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
 
-        # Late broker ALIVE order fact for close_child arrives -> manual resolution MUST NOT override broker fact!
-        state_live = session.snapshot()
-        close_offset = state_live['orders'][close_child]['native_offset']
-        session._controller.accept_native(
-            state_live,
-            [
-                {
-                    'kind': 'ORDER',
-                    'child_order_id': close_child,
-                    'native_order_id': close_oid,
-                    'contract_id': CONTRACT_A,
-                    'direction': 'SELL',
-                    'native_offset': close_offset,
-                    'trading_day': DAY_1,
-                    'status': 'ALIVE',
-                    'filled_qty': 0,
-                }
-            ],
+        # Late TRADE-ONLY (NO ORDER object in api.orders!) arrives for Day 1 close_child via DsvSdkAdapter.step()!
+        exchange_a, inst_a = CONTRACT_A.split('.', 1)
+        api.trades['tr-late-trade-only-1'] = SimpleNamespace(
+            trade_id='tr-late-trade-only-1',
+            order_id=close_oid,
+            exchange_id=exchange_a,
+            instrument_id=inst_a,
+            direction='SELL',
+            offset=close_offset,
+            price=1050.0,
+            volume=2,
+            trade_date_time=day1_trade_ns,
         )
-        order_after_alive = state_live['orders'][close_child]
-        self.assertFalse(terminal(order_after_alive))
-        self.assertTrue(order_after_alive['cross_day_manual_resolution']['superseded_by_native'])
-        self.assertFalse(state_live['running'])
+        api.positions[CONTRACT_A].pos_long = 3
+        api.positions[CONTRACT_A].pos_long_his = 3
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1045.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
 
-        # Late broker TRADE fill arrives on that order -> accounted via native lot ledger cleanly!
-        session._controller.accept_native(
-            state_live,
-            [
-                {
-                    'kind': 'TRADE',
-                    'child_order_id': close_child,
-                    'native_order_id': close_oid,
-                    'native_trade_id': 'tr-late-day1-1',
-                    'contract_id': CONTRACT_A,
-                    'direction': 'SELL',
-                    'native_offset': close_offset,
-                    'trading_day': DAY_1,
-                    'fill_day': DAY_1,
-                    'quantity': 2,
-                    'price': '1050',
-                }
-            ],
+        snap_after_trade = session.snapshot()
+        order_after_trade = snap_after_trade['orders'][close_child]
+        self.assertEqual(order_after_trade['send_state'], 'NATIVE_SEEN')
+        self.assertEqual(order_after_trade['filled_qty'], 2)
+        self.assertFalse(terminal(order_after_trade))
+        self.assertTrue(order_after_trade['cross_day_manual_resolution']['superseded_by_native'])
+        self.assertEqual(snap_after_trade['symbols'][CONTRACT_A]['position']['owned'], 3)
+        # Excess pending close (Day 1 remaining 3 + Day 2 5 = 8 > 3 owned) MUST trigger cancel on Day 2 close!
+        self.assertIn(day2_close_oid, api.cancel_calls)
+
+        # Part B: Revived cross-day ALIVE order restores prior cancel_status (never stuck at NOT_NEEDED) AND cancels excess!
+        acct_key_b = 'DEV:audit-round2-cross-cancel-restore'
+        _db_b, clock_b, api_b, adapter_b, session_b, _prof_b, _cal_b = self._make_env(account_key=acct_key_b)
+        self._open_and_fill(clock_b, api_b, adapter_b, session_b, CONTRACT_A)
+        # Trigger stale CALL_RETURNED close on DAY_1 (no insert_date_time yet).
+        clock_b.advance(1_000)
+        api_b.update_quote(CONTRACT_A, clock_b.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api_b.update_quote(CONTRACT_B, clock_b.utc.isoformat(), last=1055.0)
+        rec_b = adapter_b.step(session_b, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_child_b = [
+            e['child_order_id'] for e in rec_b['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A
+        ][0]
+        close_oid_b = adapter_b.order_id(close_child_b)
+        day1_order_ns_b = int(clock_b.utc.timestamp()) * 10**9
+        # Simulate prior cancel attempt (CALL_RETURNED) on Day 1 before day rollover.
+        session_b._state['orders'][close_child_b]['cancel_status'] = 'CALL_RETURNED'
+        session_b._state['orders'][close_child_b]['cancel_attempt'] = 1
+        session_b._state['orders'][close_child_b]['cancel_seq'] = 1
+        session_b._journal.save(session_b._state)
+
+        api_b.orders.clear()
+        api_b.trades.clear()
+        api_b.positions[CONTRACT_A].pos_long = 5
+        api_b.positions[CONTRACT_A].pos_long_today = 0
+        api_b.positions[CONTRACT_A].pos_long_his = 5
+        self._fast_forward(clock_b, adapter_b, f'{DAY_2}T01:10:00+00:00')
+        api_b.update_quote(CONTRACT_A, clock_b.utc.isoformat(), last=1045.0, lowest=1020.0, highest=1061.0)
+        api_b.update_quote(CONTRACT_B, clock_b.utc.isoformat(), last=1055.0, lowest=1020.0, highest=1088.0)
+        adapter_b.step(session_b, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        # Manual resolve sets cancel_status='NOT_NEEDED' and saves prior_cancel_status='CALL_RETURNED'.
+        adapter_b.command(
+            session_b,
+            {
+                'id': 'cmd-resolve-restore-cancel',
+                'action': 'RESOLVE_CROSS_DAY_ORDERS',
+                'child_order_ids': [close_child_b],
+                'expected_order_days': {close_child_b: DAY_1},
+                'operator_confirmed': True,
+            },
         )
-        self.assertEqual(state_live['orders'][close_child]['filled_qty'], 2)
-        self.assertFalse(terminal(state_live['orders'][close_child]))
-        self.assertEqual(state_live['symbols'][CONTRACT_A]['position']['owned'], 3)
+        snap_b_res = session_b.snapshot()
+        self.assertEqual(snap_b_res['orders'][close_child_b]['cancel_status'], 'NOT_NEEDED')
+        self.assertEqual(
+            snap_b_res['orders'][close_child_b]['cross_day_manual_resolution']['prior_cancel_status'],
+            'CALL_RETURNED',
+        )
+        day2_close_b = [
+            o for o in snap_b_res['orders'].values()
+            if o['contract_id'] == CONTRACT_A and o['effect'] == 'REDUCE' and o['native_trading_day'] == DAY_2
+        ][0]
+        day2_oid_b = adapter_b.order_id(day2_close_b['child_order_id'])
+        api_b.orders[day2_oid_b].insert_date_time = int(clock_b.utc.timestamp()) * 10**9
+        api_b.orders[day2_oid_b].exchange_order_id = f'ex-{day2_oid_b}'
+        clock_b.advance(1_000)
+        api_b.update_quote(CONTRACT_A, clock_b.utc.isoformat(), last=1045.0)
+        api_b.update_quote(CONTRACT_B, clock_b.utc.isoformat(), last=1055.0)
+        adapter_b.step(session_b, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        # Now late real ALIVE ORDER ack arrives for Day 1 close_child_b via adapter_b.step()!
+        orig_b = session_b.snapshot()['orders'][close_child_b]
+        api_b.orders[close_oid_b] = SimpleNamespace(
+            order_id=close_oid_b,
+            exchange_id=exchange_a,
+            instrument_id=inst_a,
+            direction=orig_b['direction'],
+            offset=orig_b['native_offset'],
+            volume_orign=orig_b['original_qty'],
+            volume_left=orig_b['original_qty'],
+            limit_price=float(orig_b['limit_price']),
+            status='ALIVE',
+            is_error=False,
+            last_msg='',
+            insert_date_time=day1_order_ns_b,
+            exchange_order_id=f'ex-late-alive-{close_oid_b}',
+            _this_session=False,
+        )
+        clock_b.advance(1_000)
+        api_b.update_quote(CONTRACT_A, clock_b.utc.isoformat(), last=1045.0)
+        api_b.update_quote(CONTRACT_B, clock_b.utc.isoformat(), last=1055.0)
+        adapter_b.step(session_b, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        snap_b_revived = session_b.snapshot()
+        revived_order = snap_b_revived['orders'][close_child_b]
+        self.assertFalse(terminal(revived_order))
+        self.assertTrue(revived_order['cross_day_manual_resolution']['superseded_by_native'])
+        # cancel_status MUST be restored from NOT_NEEDED back to prior_cancel_status (CALL_RETURNED)!
+        self.assertEqual(revived_order['cancel_status'], 'CALL_RETURNED')
+        self.assertTrue(revived_order['cross_day_manual_resolution']['cancel_status_restored'])
+        # Excess pending reduce (Day 1 5 + Day 2 5 = 10 > 5) MUST cancel Day 2 replacement close!
+        self.assertIn(day2_oid_b, api_b.cancel_calls)
 
     def test_03_reconnect_during_reconcile_probe_invalidates_absence_evidence_at_commit(self):
         """Scenario 3: TD reconnect during probe OR before commit invalidates absence evidence."""
@@ -1951,6 +2044,291 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
                         [],
                         'Must cancel resting prior-boot order before sending any new order on CONTRACT_A',
                     )
+
+    def test_14_convergence_order_cross_day_manual_recovery_and_global_disarm_consistency(self):
+        """P1 fixes: unowned convergence order cross-day recovery & global DISARMED stops other contracts' open targets."""
+        from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
+        from online_trader.runtime.instance import AccountLock, RuntimeLock
+
+        class _TestRtLock(RuntimeLock):
+            def __init__(self):
+                pass
+
+            def matches(self):
+                return True
+
+        class _TestAcctLock(AccountLock):
+            def __init__(self, key: str):
+                self._key = key
+
+            def matches(self, account_key: str):
+                return account_key == self._key
+
+        # Part A: Convergence order (unowned 5 lots long) enters UNKNOWN on DAY_1, rolls to DAY_2 with 5 lots still held.
+        acct_conv = 'DEV:audit-round2-conv-crossday'
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db_conv = Path(tmp.name) / 'conv.sqlite'
+        clock = _FaultClock(f'{DAY_1}T01:10:00+00:00')
+        api = _FaultSdkDouble((CONTRACT_A, CONTRACT_B))
+        for cid in (CONTRACT_A, CONTRACT_B):
+            api.update_quote(cid, clock.utc.isoformat(), last=1055.0, lowest=1020.0, highest=1088.0)
+        api.positions[CONTRACT_A].pos_long = 5
+        api.positions[CONTRACT_A].pos_long_his = 5
+        profile = _profile((CONTRACT_A, CONTRACT_B))
+        calendar = _calendar((CONTRACT_A, CONTRACT_B))
+        adapter = DsvSdkAdapter(
+            api,
+            SimpleNamespace(name='offline-acct'),
+            account_key=acct_conv,
+            profile=profile,
+            calendar=calendar,
+            sdk_version=SDK_VERSION,
+            clock=clock,
+            owner_mode='STANDALONE',
+        )
+        self.addCleanup(adapter.close)
+        binding = StandaloneOwnerBinding('boot-conv-cross', acct_conv, 'OFFLINE', _TestRtLock(), _TestAcctLock(acct_conv))
+        session = DsvSession(
+            db_conv,
+            account_key=acct_conv,
+            provider='OFFLINE',
+            trading_day=DAY_1,
+            profile=profile,
+            port=adapter,
+            _owner_binding=binding,
+        )
+        self.addCleanup(session.close)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        adapter.command(session, {'id': 'cmd-start-conv', 'action': 'START'})
+
+        api.insert_fault_hook = lambda *, symbol, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('timeout on convergence close'))
+            if symbol == CONTRACT_A and offset != 'OPEN'
+            else None
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1055.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        conv_child = [
+            e['child_order_id'] for e in rec['effects'] if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A
+        ][0]
+        api.insert_fault_hook = None
+        self.assertTrue(session.snapshot()['orders'][conv_child]['convergence_order'])
+        self.assertEqual(session.snapshot()['orders'][conv_child]['baseline_broker_qty'], 5)
+
+        # Roll to DAY_2 with 5 unowned long lots still on broker.
+        api.orders.clear()
+        api.trades.clear()
+        self._fast_forward(clock, adapter, f'{DAY_2}T01:10:00+00:00')
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1055.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+        self.assertEqual((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A), [conv_child])
+
+        # Manual cross-day resolution MUST succeed for convergence order even though broker still holds 5 unowned lots!
+        calls_before_resolve = len(api.calls)
+        adapter.command(
+            session,
+            {
+                'id': 'cmd-resolve-conv-crossday',
+                'action': 'RESOLVE_CROSS_DAY_ORDERS',
+                'child_order_ids': [conv_child],
+                'expected_order_days': {conv_child: DAY_1},
+                'operator_confirmed': True,
+            },
+        )
+        snap_after = session.snapshot()
+        self.assertFalse(snap_after['running'])
+        self.assertTrue(terminal(snap_after['orders'][conv_child]))
+        self.assertFalse(snap_after.get('sync_pending_by_contract'))
+        self.assertEqual(snap_after['orders'][conv_child]['cross_day_manual_resolution']['resolved_broker_qty'], 5)
+        self.assertEqual(len(api.calls), calls_before_resolve)
+
+        # Once operator re-arms, plan_convergence resumes and emits a fresh 5-lot close for the unowned position!
+        adapter.command(session, {'id': 'cmd-rearm-conv', 'action': 'START'})
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1055.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+        day2_conv_sends = [c for c in api.calls[calls_before_resolve:] if c[0] == CONTRACT_A]
+        self.assertEqual(len(day2_conv_sends), 1)
+        self.assertEqual(day2_conv_sends[0][3], 5)
+
+        # Part B: Global DISARMED during cross-day resolution MUST also stop CONTRACT_B's remaining open target!
+        acct_disarm = 'DEV:audit-round2-global-disarm'
+        _db2, clock2, api2, adapter2, session2, _prof2, _cal2 = self._make_env(account_key=acct_disarm)
+        self._open_and_fill(clock2, api2, adapter2, session2, CONTRACT_A)
+        # Open CONTRACT_B with 5-lot target, partially fill 2 lots, and cancel the resting 3-lot remainder so
+        # CONTRACT_B has owned=2, quantity=5, entry_stopped=False (3 lots remaining open target!).
+        clock2.advance(1_000)
+        api2.update_quote(CONTRACT_A, clock2.utc.isoformat(), last=1055.0)
+        api2.update_quote(CONTRACT_B, clock2.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
+        rec_b_open = adapter2.step(session2, trading_day=DAY_1, complete=True, force_full_round=True)
+        b_open_child = [e['child_order_id'] for e in rec_b_open['effects'] if e['contract_id'] == CONTRACT_B][0]
+        b_open_oid = adapter2.order_id(b_open_child)
+        self._fill_order(
+            api2, clock2, b_open_oid, contract_id=CONTRACT_B, qty=2, price=1061.0,
+            offset='OPEN', direction='BUY', finish=False,
+        )
+        clock2.advance(1_000)
+        api2.update_quote(CONTRACT_A, clock2.utc.isoformat(), last=1055.0)
+        api2.update_quote(CONTRACT_B, clock2.utc.isoformat(), last=1061.0)
+        adapter2.step(session2, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertEqual(session2.snapshot()['symbols'][CONTRACT_B]['position']['owned'], 2)
+        self.assertFalse(session2.snapshot()['symbols'][CONTRACT_B]['position']['entry_stopped'])
+
+        # Fail close on CONTRACT_A -> UNKNOWN on DAY_1, roll to DAY_2.
+        api2.insert_fault_hook = lambda *, symbol, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('close timeout'))
+            if symbol == CONTRACT_A and offset != 'OPEN'
+            else None
+        )
+        clock2.advance(1_000)
+        api2.update_quote(CONTRACT_A, clock2.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api2.update_quote(CONTRACT_B, clock2.utc.isoformat(), last=1061.0)
+        rec_a_close = adapter2.step(session2, trading_day=DAY_1, complete=True, force_full_round=True)
+        a_close_child = [e['child_order_id'] for e in rec_a_close['effects'] if e['contract_id'] == CONTRACT_A][0]
+        api2.insert_fault_hook = None
+
+        # Finish CONTRACT_B's Day 1 order as cancelled with 2 filled so it has 3 remaining target and 0 pending orders.
+        api2.orders[b_open_oid].status = 'FINISHED'
+        api2.orders[b_open_oid].volume_left = 3
+        clock2.advance(1_000)
+        api2.update_quote(CONTRACT_A, clock2.utc.isoformat(), last=1050.0)
+        api2.update_quote(CONTRACT_B, clock2.utc.isoformat(), last=1061.0)
+        adapter2.step(session2, trading_day=DAY_1, complete=True, force_full_round=True)
+
+        api2.orders.clear()
+        api2.trades.clear()
+        api2.positions[CONTRACT_A].pos_long = 5
+        api2.positions[CONTRACT_A].pos_long_today = 0
+        api2.positions[CONTRACT_A].pos_long_his = 5
+        api2.positions[CONTRACT_B].pos_long = 2
+        api2.positions[CONTRACT_B].pos_long_today = 0
+        api2.positions[CONTRACT_B].pos_long_his = 2
+        # Keep CONTRACT_B's entry_stopped=False explicitly to test global disarm enforcement.
+        session2._state['symbols'][CONTRACT_B]['position']['entry_stopped'] = False
+        session2._journal.save(session2._state)
+
+        self._fast_forward(clock2, adapter2, f'{DAY_2}T01:10:00+00:00')
+        api2.update_quote(CONTRACT_A, clock2.utc.isoformat(), last=1045.0, lowest=1020.0, highest=1061.0)
+        api2.update_quote(CONTRACT_B, clock2.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
+        adapter2.step(session2, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        calls_before_resolve2 = len(api2.calls)
+        adapter2.command(
+            session2,
+            {
+                'id': 'cmd-resolve-global-disarm',
+                'action': 'RESOLVE_CROSS_DAY_ORDERS',
+                'child_order_ids': [a_close_child],
+                'expected_order_days': {a_close_child: DAY_1},
+                'operator_confirmed': True,
+            },
+        )
+        snap2_after = session2.snapshot()
+        self.assertFalse(snap2_after['running'])
+        self.assertTrue(snap2_after['symbols'][CONTRACT_B]['position']['entry_stopped'])
+        # Step again on DAY_2 -> CONTRACT_B MUST emit ZERO new OPEN orders!
+        clock2.advance(1_000)
+        api2.update_quote(CONTRACT_A, clock2.utc.isoformat(), last=1045.0)
+        api2.update_quote(CONTRACT_B, clock2.utc.isoformat(), last=1061.0)
+        adapter2.step(session2, trading_day=DAY_2, complete=True, force_full_round=True)
+        b_new_opens = [c for c in api2.calls[calls_before_resolve2:] if c[0] == CONTRACT_B and c[2] == 'OPEN']
+        self.assertEqual(b_new_opens, [])
+
+    def test_15_cross_day_resolve_gates_clock_inflight_probe_and_missing_qty(self):
+        """P2 fix: RESOLVE_CROSS_DAY_ORDERS enforces clock health, active probe, and non-defaulted broker qty gates."""
+        probe_entered = Event()
+        probe_release = Event()
+        self.addCleanup(probe_release.set)
+
+        def blocking_probe():
+            probe_entered.set()
+            probe_release.wait(timeout=10.0)
+            return {
+                'order_ids': frozenset(),
+                'trade_order_ids': frozenset(),
+                'trading_day': DAY_2,
+                'account_key': 'DEV:audit-round2-gates',
+                'complete': True,
+                'captured_ns': time.monotonic_ns(),
+            }
+
+        _db, clock, api, adapter, session, _prof, _cal = self._make_env(
+            account_key='DEV:audit-round2-gates',
+            broker_snapshot_probe=blocking_probe,
+        )
+        self._open_and_fill(clock, api, adapter, session, CONTRACT_A)
+        api.insert_fault_hook = lambda *, symbol, offset, **_kw: (
+            (_ for _ in ()).throw(RuntimeError('close timeout'))
+            if symbol == CONTRACT_A and offset != 'OPEN'
+            else None
+        )
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        rec = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_child = [e['child_order_id'] for e in rec['effects'] if e['contract_id'] == CONTRACT_A][0]
+        api.insert_fault_hook = None
+
+        api.orders.clear()
+        api.trades.clear()
+        api.positions[CONTRACT_A].pos_long = 5
+        api.positions[CONTRACT_A].pos_long_today = 0
+        api.positions[CONTRACT_A].pos_long_his = 5
+        self._fast_forward(clock, adapter, f'{DAY_2}T01:10:00+00:00')
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1045.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0, lowest=1020.0, highest=1088.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+
+        resolve_cmd = {
+            'id': 'cmd-resolve-gated',
+            'action': 'RESOLVE_CROSS_DAY_ORDERS',
+            'child_order_ids': [close_child],
+            'expected_order_days': {close_child: DAY_1},
+            'operator_confirmed': True,
+        }
+
+        # 1. Untrusted clock MUST fail closed.
+        clock.set_protection_ready(False)
+        with self.assertRaises(TraderError) as clk_ctx:
+            adapter.command(session, dict(resolve_cmd, id='cmd-resolve-bad-clock'))
+        self.assertEqual(clk_ctx.exception.code, 'E_DSV_SYNC')
+        clock.set_protection_ready(True)
+
+        # 2. Active RUNNING probe MUST fail closed so resolution cannot race with unconsumed probe presence!
+        status, _tid = adapter._start_or_reuse_probe(
+            blocking_probe,
+            mode='AUTO_DIAGNOSTIC',
+            target_child_ids=[close_child],
+            expected_day=DAY_2,
+            now_ns=time.monotonic_ns(),
+            current_td_epoch=adapter._current_trade_epoch(),
+            adapter_epoch=adapter.epoch,
+            enforce_cooldown=False,
+        )
+        self.assertEqual(status, 'STARTED')
+        self.assertTrue(probe_entered.wait(timeout=3.0))
+        with self.assertRaises(TraderError) as probe_ctx:
+            adapter.command(session, dict(resolve_cmd, id='cmd-resolve-running-probe'))
+        self.assertEqual(probe_ctx.exception.code, 'E_DSV_SYNC')
+        probe_release.set()
+        self._wait_probe_idle(adapter)
+
+        # 3. Missing long_qty/short_qty in broker_positions MUST fail closed (never default to 0!).
+        with self.assertRaises(TraderError) as miss_ctx:
+            session._controller.resolve_cross_day_manual(
+                session.snapshot(),
+                child_order_ids=[close_child],
+                expected_order_days={close_child: DAY_1},
+                operator_confirmed=True,
+                command_id='cmd-resolve-missing-qty',
+                broker_positions_by_contract={CONTRACT_A: {'position_known': True}},
+            )
+        self.assertEqual(miss_ctx.exception.code, 'E_DSV_SYNC')
 
 
 if __name__ == '__main__':

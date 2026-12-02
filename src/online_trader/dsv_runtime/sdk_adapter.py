@@ -786,7 +786,20 @@ class DsvSdkAdapter:
             )
             if isinstance(step_res, dict) and step_res.get('type') == 'DISCONNECTED':
                 raise TraderError('E_DSV_SYNC', '跨日人工处置需要当前已连接的完整柜台持仓快照。')
+            is_complete = complete_fn() if callable(complete_fn) else bool(complete_fn)
+            if not is_complete or not self._protection_clock_ready() or bool((self._health or {}).get('reason')):
+                raise TraderError('E_DSV_SYNC', '时钟或柜台快照尚未就绪，暂不能执行跨日人工处置。')
             state = session.snapshot()
+            sample = self._clock_sample()
+            windows = [_phase_query(self.calendar, code, sample.now_utc) for code in self.contracts]
+            active = [w for w in windows if w['is_trading']]
+            if active and any(w['trading_day'] != state['trading_day'] for w in active):
+                raise TraderError('E_DSV_SYNC', '当前活跃盘段交易日与运行交易日不一致，暂不能执行跨日人工处置。')
+            self._reap_timed_out_probe(time.monotonic_ns())
+            with self._probe_lock_obj():
+                probe_state = getattr(self, '_probe_state', 'IDLE')
+            if probe_state in {'RUNNING', 'COMPLETED'}:
+                raise TraderError('E_DSV_SYNC', '后台独立柜台探测正在进行或结果待消费，请等待核对完成后再执行跨日人工处置。')
             live_orders = self.api.get_order(account=self.account) or {}
             live_trades = self.api.get_trade(account=self.account) or {}
             live_trade_orders = {
@@ -795,6 +808,7 @@ class DsvSdkAdapter:
             live_real_orders = {
                 str(oid): obj for oid, obj in live_orders.items() if not self._is_synthetic_local_order(obj)
             }
+            all_pos_cache = None
             broker_positions = {}
             for child_id in (command.get('child_order_ids') or ()):
                 order = state.get('orders', {}).get(child_id)
@@ -818,12 +832,27 @@ class DsvSdkAdapter:
                     ):
                         raise TraderError('E_DSV_SYNC', f'合约 {cid} 在柜台仍有活动委托，禁止跨日人工结案。')
                 mkt = self.dispatch_market.get(cid)
-                if mkt is not None:
+                if isinstance(mkt, dict):
+                    has_sides = (
+                        'long_qty' in mkt and mkt['long_qty'] is not None
+                        and 'short_qty' in mkt and mkt['short_qty'] is not None
+                    )
                     broker_positions[cid] = {
-                        'long_qty': mkt.get('long_qty', 0),
-                        'short_qty': mkt.get('short_qty', 0),
-                        'position_known': mkt.get('position_known', True),
+                        'long_qty': mkt['long_qty'] if has_sides else None,
+                        'short_qty': mkt['short_qty'] if has_sides else None,
+                        'position_known': bool(mkt.get('position_known', True)) and has_sides,
                     }
+                elif cid not in self.contracts:
+                    if all_pos_cache is None:
+                        all_pos_cache = self._read_all_positions()
+                    all_positions, pos_ok = all_pos_cache
+                    if pos_ok:
+                        pos_obj = all_positions.get(cid)
+                        broker_positions[cid] = {
+                            'long_qty': 0 if pos_obj is None else native_integer(getattr(pos_obj, 'pos_long', 0)),
+                            'short_qty': 0 if pos_obj is None else native_integer(getattr(pos_obj, 'pos_short', 0)),
+                            'position_known': True,
+                        }
             self.enabled = False
             receipt = session.command(command, broker_positions_by_contract=broker_positions)
             self.step(
@@ -3065,7 +3094,16 @@ class DsvSdkAdapter:
                             and (binding.get('local_send_rejection') or {}).get('rejection_reason')
                             == 'BROKER_NEGATIVE_RECONCILED'
                         )
-                        or bool(binding.get('cross_day_manual_resolution'))
+                        or (
+                            isinstance(binding.get('cross_day_manual_resolution'), dict)
+                            and not binding['cross_day_manual_resolution'].get('superseded_by_native')
+                            and not binding['cross_day_manual_resolution'].get('superseded_by_broker_presence')
+                        )
+                        or (
+                            binding['send_state'] == 'NATIVE_SEEN'
+                            and binding.get('native_order_time_ns') is None
+                            and int(binding.get('filled_qty') or 0) > 0
+                        )
                     )
                 ):
                     continue
@@ -3129,10 +3167,6 @@ class DsvSdkAdapter:
                 continue
             stamp = getattr(trade, 'trade_date_time', None)
             ordered = accepted.get(trade.order_id)
-            if ordered is None:
-                # The account trade map can change before the original order
-                # image arrives. Its next snapshot will supply the same trade.
-                continue
             sig = (
                 trade.trade_id, trade.order_id, getattr(trade, 'exchange_id', None),
                 getattr(trade, 'instrument_id', None), trade.direction, trade.offset,
@@ -3153,7 +3187,7 @@ class DsvSdkAdapter:
                     'E_DSV_SDK_FACT',
                     f'SDK trade needs an exact positive nanosecond timestamp ({binding["contract_id"]} {native_trade}: {stamp})',
                 )
-            if stamp + 5_000_000_000 < int(ordered):
+            if ordered is not None and stamp + 5_000_000_000 < int(ordered):
                 raise TraderError(
                     'E_DSV_SDK_FACT',
                     f'Native trade precedes its original order timestamp ({binding["contract_id"]} {native_trade}: {stamp} < {ordered})',
@@ -3166,6 +3200,12 @@ class DsvSdkAdapter:
                     proof = {'trading_day': day}
                 else:
                     raise
+            if proof['trading_day'] < binding['native_trading_day']:
+                raise TraderError(
+                    'E_DSV_SDK_FACT',
+                    f'SDK trade precedes its original order cabinet day ({binding["contract_id"]} {native_trade}: '
+                    f'{proof["trading_day"]} < {binding["native_trading_day"]})',
+                )
             if proof['trading_day'] > day:
                 if day_held:
                     deferred.add(binding['contract_id'])

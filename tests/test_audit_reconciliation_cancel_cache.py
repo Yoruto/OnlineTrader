@@ -531,19 +531,24 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
             trade_date_time=now_ns + 1_000_000,
         )
 
-        # Stale step isolates CONTRACT_A and records main-connection trade evidence veto.
+        # Early trade-before-order-ack immediately binds NATIVE_SEEN + filled_qty AND records presence veto!
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
         self.assertIn(close_child, adapter._broker_presence_map())
-        self.assertEqual((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
+        snap_early = session.snapshot()
+        self.assertEqual(snap_early['orders'][close_child]['send_state'], 'NATIVE_SEEN')
+        self.assertEqual(snap_early['orders'][close_child]['filled_qty'], 5)
+        self.assertFalse(terminal(snap_early['orders'][close_child]))
 
-        # Explicit operator RECONCILE with empty probe MUST STILL REFUSE to mark absent!
-        with self.assertRaises(TraderError) as ctx:
+        # Explicit operator RECONCILE with empty probe MUST NEVER revert NATIVE_SEEN to DEFINITELY_NOT_SENT!
+        try:
             adapter.command(session, {'id': 'cmd-reconcile-trade-first', 'action': 'RECONCILE'})
-        self.assertEqual(ctx.exception.code, 'E_DSV_SYNC')
-        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'CALL_RETURNED')
+        except TraderError as exc:
+            self.assertEqual(exc.code, 'E_DSV_SYNC')
+        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'NATIVE_SEEN')
+        self.assertEqual(session.snapshot()['orders'][close_child]['filled_qty'], 5)
 
         # Now real ORDER ack arrives -> pairs cleanly with the earlier trade!
         order_obj = api.orders[close_oid]
