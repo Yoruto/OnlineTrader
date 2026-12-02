@@ -52,8 +52,60 @@ _GROUPS = (
  ("INE", "bc", "国际铜", "BC"), ("INE", "ec", "集运指数", "EC"),
  ("GFEX", "si", "工业硅", "SI"), ("GFEX", "lc", "碳酸锂", "LC"), ("GFEX", "ps", "多晶硅", "PS"),
 )
+# Extended domestic futures varieties legally listed across China's 6 futures
+# exchanges (SHFE / DCE / CZCE / CFFEX / INE / GFEX), kept separate from the
+# original 144-entry DSV static alias baseline (_GROUPS / ALIASES).
+_EXTENDED_GROUPS = (
+    # SHFE (上期所)
+    ("SHFE", "wr", "线材", "WR"),
+    ("SHFE", "br", "丁二烯橡胶", "合成橡胶", "BR"),
+    ("SHFE", "ad", "铸造铝合金", "铝合金", "AD"),
+    ("SHFE", "op", "胶版印刷纸", "胶版纸", "OP"),
+    ("SHFE", "cm", "瓦楞原纸", "CM"),
+    # DCE (大商所)
+    ("DCE", "rr", "粳米", "RR"),
+    ("DCE", "fb", "纤维板", "FB"),
+    ("DCE", "bb", "胶合板", "BB"),
+    ("DCE", "bz", "纯苯", "BZ"),
+    # CZCE (郑商所)
+    ("CZCE", "PR", "瓶片", "PR"),
+    ("CZCE", "PL", "丙烯", "PL"),
+    ("CZCE", "SO", "葵花籽油", "SO"),
+    ("CZCE", "RS", "菜籽", "油菜籽", "RS"),
+    ("CZCE", "WH", "强麦", "WH"),
+    ("CZCE", "PM", "普麦", "PM"),
+    ("CZCE", "RI", "早籼稻", "RI"),
+    ("CZCE", "JR", "粳稻", "JR"),
+    ("CZCE", "LR", "晚籼稻", "LR"),
+    # GFEX (广期所)
+    ("GFEX", "pt", "铂", "PT"),
+    ("GFEX", "pd", "钯", "PD"),
+    ("GFEX", "li", "氢氧化锂", "LI"),
+)
+_EXTRA_ALIASES = (
+    ("SHFE", "hc", "热轧卷板"),
+    ("SHFE", "ru", "天然橡胶"),
+    ("SHFE", "bu", "石油沥青"),
+    ("DCE", "cs", "玉米淀粉"),
+    ("DCE", "l", "聚乙烯"),
+    ("DCE", "v", "聚氯乙烯"),
+    ("CZCE", "RM", "菜籽粕"),
+    ("INE", "lu", "低硫燃料油"),
+    ("INE", "ec", "集运欧线", "欧线"),
+    ("CFFEX", "T", "10年国债", "10年期国债"),
+    ("CFFEX", "TF", "5年国债", "5年期国债"),
+    ("CFFEX", "TS", "2年国债", "2年期国债"),
+    ("CFFEX", "TL", "30年国债", "30年期国债"),
+)
+_ALL_GROUPS = _GROUPS + _EXTENDED_GROUPS
+EXCHANGES = frozenset(row[0] for row in _ALL_GROUPS)
+_UPPERCASE_PRODUCT_EXCHANGES = frozenset({"CFFEX", "CZCE"})
 ALIASES = MappingProxyType({name.casefold(): (exchange, product) for exchange, product, *names in _GROUPS for name in names})
-PRODUCT_NAMES = MappingProxyType({f"{exchange}.{product}": names[0] for exchange, product, *names in _GROUPS})
+ALL_ALIASES = MappingProxyType(
+    {name.casefold(): (exchange, product) for exchange, product, *names in _ALL_GROUPS for name in names}
+    | {name.casefold(): (exchange, product) for exchange, product, *names in _EXTRA_ALIASES for name in names}
+)
+PRODUCT_NAMES = MappingProxyType({f"{exchange}.{product}": names[0] for exchange, product, *names in _ALL_GROUPS})
 
 
 class SymbolCsvError(TraderError):
@@ -75,7 +127,7 @@ def match_contract_catalog(value, contracts, *, limit=100, today=None):
     exchange_part, dot, tail = term.partition('.')
     raw_prefix = (tail if dot else term).rstrip('0123456789')
     num_part = (tail if dot else term)[len(raw_prefix):]
-    alias = ALIASES.get(raw_prefix)
+    alias = ALL_ALIASES.get(raw_prefix)
     if dot and alias is not None and exchange_part.upper() != alias[0]:
         alias = None
     matches = []
@@ -109,7 +161,7 @@ def suggest_contracts(value, contracts=(), *, limit=6, today=None):
     body = tail if dot else term
     prefix = body.rstrip('0123456789')
     digits = body[len(prefix):]
-    alias = ALIASES.get(prefix)
+    alias = ALL_ALIASES.get(prefix)
     if alias is None or (dot and exchange_part.upper() != alias[0]):
         return [], False
     exchange, product = alias
@@ -142,18 +194,25 @@ def resolve_contract(value):
         alias, month = code[:-size], code[-size:]
         if not re.fullmatch(r"[0-9]{3,4}", month) or not 1 <= int(month[-2:]) <= 12:
             continue
-        resolved = ALIASES.get(alias.casefold())
+        resolved = ALL_ALIASES.get(alias.casefold())
         if resolved and (not dot or exchange.upper() == resolved[0]):
             normalized_month = month[-3:] if resolved[0] == "CZCE" and len(month) == 4 else month
             matches.add(f"{resolved[0]}.{resolved[1]}{normalized_month}")
     if len(matches) == 1:
         return matches.pop()
     # Future products remain possible only with a fully qualified, explicit code.
-    if (dot and exchange in {row[0] for row in _GROUPS}
-            and re.fullmatch(r"[A-Za-z]{1,8}[0-9]{3,4}", tail)
-            and 1 <= int(tail[-2:]) <= 12
-            and not any(tail[:-size].casefold() in ALIASES for size in (3, 4))):
-        return value
+    exchange_upper = exchange.upper()
+    if (dot and exchange_upper in EXCHANGES
+            and re.fullmatch(r"[A-Za-z]{1,3}[0-9]{3,4}", tail)
+            and 1 <= int(tail[-2:]) <= 12):
+        raw_product = tail.rstrip("0123456789")
+        raw_month = tail[len(raw_product):]
+        if raw_product.casefold() not in ALL_ALIASES:
+            normalized_product = (
+                raw_product.upper() if exchange_upper in _UPPERCASE_PRODUCT_EXCHANGES else raw_product.lower()
+            )
+            normalized_month = raw_month[-3:] if exchange_upper == "CZCE" and len(raw_month) == 4 else raw_month
+            return f"{exchange_upper}.{normalized_product}{normalized_month}"
     raise TraderError("E_SYMBOL_CODE", "Use an exchange-qualified contract or a DSV alias with an explicit month")
 
 

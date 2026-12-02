@@ -213,3 +213,47 @@ class SymbolCsvTests(unittest.TestCase):
             with self.assertRaises(TraderError): export_symbols(self.profile, path)
         self.assertFalse(path.exists()); self.assertEqual(list(self.root.iterdir()), [])
         with self.assertRaises(TraderError): load_symbols(path, self.profile)
+
+    def test_extended_domestic_futures_and_future_product_normalization(self):
+        from online_trader.configuration.instrument_rules import PRODUCT_EXCHANGES
+        from online_trader.configuration.symbol_csv import ALL_ALIASES, PRODUCT_NAMES
+
+        cases = (
+            ("br2701", "SHFE.br2701", "丁二烯橡胶"),
+            ("丁二烯橡胶2701", "SHFE.br2701", "丁二烯橡胶"),
+            ("合成橡胶2701", "SHFE.br2701", "丁二烯橡胶"),
+            ("ad2701", "SHFE.ad2701", "铸造铝合金"),
+            ("op2701", "SHFE.op2701", "胶版印刷纸"),
+            ("cm2705", "SHFE.cm2705", "瓦楞原纸"),
+            ("wr2701", "SHFE.wr2701", "线材"),
+            ("bz2701", "DCE.bz2701", "纯苯"),
+            ("rr2701", "DCE.rr2701", "粳米"),
+            ("fb2701", "DCE.fb2701", "纤维板"),
+            ("bb2701", "DCE.bb2701", "胶合板"),
+            ("pr2701", "CZCE.PR701", "瓶片"),
+            ("pl2701", "CZCE.PL701", "丙烯"),
+            ("so2705", "CZCE.SO705", "葵花籽油"),
+            ("rs2701", "CZCE.RS701", "菜籽"),
+            ("lr2701", "CZCE.LR701", "晚籼稻"),
+            ("pt2706", "GFEX.pt2706", "铂"),
+            ("pd2706", "GFEX.pd2706", "钯"),
+            ("li2706", "GFEX.li2706", "氢氧化锂"),
+            ("热轧卷板2701", "SHFE.hc2701", "热卷"),
+            ("集运欧线2704", "INE.ec2704", "集运指数"),
+            ("10年期国债2703", "CFFEX.T2703", "十年国债"),
+        )
+        for raw, expected, expected_name in cases:
+            with self.subTest(raw=raw):
+                resolved = resolve_contract(raw)
+                self.assertEqual(resolved, expected)
+                product_key = resolved.rstrip("0123456789")
+                self.assertEqual(PRODUCT_NAMES[product_key], expected_name)
+                exchange, product = product_key.split(".")
+                self.assertEqual(PRODUCT_EXCHANGES[product.upper()], exchange)
+        self.assertGreater(len(ALL_ALIASES), len(ALIASES))
+        self.assertEqual(resolve_contract("shfe.ZZ2705"), "SHFE.zz2705")
+        self.assertEqual(resolve_contract("czce.zz2705"), "CZCE.ZZ705")
+        self.assertEqual(resolve_contract("cffex.zz2705"), "CFFEX.ZZ2705")
+        for wrong in ("DCE.br2701", "SHFE.pt2706", "CZCE.bz701"):
+            with self.subTest(wrong=wrong), self.assertRaises(TraderError):
+                resolve_contract(wrong)

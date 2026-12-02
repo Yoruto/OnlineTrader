@@ -5622,6 +5622,7 @@
         "SymbolCsvTests.test_exclusive_export_never_overwrites",
         "SymbolCsvTests.test_explicit_empty_candidate_removes_only_preview_candidate",
         "SymbolCsvTests.test_export_failure_and_missing_import_leave_no_partial_csv",
+        "SymbolCsvTests.test_extended_domestic_futures_and_future_product_normalization",
         "SymbolCsvTests.test_fraction_out_of_range_does_not_get_silently_reset",
         "SymbolCsvTests.test_fully_qualified_future_product_requires_explicit_month",
         "SymbolCsvTests.test_header_unknown_duplicate_alias_and_missing_required_refused",
