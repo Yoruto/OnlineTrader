@@ -7,7 +7,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QGroupBox, QHBox
     QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from online_trader.configuration.editor import EditError, form_values, integer_text, number_text, profile_from_form
-from online_trader.configuration.rollover import filter_active_contracts, is_contract_expired
+from online_trader.configuration.instrument_identity import validate_configured_contract
+from online_trader.configuration.rollover import filter_active_contracts
 from online_trader.configuration.symbol_csv import PRODUCT_NAMES, match_contract_catalog, resolve_contract, suggest_contracts
 from online_trader.domain.values import decimal_text
 from online_trader.errors import TraderError
@@ -272,15 +273,19 @@ class SymbolEditorDialog(QDialog):
             return self._failure('code', f'最多监控 {self.max_symbols} 个品种，请先移除不需要的品种。')
         self._sync_contract()
         row = {key: widget.text().strip() for key, widget in self.fields.items()}
-        try: row['code'] = resolve_contract(row['code'])
-        except TraderError: return self._failure('code', '请填写带月份的合约代码，例如 cu2701 或 SHFE.cu2701。')
-        if is_contract_expired(row['code']):
-            return self._failure('code', f'合约 {row["code"]} 已过期或到期月份不合法，请选择未到期的期货合约。')
+        try:
+            row['code'] = validate_configured_contract(row['code'])
+        except TraderError as error:
+            if error.code == 'E_SYMBOL_EXPIRED':
+                return self._failure('code', f'合约 {resolve_contract(row["code"])} 已过期或到期月份不合法，请选择未到期的期货合约。')
+            return self._failure('code', '请填写带月份的合约代码，例如 cu2701 或 SHFE.cu2701。')
         if row.get('code_new'):
-            try: row['code_new'] = resolve_contract(row['code_new'])
-            except TraderError: return self._failure('code_new', '候选换月合约需要填写具体月份，或留空。')
-            if is_contract_expired(row['code_new']):
-                return self._failure('code_new', f'候选换月合约 {row["code_new"]} 已过期或到期月份不合法，请重新选择或留空。')
+            try:
+                row['code_new'] = validate_configured_contract(row['code_new'])
+            except TraderError as error:
+                if error.code == 'E_SYMBOL_EXPIRED':
+                    return self._failure('code_new', f'候选换月合约 {resolve_contract(row["code_new"])} 已过期或到期月份不合法，请重新选择或留空。')
+                return self._failure('code_new', '候选换月合约需要填写具体月份，或留空。')
         if not row['name']: return self._failure('name', '请填写品种名称。')
         existing = self.base_profile.to_settings()['symbols']
         if any(item['code'] == row['code'] for index, item in enumerate(existing) if index != self.symbol_row):

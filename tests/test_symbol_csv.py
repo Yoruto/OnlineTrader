@@ -188,7 +188,10 @@ class SymbolCsvTests(unittest.TestCase):
             with self.subTest(raw=raw[:20]), self.assertRaises(SymbolCsvError): import_symbols(raw, self.profile)
 
     def test_csv_batch_and_merge_capacity(self):
-        rows = [["铜", f"SHFE.cu{year:02}01", "1", "1", "1", "0", "0.5", "0", ""] for year in range(1, 66)]
+        rows = [
+            ["测试品种", f"SHFE.z{chr(97 + index // 26)}{chr(97 + index % 26)}2701", "1", "1", "1", "0", "0.5", "0", ""]
+            for index in range(65)
+        ]
         self.invalid(rows, line=66, field="row")
         with self.assertRaises(SymbolCsvError): import_symbols(csv_bytes(rows[:64]), self.profile, mode="merge")
 
@@ -296,3 +299,39 @@ class SymbolCsvTests(unittest.TestCase):
         self.assertEqual(parsed_unknown.code, "SHFE.zz2705")
         self.assertEqual(future_product("SHFE.ZZ2705"), ("SHFE", "zz"))
         self.assertIsNone(product_code("SHFE.ZZ2705"))
+
+    def test_csv_and_xlsx_import_enforce_contract_expiry_and_horizon(self):
+        from datetime import date
+        from io import BytesIO
+        from zipfile import ZipFile
+        from online_trader.configuration.symbol_xlsx import export_symbol_workbook, load_symbol_workbook
+
+        ref = date(2026, 12, 2)
+        for bad_code in ("CZCE.TA101", "SHFE.cu2501"):
+            row = ["白银", bad_code, "100", "15", "60", "自动", "50", "0", ""]
+            with self.subTest(field="code", bad_code=bad_code), self.assertRaises(SymbolCsvError) as raised:
+                import_symbols(csv_bytes([row]), self.profile, today=ref)
+            self.assertEqual((raised.exception.line, raised.exception.field, raised.exception.reason),
+                             (2, "code", "expired_contract"))
+
+            row_new = ["白银", "SHFE.ag2701", "100", "15", "60", "自动", "50", "0", bad_code]
+            with self.subTest(field="code_new", bad_code=bad_code), self.assertRaises(SymbolCsvError) as raised_new:
+                import_symbols(csv_bytes([row_new]), self.profile, today=ref)
+            self.assertEqual((raised_new.exception.line, raised_new.exception.field, raised_new.exception.reason),
+                             (2, "code_new", "expired_contract"))
+
+        template = self.root / "template_horizon.xlsx"
+        export_symbol_workbook(self.profile, template)
+        buffer = BytesIO()
+        with ZipFile(template) as source, ZipFile(buffer, "w") as modified:
+            for name in source.namelist():
+                payload = source.read(name)
+                if name == "xl/worksheets/sheet1.xml":
+                    payload = payload.replace(b"SHFE.ag2612", b"CZCE.TA101", 1)
+                modified.writestr(name, payload)
+        bad_xlsx = self.root / "expired_horizon.xlsx"
+        bad_xlsx.write_bytes(buffer.getvalue())
+        with self.assertRaises(SymbolCsvError) as raised_xlsx:
+            load_symbol_workbook(bad_xlsx, self.profile, today=ref)
+        self.assertEqual((raised_xlsx.exception.line, raised_xlsx.exception.field, raised_xlsx.exception.reason),
+                         (6, "code", "expired_contract"))

@@ -16,6 +16,7 @@ from online_trader.configuration.instrument_identity import (
     filter_active_contracts,
     future_product,
     resolve_contract,
+    validate_configured_contract,
 )
 from online_trader.domain.values import decimal_text
 from online_trader.errors import TraderError
@@ -85,7 +86,7 @@ def _number(value, line, field):
         raise SymbolCsvError(line, field, "invalid_decimal") from None
 
 
-def import_symbols(raw, profile, *, mode="replace", escaped_names=True):
+def import_symbols(raw, profile, *, mode="replace", escaped_names=True, today=None):
     """Return a complete immutable preview or fail with a physical CSV line.
 
     Replace changes the list; merge updates matching codes and appends new ones.
@@ -126,8 +127,11 @@ def import_symbols(raw, profile, *, mode="replace", escaped_names=True):
                             or rest != rest.strip()): value = rest
                     row[field] = value
                 else:
-                    try: row[field] = resolve_contract(value)
-                    except TraderError: raise SymbolCsvError(line, field, "unresolved_explicit_contract") from None
+                    try:
+                        row[field] = validate_configured_contract(value, today=today)
+                    except TraderError as error:
+                        reason = "unresolved_explicit_contract" if error.code == "E_SYMBOL_CODE" else "expired_contract"
+                        raise SymbolCsvError(line, field, reason) from None
             if row["code"] in seen:
                 raise SymbolCsvError(line, "code", "duplicate_contract")
             seen.add(row["code"])
@@ -140,8 +144,11 @@ def import_symbols(raw, profile, *, mode="replace", escaped_names=True):
             else: raise SymbolCsvError(line, "order_volume", "expected_integer_or_auto")
             if "code_new" in values:
                 if values["code_new"].strip():
-                    try: row["code_new"] = resolve_contract(values["code_new"].strip())
-                    except TraderError: raise SymbolCsvError(line, "code_new", "unresolved_explicit_contract") from None
+                    try:
+                        row["code_new"] = validate_configured_contract(values["code_new"].strip(), today=today)
+                    except TraderError as error:
+                        reason = "unresolved_explicit_contract" if error.code == "E_SYMBOL_CODE" else "expired_contract"
+                        raise SymbolCsvError(line, "code_new", reason) from None
             elif row["code"] in existing and "code_new" in existing[row["code"]]:
                 row["code_new"] = existing[row["code"]]["code_new"]
             # Validate each row in the existing complete profile for precise errors.
@@ -163,12 +170,12 @@ def import_symbols(raw, profile, *, mode="replace", escaped_names=True):
         raise SymbolCsvError(locals().get("reader").line_num if "reader" in locals() else 1, "file", "malformed_utf8_csv") from None
 
 
-def load_symbols(path, profile, *, mode="replace"):
+def load_symbols(path, profile, *, mode="replace", today=None):
     try:
         with Path(path).open("rb") as stream: raw = stream.read(MAX_CSV_BYTES + 1)
     except OSError as error:
         raise TraderError("E_SYMBOL_CSV_IO", "Cannot read the selected symbol CSV") from error
-    return import_symbols(raw, profile, mode=mode)
+    return import_symbols(raw, profile, mode=mode, today=today)
 
 
 def export_symbols(profile, path):

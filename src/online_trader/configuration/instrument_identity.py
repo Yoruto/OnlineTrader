@@ -247,3 +247,11 @@ def resolve_contract(value: str, *, today: date | None = None) -> str:
         if parsed is not None and parsed.product.casefold() not in ALL_ALIASES:
             return parsed.code
     raise TraderError('E_SYMBOL_CODE', 'Use an exchange-qualified contract or a DSV alias with an explicit month')
+
+
+def validate_configured_contract(value: str, *, today: date | None = None) -> str:
+    """Resolve and validate that a configured contract is not expired or outside valid horizon."""
+    code = resolve_contract(value, today=today)
+    if is_contract_expired(code, today=today):
+        raise TraderError('E_SYMBOL_EXPIRED', f'Contract {code} is expired or outside valid delivery horizon')
+    return code

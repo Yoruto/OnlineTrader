@@ -95,7 +95,7 @@ def _worksheet_rows(archive):
             yield row_number, [cells.get(column, "") for column in range(1, max(cells) + 1)]
 
 
-def load_symbol_workbook(path, profile, *, mode="replace"):
+def load_symbol_workbook(path, profile, *, mode="replace", today=None):
     try:
         with Path(path).open("rb") as source:
             if source.seek(0, 2) > MAX_WORKBOOK_BYTES:
@@ -116,7 +116,7 @@ def load_symbol_workbook(path, profile, *, mode="replace"):
     except (OSError, BadZipFile, ET.ParseError, UnicodeError, InvalidOperation, ValueError,
             KeyError, IndexError, StopIteration, AttributeError, RuntimeError) as error:
         raise TraderError("E_SYMBOL_XLSX", "无法读取 XLSX 品种表，请检查首个工作表、列名和单元格内容") from error
-    return import_symbols(stream.getvalue(), profile, mode=mode, escaped_names=False)
+    return import_symbols(stream.getvalue(), profile, mode=mode, escaped_names=False, today=today)
 
 
 def export_symbol_workbook(profile, path):
