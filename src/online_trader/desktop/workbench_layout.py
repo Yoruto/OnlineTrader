@@ -52,7 +52,7 @@ from online_trader.desktop.workbench_ui.reasons import (
 )
 from online_trader.desktop.workbench_ui.run_log_source import RunLogBinding, RunLogSource, WorkbenchLogLine
 from online_trader.desktop.workbench_ui.session_hours import SessionHoursPanel
-from online_trader.desktop.workbench_ui.strategy_positions import PositionRow, StrategyPositionsPanel, position_rows
+from online_trader.desktop.workbench_ui.strategy_positions import PositionRow, position_rows
 from online_trader.desktop.workbench_ui.styles import STYLE
 from online_trader.desktop.workbench_ui.tables import configure_table, fill_selectable, populate, table
 from online_trader.desktop.workbench_ui.widgets import MinuteCandles, StatusBadge, button, group, row
@@ -107,7 +107,7 @@ class WorkbenchLayout:
         self.dashboard_alerts = {}
         self.dashboard_alert_owner = None
         self.connection_monitor = ConnectionMonitorPanel()
-        self.strategy_positions = StrategyPositionsPanel()
+        self._position_warnings: tuple[tuple[str, str], ...] = ()
         self.home_header_panel = HomeAttentionPanel(reconcile=window.reconcile, open_detail=self.show_home_attention_detail)
         self.home_updated_at = None
         self.quote_reference = {}
@@ -150,7 +150,8 @@ class WorkbenchLayout:
         self.sections = {}
         self.home_tab, self.home_sections = self.section('交易工作台')
         self.market_tab = self.add_page(self.home_sections, '行情监控', self.home_page)
-        self.position_tab = self.add_page(self.home_sections, '策略持仓', self.position_page)
+        self.monitor_tab = self.add_page(self.home_sections, '持仓与监控', self.monitor_page, scroll=True)
+        self.position_tab = self.monitor_tab
 
         _, self.order_sections = self.section('订单与成交')
         self.orders = OrdersPanel(contracts=self.names, export_grid=self.export_grid_table)
@@ -243,7 +244,6 @@ class WorkbenchLayout:
             open_daily_report=self.open_daily_report,
         )
         self.log_tab = self.add_page(self.diagnostic_sections, '运行事件', self.diagnostics.build)
-        self.monitor_tab = self.add_page(self.diagnostic_sections, '连接与行情', self.monitor_page, scroll=True)
         self.receipts_tab = self.add_page(self.diagnostic_sections, '命令回执', self.receipts_page)
 
         _, self.account_sections = self.section('账户与设置')
@@ -663,19 +663,6 @@ class WorkbenchLayout:
     def candles(self) -> MinuteCandles:
         return self.market_overview.candles
 
-    def position_page(self, layout: QVBoxLayout) -> None:
-        self.strategy_positions.build(
-            layout, open_controls=self.open_position_controls, show_related=self.open_position_orders,
-        )
-
-    @property
-    def home_positions(self) -> QTableWidget:
-        return self.strategy_positions.home_positions
-
-    @property
-    def home_empty_positions(self) -> QLabel:
-        return self.strategy_positions.home_empty_positions
-
     fill_selectable = staticmethod(fill_selectable)
 
     def market_view_current(self, view):
@@ -694,6 +681,42 @@ class WorkbenchLayout:
         self.show_details(self.monitor_tab)
         self.connection_monitor.show_detail('execution')
 
+    def open_selected_position_orders(self) -> None:
+        view = self.rendered_view
+        if view is None:
+            return
+        grid = self.window.cycles
+        selected_rows = [
+            index.row()
+            for index in grid.selectionModel().selectedRows()
+            if not grid.isRowHidden(index.row())
+        ]
+        if not selected_rows:
+            current = grid.currentRow()
+            if current >= 0 and not grid.isRowHidden(current):
+                selected_rows = [current]
+        if not selected_rows:
+            return
+        row_index = selected_rows[0]
+        cycle_ids = self.window._base_cycle_ids
+        if row_index >= len(cycle_ids):
+            return
+        selected_id = cycle_ids[row_index]
+        selected_cycle = next(
+            (item for item in view.get('cycles', ()) if item.get('position_cycle_id') == selected_id),
+            None,
+        )
+        if selected_cycle is None:
+            return
+        code = selected_cycle['contract_id']
+        direction = selected_cycle['direction']
+        ids = tuple(
+            cycle['position_cycle_id']
+            for cycle in view.get('cycles', ())
+            if cycle['contract_id'] == code and cycle['direction'] == direction and cycle['remaining_quantity'] > 0
+        ) or (selected_id,)
+        self.open_position_orders(code, direction, ids)
+
     def open_position_orders(self, code: str, direction: str, cycle_ids: tuple[str, ...]) -> None:
         show_history = self.orders.show_related(contract=code, direction=direction, cycle_ids=cycle_ids)
         self.show_details(self.history_tab if show_history else self.order_tab)
@@ -706,7 +729,7 @@ class WorkbenchLayout:
             self.dashboard_alert_owner = owner
             self.dashboard_alerts.clear()
         active = self.market_overview.warning_details()
-        for key in self.strategy_positions.warning_keys():
+        for key in self._position_warnings:
             active.setdefault(key, '')
         for (code, status), detail in active.items():
             if (code, status) not in self.dashboard_alerts:
@@ -773,7 +796,7 @@ class WorkbenchLayout:
         self.account_history.reset()
         self.equity_display.reset()
         self.market_overview.reset()
-        self.strategy_positions.reset()
+        self._position_warnings = ()
         self.orders.reset()
         self.manual.reset()
         self.parameters.set_contract_catalog(())
@@ -856,7 +879,7 @@ class WorkbenchLayout:
             elif mode == 'MONITORING':
                 description = '监控模式（未启动策略）· 账户已连接，可预览目标或切换账号/更新'
             else:
-                description = f'仍有 {quantity} 手策略持仓 · 保护状态见「策略持仓」' if quantity else '账户已连接 · 等待启动'
+                description = f'仍有 {quantity} 手策略持仓 · 保护状态见「持仓与监控」' if quantity else '账户已连接 · 等待启动'
         account = w.selected_account
         view_key = view['account_key'] if view else w.paired_account_key
         if account and view_key in (None, account['account_key']):
@@ -925,8 +948,12 @@ class WorkbenchLayout:
 
         funds = self.connection_monitor.fund_values if available else {}
         self.accounts.render_funds(funds)
-        pending = self.strategy_positions.render(
-            view=view, cycles=cycles, available=available, stale=stale, snapshot_age=snapshot_age, names=self.names,
+        pending, position_summary, position_keys = position_rows(
+            view, cycles, available=available, stale=stale, fallback_names=self.names,
+        )
+        actionable = {'平仓待确认', '平仓待核对', '保护待核对', '本地自动保护待恢复'}
+        self._position_warnings = tuple(
+            (key[0], item[4]) for key, item in zip(position_keys, position_summary) if item[4] in actionable
         )
         if w.home_issue:
             pending.insert(0, w.home_issue)
@@ -1093,6 +1120,7 @@ class WorkbenchLayout:
             external=self.external_panel(),
             blocks=self.tables['blocks'],
             close_buttons=(self.buttons['close'], self.buttons['flatten']),
+            show_related_orders=self.open_selected_position_orders,
             market_feed=self.market_feed_panel,
         )
 

@@ -1,6 +1,6 @@
 """Presentation for account funds, connection and contract status."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
@@ -20,11 +20,11 @@ from PySide6.QtWidgets import (
 from online_trader.desktop.workbench_ui.formatting import BEIJING
 from online_trader.desktop.workbench_ui.market_status import ProjectionRecord, market_quote_states
 from online_trader.desktop.workbench_ui.order_rows import POSITION_HEADERS
-from online_trader.desktop.workbench_ui.parameters import SYMBOL_HEADERS
 from online_trader.desktop.workbench_ui.tables import populate, table
-from online_trader.desktop.workbench_ui.widgets import group, row
+from online_trader.desktop.workbench_ui.widgets import button, group, row
 
 
+SYMBOL_HEADERS = ('品种名', '合约代码', '开仓', '止损', '止盈', '下单手数', '半仓参数', '滞回点')
 MonitorDetail = Literal['positions', 'execution', 'external', 'blocks']
 
 
@@ -64,9 +64,10 @@ class ConnectionMonitorPanel:
         external: QWidget,
         blocks: QWidget,
         close_buttons: Sequence[QPushButton],
+        show_related_orders: Callable[[], None] | None = None,
         market_feed: QWidget | None = None,
     ) -> None:
-        account = group('账户实时信息', layout)
+        account = group('账户与连接详情', layout)
         funds_label.hide()
         self.home_state = QLabel()
         self.home_connection = QLabel()
@@ -75,23 +76,19 @@ class ConnectionMonitorPanel:
         metrics = QGridLayout()
         self.fund_metrics = {}
         fields = (
-            ('equity', '账户权益'),
-            ('available', '可用资金'),
             ('margin', '当前保证金'),
             ('margin_ratio', '资金使用率'),
             ('risk_ratio', '风险度'),
-            ('local_time', '本机时间'),
             ('close_profit', '平仓盈亏'),
-            ('position_profit', '持仓盈亏'),
-            ('today_pnl', '当日累计'),
             ('fees', '手续费'),
             ('today_ratio', '盈亏比例'),
             ('opening_orders', '开仓委托'),
+            ('local_time', '本机时间'),
         )
         for index, (key, title) in enumerate(fields):
             metric = QLabel(f'{title}   —')
             metric.setStyleSheet('color: #19498c;')
-            metrics.addWidget(metric, index // 7, index % 7)
+            metrics.addWidget(metric, index // 4, index % 4)
             self.fund_metrics[key] = (metric, title)
         account.addLayout(metrics)
         self.quote_status = QLabel('合约行情 · 等待首份快照')
@@ -104,13 +101,14 @@ class ConnectionMonitorPanel:
             label = QLabel('等待同步')
             label.setObjectName(name)
             label.setWordWrap(True)
-            label.setMinimumHeight(62)
+            label.setMinimumHeight(48)
             label.setAlignment(Qt.AlignTop)
             if name == 'waiting':
                 label.setToolTip('品种尚未触发当日停开。开仓仍需全局授权，并满足当前信号和风控。')
             box.addWidget(label)
             self.status_labels.append(label)
         self._details = QTabWidget()
+        self._positions = positions
         positions.setColumnCount(len(POSITION_HEADERS))
         positions.setHorizontalHeaderLabels(POSITION_HEADERS)
         positions.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -129,10 +127,32 @@ class ConnectionMonitorPanel:
         self._details.addTab(blocks, '阻挡详情')
         if market_feed is not None:
             self._details.addTab(market_feed, '双行情源对照')
-        positions_group = group('实时持仓', layout, stretch=3)
+        positions_group = group('实时持仓', layout, stretch=4)
         positions_group.addWidget(self._details)
-        positions_group.addLayout(row(*close_buttons))
+        action_buttons: list[QPushButton] = list(close_buttons)
+        self.related_orders_button: QPushButton | None = None
+        if show_related_orders is not None:
+            self.related_orders_button = button('查看关联委托', show_related_orders)
+            self.related_orders_button.setEnabled(False)
+            positions.itemSelectionChanged.connect(self._update_related_orders_state)
+            positions.currentCellChanged.connect(self._update_related_orders_state)
+            action_buttons.append(self.related_orders_button)
+        positions_group.addLayout(row(*action_buttons))
         self._destinations = {'positions': positions, 'execution': execution, 'external': external, 'blocks': blocks}
+
+    def _update_related_orders_state(self, *_: object) -> None:
+        if self.related_orders_button is None:
+            return
+        selected_rows = [
+            index.row()
+            for index in self._positions.selectionModel().selectedRows()
+            if not self._positions.isRowHidden(index.row())
+        ]
+        if not selected_rows:
+            current = self._positions.currentRow()
+            if current >= 0 and not self._positions.isRowHidden(current):
+                selected_rows = [current]
+        self.related_orders_button.setEnabled(bool(selected_rows))
 
     def show_detail(self, destination: MonitorDetail) -> None:
         self._details.setCurrentWidget(self._destinations[destination])
@@ -160,6 +180,8 @@ class ConnectionMonitorPanel:
         for label in self.status_labels:
             label.setText('等待同步')
         self.set_quote_status('合约行情 · 等待所选账号同步')
+        if self.related_orders_button is not None:
+            self.related_orders_button.setEnabled(False)
 
     def render_market_states(
         self,

@@ -109,41 +109,45 @@ def measure_reference():
 def measure_utc_anchor():
     samples, estimates = [], []
     for host in ('ntp.aliyun.com', 'ntp.tencent.com', 'time.cloudflare.com'):
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-                client.settimeout(1.5)
-                client.connect((host, 123))
-                packet = bytearray(48)
-                packet[0] = 0x23
-                packet[40:48] = nonce = secrets.token_bytes(8)
-                sent = time.monotonic()
-                client.send(packet)
-                raw = client.recv(1024)
-                received = time.monotonic()
-            if (len(raw) < 48 or raw[0] >> 6 == 3 or raw[0] & 7 != 4
-                    or not 1 <= raw[1] <= 15 or raw[24:32] != nonce):
-                raise ValueError('Invalid NTP reply')
-            t2, f2, t3, f3 = struct.unpack_from('!4I', raw, 32)
-            if not (t2 or f2) or not (t3 or f3):
-                raise ValueError('Missing NTP timestamp')
-            # Unfold around 2026, independent of the system date, including
-            # server timestamps after the 2036 NTP era rollover.
-            pivot = 3_976_214_400
-            receive_utc = pivot + (t2 - pivot + 2**31) % 2**32 - 2**31 + f2 / 2**32
-            transmit_utc = pivot + (t3 - pivot + 2**31) % 2**32 - 2**31 + f3 / 2**32
-            delay = (received - sent) - (transmit_utc - receive_utc)
-            if transmit_utc < receive_utc or not 0 <= delay <= 0.5:
-                raise ValueError('Invalid NTP round trip')
-            utc_at_receive = transmit_utc - 2_208_988_800 + delay / 2
-            estimates.append(utc_at_receive - received)
-            root_delay, root_dispersion = struct.unpack_from('!iI', raw, 4)
-            samples.append({
-                'host': host, 'valid': True, 'rtt_seconds': str(delay), 'stratum': raw[1],
-                'root_delay_seconds': str(root_delay / 65536),
-                'root_dispersion_seconds': str(root_dispersion / 65536),
-            })
-        except (OSError, ValueError):
-            samples.append({'host': host, 'valid': False})
+        sample = None
+        for _ in range(2):
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                    client.settimeout(1.5)
+                    client.connect((host, 123))
+                    packet = bytearray(48)
+                    packet[0] = 0x23
+                    packet[40:48] = nonce = secrets.token_bytes(8)
+                    sent = time.monotonic()
+                    client.send(packet)
+                    raw = client.recv(1024)
+                    received = time.monotonic()
+                if (len(raw) < 48 or raw[0] >> 6 == 3 or raw[0] & 7 != 4
+                        or not 1 <= raw[1] <= 15 or raw[24:32] != nonce):
+                    raise ValueError('Invalid NTP reply')
+                t2, f2, t3, f3 = struct.unpack_from('!4I', raw, 32)
+                if not (t2 or f2) or not (t3 or f3):
+                    raise ValueError('Missing NTP timestamp')
+                # Unfold around 2026, independent of the system date, including
+                # server timestamps after the 2036 NTP era rollover.
+                pivot = 3_976_214_400
+                receive_utc = pivot + (t2 - pivot + 2**31) % 2**32 - 2**31 + f2 / 2**32
+                transmit_utc = pivot + (t3 - pivot + 2**31) % 2**32 - 2**31 + f3 / 2**32
+                delay = (received - sent) - (transmit_utc - receive_utc)
+                if transmit_utc < receive_utc or not 0 <= delay <= 0.5:
+                    raise ValueError('Invalid NTP round trip')
+                utc_at_receive = transmit_utc - 2_208_988_800 + delay / 2
+                estimates.append(utc_at_receive - received)
+                root_delay, root_dispersion = struct.unpack_from('!iI', raw, 4)
+                sample = {
+                    'host': host, 'valid': True, 'rtt_seconds': str(delay), 'stratum': raw[1],
+                    'root_delay_seconds': str(root_delay / 65536),
+                    'root_dispersion_seconds': str(root_dispersion / 65536),
+                }
+                break
+            except (OSError, ValueError):
+                continue
+        samples.append(sample if sample is not None else {'host': host, 'valid': False})
     if len(estimates) < 2 or max(estimates) - min(estimates) > 0.25:
         raise TraderError('E_CLOCK', 'Insufficient consistent NTP samples; no opening permitted')
     monotonic = time.monotonic()

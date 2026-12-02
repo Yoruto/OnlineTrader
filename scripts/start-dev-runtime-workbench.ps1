@@ -179,7 +179,7 @@ try {
     else {
         $sourceRoot
     }
-    $loadedSource = @(& $python -X utf8 -c 'from pathlib import Path; import online_trader; from online_trader.desktop.entrypoint import main; print(Path(online_trader.__file__).resolve())' 2>> $stderrLog)
+    $loadedSource = @(& $python -X utf8 -c 'from pathlib import Path; import online_trader; from online_trader.desktop.entrypoint import main; from online_trader.desktop.workbench import WorkbenchWindow; print(Path(online_trader.__file__).resolve())' 2>> $stderrLog)
     if ($LASTEXITCODE -ne 0 -or -not $loadedSource) {
         throw "无法从项目环境导入 OnlineTrader，详见：$stderrLog"
     }
