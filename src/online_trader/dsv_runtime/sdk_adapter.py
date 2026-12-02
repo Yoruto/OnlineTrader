@@ -1298,8 +1298,8 @@ class DsvSdkAdapter:
             if fact['kind'] == 'ORDER' and fact['status'] == 'ALIVE' and fact['trading_day'] == day:
                 order = state['orders'][fact['child_order_id']]
                 if order['effect'] == 'REDUCE':
-                    active_closes.setdefault(order['contract_id'], {})[fact['native_order_id']] = (
-                        order['original_qty'] - fact['filled_qty'])
+                    active_closes.setdefault(order['contract_id'], {})[fact['native_order_id']] = max(
+                        0, order['original_qty'] - fact['filled_qty'])
         for market in markets:
             if active_orders := active_closes.get(market['contract_id']):
                 market['active_close_order_qty'] = active_orders

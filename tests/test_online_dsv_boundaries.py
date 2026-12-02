@@ -41,9 +41,15 @@ class DsvScopeBoundaryTests(unittest.TestCase):
         for changes in ({'opening_attempts':True},{'opening_attempts':0},{'max_order_quantity':0},
                         {'max_order_quantity':False},{'risk_budget':'0'},{'profile_hash':'x'*64},
                         {'calendar_hash':'x'*64},{'credentials':'never-export'},
-                        {'not_after_utc':'2026-11-12T07:00:00Z'},{'contracts':['CFFEX.IF2612']}):
+                        {'not_after_utc':'2026-11-12T07:00:00Z'},{'contracts':['UNKNOWN.xx2701']}):
             with self.subTest(changes=changes),self.assertRaises(TraderError):
                 DsvSimulationGrant.parse(canonical_bytes(self.grant.value|changes))
+
+    def test_cffex_and_gfex_contracts_are_permitted_in_strategy_scope(self):
+        parsed = DsvSimulationGrant.parse(canonical_bytes(self.grant.value | {
+            'contracts': ['CFFEX.IH2701', 'GFEX.lc2701', 'CZCE.TA701'],
+        }))
+        self.assertEqual(parsed.value['contracts'], ['CFFEX.IH2701', 'GFEX.lc2701', 'CZCE.TA701'])
 
     def test_offline_prepare_does_not_read_credentials_connect_or_arm(self):
         with patch('online_trader.runtime.dsv_simulation.Thread') as ntp,patch.object(TqKqDsvPort,'connect') as connect,redirect_stdout(StringIO()) as stdout:

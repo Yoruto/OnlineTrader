@@ -118,7 +118,10 @@ def allow_cancel(market: Mapping[str, Any]) -> bool:
 
 
 def external_may_cross(order: Mapping[str, Any], direction: str, limit_price: str) -> bool:
-    if order['direction'] == direction:
+    ext_direction = order.get('direction')
+    if ext_direction not in {'BUY', 'SELL'}:
+        return True
+    if ext_direction == direction:
         return False
     price = order.get('limit_price')
     if price_value(price) is None:

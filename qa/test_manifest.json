@@ -3678,6 +3678,7 @@
         "DsvPlanBoundaryTests.test_entry_intent_waits_for_matching_ack_before_any_native_call",
         "DsvPlanBoundaryTests.test_plan_requires_exact_typed_scope_permit_and_original_hash",
         "DsvPlanBoundaryTests.test_restored_scope_identity_cannot_silently_change_its_contents",
+        "DsvScopeBoundaryTests.test_cffex_and_gfex_contracts_are_permitted_in_strategy_scope",
         "DsvScopeBoundaryTests.test_kernel_cannot_loosen_the_original_risk_budget",
         "DsvScopeBoundaryTests.test_manual_scope_cannot_be_reinterpreted_as_strategy_scope",
         "DsvScopeBoundaryTests.test_missing_force_close_calendar_is_not_replaced_by_invented_default",

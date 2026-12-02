@@ -126,7 +126,7 @@ class DsvSimulationGrant:
                 raise TraderError('E_ONLINE_SCOPE','Invalid strategy scope identity')
         contracts=value['contracts']
         if (type(contracts) is not list or not 1<=len(contracts)<=11
-                or any(type(code) is not str or not re.fullmatch(r'(?:(?:DCE|SHFE|INE)\.[a-z]{1,3}[0-9]{4}|CZCE\.[A-Z]{1,3}[0-9]{3,4})',code) for code in contracts)
+                or any(type(code) is not str or not re.fullmatch(r'(?:(?:DCE|SHFE|INE|GFEX)\.[a-z]{1,3}[0-9]{4}|CFFEX\.[A-Z]{1,3}[0-9]{4}|CZCE\.[A-Z]{1,3}[0-9]{3,4})',code) for code in contracts)
                 or len(set(contracts))!=len(contracts)):
             raise TraderError('E_ONLINE_SCOPE','Explicit supported future contracts are required')
         try:

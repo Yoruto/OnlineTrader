@@ -1227,7 +1227,22 @@ class ExplicitOrderController:
                 routes.append({'native_offset': offset, 'quantity': qty})
                 needed -= qty
         if not routes:
-            return [], 'CLOSE_BUDGET_EXHAUSTED' if result['routes'] else 'EMPTY_CLOSE_ROUTES'
+            if not result['routes']:
+                return [], 'EMPTY_CLOSE_ROUTES'
+            if budget is None:
+                return [], 'CLOSE_BUDGET_EXHAUSTED'
+            if budget.buckets_incomplete:
+                return [], 'MISSING_TODAY_HIS_BUCKETS'
+            summary = budget.bucket_summary()
+            offsets = ','.join(route['native_offset'] for route in result['routes'])
+            detail = (
+                f"offsets={offsets},cap=({summary['today_capacity']},{summary['historical_capacity']},"
+                f"{summary['total_capacity']}),res=({summary['reserved_today']},{summary['reserved_historical']},"
+                f"{summary['reserved_combined']},{summary['reserved_unknown']}),"
+                f"frozen=({summary['unattributed_frozen_today']},{summary['unattributed_frozen_historical']},"
+                f"{summary['unattributed_frozen_total']})"
+            )
+            return [], f'CLOSE_BUDGET_EXHAUSTED({detail})'
         return routes, None
 
     def plan_detached(self, state, row, market, wall_time):
@@ -2531,6 +2546,7 @@ class ExplicitOrderController:
                         'event': 'CONVERGENCE_ACTION',
                         'contract_id': cid,
                         'action': 'CANCEL_NON_STRATEGY_ORDER',
+                        'effect_id': req['id'],
                         'native_order_id': req['native_order_id'],
                         'direction': ext_order.get('direction'),
                         'volume_left': ext_order.get('volume_left'),
@@ -2630,6 +2646,7 @@ class ExplicitOrderController:
                         'contract_id': cid,
                         'action': 'CANCEL_EXCESS_CONVERGENCE_CLOSE',
                         'side': pos_side,
+                        'effect_id': request['id'],
                         'child_order_id': request['child_order_id'],
                         'native_order_id': request['native_order_id'],
                         'cancel_attempt': request.get('cancel_attempt'),
@@ -2763,6 +2780,7 @@ class ExplicitOrderController:
                     trading_day=state['trading_day'],
                 )
                 same_side = [p for p in owned_positions if p['direction'] == pos_side and p['owned']]
+                budget_fact_reason = None
                 try:
                     if budget.separated:
                         owner_buckets = {p['id']: self.position_buckets(state, p, cid) for p in same_side}
@@ -2778,10 +2796,14 @@ class ExplicitOrderController:
                 except TraderError as error:
                     if error.code not in {'E_OWNERSHIP', 'E_FACT_BARRIER'}:
                         raise
+                    budget_fact_reason = error.code
                     free_today = free_hist = 0
                 if not (free_today or free_hist):
                     contract_status = 'DEFERRED_FACTS_INCOMPLETE'
-                    contract_wait_reason = 'CLOSE_BUDGET_EXHAUSTED'
+                    contract_wait_reason = (
+                        budget_fact_reason
+                        or ('MISSING_TODAY_HIS_BUCKETS' if budget.buckets_incomplete else 'CLOSE_BUDGET_EXHAUSTED')
+                    )
                     events.append({
                         'event': 'CONVERGENCE_DEFERRED',
                         'contract_id': cid,
@@ -2789,6 +2811,7 @@ class ExplicitOrderController:
                         'reason': contract_wait_reason,
                         'needed': needed,
                         'reserved_qty': sum(item.quantity for item in budget.reservations),
+                        'budget': budget.bucket_summary(),
                     })
                     continue
                 min_qty = int(market.get('min_order_qty', 1))

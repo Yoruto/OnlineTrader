@@ -23,7 +23,7 @@ START_ERRORS = {
     'E_REVISION_CONFLICT': '账号或参数已变化，请重新点击启动策略。',
     'E_CALENDAR_INPUT': '没有取得完整交易时段，策略尚未启动，请稍后重试。',
     'E_CALENDAR_INCOMPLETE': '没有取得完整交易时段，策略尚未启动，请稍后重试。',
-    'E_ONLINE_SCOPE': '本次启动已过期或不在可用交易时段，请重新启动。',
+    'E_ONLINE_SCOPE': '本次启动范围校验未通过（可能已过期、不在可用交易时段或合约配置不受支持），请检查参数后重新启动。',
     'E_FACT_BARRIER': '该账号有原运行记录需要恢复或核对，未开启新策略。',
     'E_CONFIG': '交易参数不完整，请到「交易参数」中核对。',
     'E_METADATA': '没有取得完整的合约资料和交易时段，请检查网络后重试。',
@@ -190,8 +190,12 @@ class StrategyStarter(QObject):
 
     def _failed(self, result):
         code = result['code']
+        detail = str(result.get('detail') or '')
         from online_trader.runtime.desktop_bootstrap import ERROR_MESSAGES
-        message = ERROR_MESSAGES.get(code) or START_ERRORS.get(code, '启动未完成，请查看运行日志或检查账号设置。')
+        if code == 'E_ONLINE_SCOPE' and 'future contracts' in detail:
+            message = '配置中包含不支持或格式无效的期货合约代码，请在「交易参数」中检查合约代码。'
+        else:
+            message = ERROR_MESSAGES.get(code) or START_ERRORS.get(code, '启动未完成，请查看运行日志或检查账号设置。')
         self.status_timer.stop()
         self._set_status(message + f'（{code}）')
         self._launched = False
@@ -220,7 +224,10 @@ class StrategyStarter(QObject):
                 return
             if failure.is_file():
                 self.status_timer.stop()
-                self._failed({'code': record.get('error_code', 'E_STARTUP')})
+                self._failed({
+                    'code': record.get('error_code', 'E_STARTUP'),
+                    'detail': record.get('detail') or record.get('message') or '',
+                })
                 return
             phase = record.get('phase') or record.get('status')
             message = {

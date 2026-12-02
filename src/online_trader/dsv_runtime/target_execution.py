@@ -169,6 +169,7 @@ class CloseBudget:
     frozen_today: int = 0
     frozen_historical: int = 0
     frozen_total: int = 0
+    buckets_incomplete: bool = False
 
     def _used(self, bucket: str, position_id: str | None = None) -> int:
         return sum(item.quantity for item in self.reservations
@@ -203,6 +204,23 @@ class CloseBudget:
         bucket = _close_bucket(offset, self.separated)
         return min(self.available(offset), max(0, owned_qty - self._used(bucket, position_id)))
 
+    def bucket_summary(self) -> dict[str, int | bool]:
+        """Return bucket capacities, reservations, and unattributed freezes for diagnostics."""
+        return {
+            'separated': self.separated,
+            'buckets_incomplete': self.buckets_incomplete,
+            'today_capacity': self.today,
+            'historical_capacity': self.historical,
+            'total_capacity': self.total,
+            'reserved_today': sum(item.quantity for item in self.reservations if item.bucket == 'today'),
+            'reserved_historical': sum(item.quantity for item in self.reservations if item.bucket == 'historical'),
+            'reserved_combined': sum(item.quantity for item in self.reservations if item.bucket == 'combined'),
+            'reserved_unknown': sum(item.quantity for item in self.reservations if item.bucket == 'unknown'),
+            'unattributed_frozen_today': self._unattributed_frozen('today', self.frozen_today),
+            'unattributed_frozen_historical': self._unattributed_frozen('historical', self.frozen_historical),
+            'unattributed_frozen_total': self._unattributed_frozen('combined', self.frozen_total),
+        }
+
 
 def _close_bucket(offset: str | None, separated: bool) -> str:
     if not separated:
@@ -226,11 +244,21 @@ def close_budget(
     total = int(market.get(f'{side}_qty', 0)) if known else 0
     today = market.get(f'{side}_today')
     historical = market.get(f'{side}_historical')
+    buckets_incomplete = False
     if today is None or historical is None or today + historical != total:
+        buckets_incomplete = bool(separated and known and total > 0)
         today, historical = (0, 0) if separated else (total, 0)
     snapshot = market.get('active_close_order_qty', {})
-    external = {str(order['native_order_id']): order for order in market.get('external_order_reservations', ())
-                if order['direction'] == close_direction and order.get('native_offset') != 'OPEN'}
+    external = {}
+    unknown_direction_external = []
+    for order in market.get('external_order_reservations', ()):
+        if order.get('native_offset') == 'OPEN':
+            continue
+        ext_direction = order.get('direction')
+        if ext_direction == close_direction:
+            external[str(order['native_order_id'])] = order
+        elif ext_direction not in {'BUY', 'SELL'}:
+            unknown_direction_external.append(order)
     reservations = []
     for order in orders:
         if (order.get('contract_id') != contract_id or order.get('effect') != 'REDUCE'
@@ -262,8 +290,10 @@ def close_budget(
     for order in external.values():
         bucket = _close_bucket(order.get('native_offset'), separated)
         reservations.append(CloseReservation(bucket, order['volume_left'], order['volume_left']))
+    for order in unknown_direction_external:
+        reservations.append(CloseReservation('unknown', int(order['volume_left']), 0))
     frozen_today = market.get(f'{side}_frozen_today', 0)
     frozen_historical = market.get(f'{side}_frozen_historical', 0)
     frozen_total = max(market.get(f'{side}_frozen_qty', 0), frozen_today + frozen_historical)
     return CloseBudget(today, historical, total, separated, tuple(reservations),
-                       frozen_today, frozen_historical, frozen_total)
+                       frozen_today, frozen_historical, frozen_total, buckets_incomplete)

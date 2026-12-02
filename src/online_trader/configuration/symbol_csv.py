@@ -144,7 +144,8 @@ def resolve_contract(value):
             continue
         resolved = ALIASES.get(alias.casefold())
         if resolved and (not dot or exchange.upper() == resolved[0]):
-            matches.add(f"{resolved[0]}.{resolved[1]}{month}")
+            normalized_month = month[-3:] if resolved[0] == "CZCE" and len(month) == 4 else month
+            matches.add(f"{resolved[0]}.{resolved[1]}{normalized_month}")
     if len(matches) == 1:
         return matches.pop()
     # Future products remain possible only with a fully qualified, explicit code.

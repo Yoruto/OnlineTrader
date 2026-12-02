@@ -114,11 +114,14 @@ class SymbolCsvTests(unittest.TestCase):
         for alias, (exchange, product) in ALIASES.items():
             with self.subTest(alias=alias):
                 self.assertEqual(resolve_contract(alias + "701"), f"{exchange}.{product}701")
-                self.assertEqual(resolve_contract(alias + "2701"), f"{exchange}.{product}2701")
+                expected_4digit = f"{exchange}.{product}701" if exchange == "CZCE" else f"{exchange}.{product}2701"
+                self.assertEqual(resolve_contract(alias + "2701"), expected_4digit)
 
     def test_exchange_and_product_case_normalization(self):
         self.assertEqual(resolve_contract("shfe.AU2612"), "SHFE.au2612")
         self.assertEqual(resolve_contract("czce.ta701"), "CZCE.TA701")
+        self.assertEqual(resolve_contract("PTA2701"), "CZCE.TA701")
+        self.assertEqual(resolve_contract("CZCE.TA2701"), "CZCE.TA701")
         self.assertEqual(resolve_contract("沪深3002612"), "CFFEX.IF2612")
         self.assertEqual(resolve_contract("20号胶2612"), "INE.nr2612")
 
