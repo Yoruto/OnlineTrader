@@ -93,7 +93,7 @@ class WorkbenchLayout:
                 dialog_created=window.register_parameter_dialog,
                 profile_reloaded=self._parameter_profile_reloaded,
                 record_context=self._record_ui_hang_context,
-                contract_catalog=lambda: self.manual.manual_catalog,
+                contract_catalog=lambda: self.manual.manual_catalog or None,
                 load_catalog=self.load_manual_catalog,
                 market_read_busy=lambda: self.market_reads.busy,
                 can_read_offset=lambda: window.store is not None and window.selected_account is not None,
@@ -799,7 +799,7 @@ class WorkbenchLayout:
         self._position_warnings = ()
         self.orders.reset()
         self.manual.reset()
-        self.parameters.set_contract_catalog(())
+        self.parameters.set_contract_catalog(None)
         self.connection_monitor.reset()
         mf_panel = getattr(self, 'market_feed_panel', None)
         if mf_panel is not None:

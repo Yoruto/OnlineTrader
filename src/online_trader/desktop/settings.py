@@ -142,14 +142,17 @@ class SettingsDialog(QDialog):
     templates_changed = Signal()
     template_directory_changed = Signal(str)
 
-    def __init__(self, parent=None, *, baseline_loader=None, contract_catalog=(), contract_catalog_loader=None,
+    def __init__(self, parent=None, *, baseline_loader=None, contract_catalog=None, contract_catalog_loader=None,
                  manual_only=False):
         super().__init__(parent)
         self._baseline, self._manifest = (baseline_loader or _default_baseline)()
         self._profile = self._baseline
         self._template_store = None
         self._template_snapshot = None
-        self._contract_catalog = tuple(dict.fromkeys(contract_catalog or ()))
+        self._contract_catalog = (
+            None if contract_catalog is None
+            else tuple(dict.fromkeys(code for code in contract_catalog if isinstance(code, str)))
+        )
         self._contract_catalog_loader = contract_catalog_loader
         self._manual_only = manual_only
         self._symbol_editor = None
@@ -384,7 +387,10 @@ class SettingsDialog(QDialog):
         super().closeEvent(event)
 
     def set_contract_catalog(self, contracts):
-        self._contract_catalog = tuple(dict.fromkeys(code for code in (contracts or ()) if isinstance(code, str)))
+        self._contract_catalog = (
+            None if contracts is None
+            else tuple(dict.fromkeys(code for code in contracts if isinstance(code, str)))
+        )
         if self._symbol_editor is not None:
             self._symbol_editor.set_contract_catalog(self._contract_catalog)
         if self._parameter_editor is not None:

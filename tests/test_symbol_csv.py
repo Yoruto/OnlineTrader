@@ -113,7 +113,11 @@ class SymbolCsvTests(unittest.TestCase):
         self.assertEqual(len(ALIASES), 144)
         for alias, (exchange, product) in ALIASES.items():
             with self.subTest(alias=alias):
-                self.assertEqual(resolve_contract(alias + "701"), f"{exchange}.{product}701")
+                if exchange == "CZCE":
+                    self.assertEqual(resolve_contract(alias + "701"), f"{exchange}.{product}701")
+                else:
+                    with self.assertRaises(TraderError):
+                        resolve_contract(alias + "701")
                 expected_4digit = f"{exchange}.{product}701" if exchange == "CZCE" else f"{exchange}.{product}2701"
                 self.assertEqual(resolve_contract(alias + "2701"), expected_4digit)
 
@@ -257,3 +261,33 @@ class SymbolCsvTests(unittest.TestCase):
         for wrong in ("DCE.br2701", "SHFE.pt2706", "CZCE.bz701"):
             with self.subTest(wrong=wrong), self.assertRaises(TraderError):
                 resolve_contract(wrong)
+
+    def test_unified_contract_parser_rules_and_cross_module_consistency(self):
+        from datetime import date
+        from online_trader.configuration.instrument_identity import parse_contract
+        from online_trader.configuration.instrument_rules import product_code
+        from online_trader.configuration.rollover import contract_delivery_ym, future_product
+
+        ref = date(2026, 12, 2)
+        for invalid in ("SHFE.cu701", "GFEX.pt701", "CZCE.TA1701", "cu701", "pt701", "ta1701"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(TraderError):
+                    resolve_contract(invalid, today=ref)
+                self.assertIsNone(parse_contract(invalid, today=ref))
+                self.assertIsNone(future_product(invalid))
+                self.assertIsNone(contract_delivery_ym(invalid, today=ref))
+                self.assertIsNone(product_code(invalid))
+
+        self.assertEqual(resolve_contract("CZCE.TA701", today=ref), "CZCE.TA701")
+        self.assertEqual(resolve_contract("CZCE.TA2701", today=ref), "CZCE.TA701")
+        self.assertEqual(contract_delivery_ym("CZCE.TA701", today=ref), (2027, 1))
+        self.assertEqual(contract_delivery_ym("CZCE.TA2701", today=ref), (2027, 1))
+        self.assertEqual(future_product("CZCE.TA701"), ("CZCE", "TA"))
+        self.assertEqual(product_code("CZCE.TA701"), "TA")
+
+        self.assertEqual(resolve_contract("SHFE.ZZ2705", today=ref), "SHFE.zz2705")
+        parsed_unknown = parse_contract("SHFE.ZZ2705", today=ref)
+        self.assertIsNotNone(parsed_unknown)
+        self.assertEqual(parsed_unknown.code, "SHFE.zz2705")
+        self.assertEqual(future_product("SHFE.ZZ2705"), ("SHFE", "zz"))
+        self.assertIsNone(product_code("SHFE.ZZ2705"))

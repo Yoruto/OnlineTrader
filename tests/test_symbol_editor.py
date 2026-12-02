@@ -176,29 +176,49 @@ class SymbolEditorTests(unittest.TestCase):
         self.assertEqual(editor.result_profile.to_settings()['trade']['max_volume'], 12)
         self.assertEqual(len(editor.result_profile.to_settings()['symbols']), 6)
 
-    def test_contract_dropdown_suggests_up_to_six_months_offline_and_from_catalog(self):
-        offline, from_catalog = suggest_contracts('ag', (), limit=6, today=date(2026, 11, 24))
-        self.assertFalse(from_catalog)
-        self.assertEqual(
-            offline,
-            ['SHFE.ag2612', 'SHFE.ag2701', 'SHFE.ag2702', 'SHFE.ag2703', 'SHFE.ag2704', 'SHFE.ag2705'],
-        )
+    def test_contract_dropdown_uses_real_catalog_without_offline_months(self):
+        ref = date(2026, 12, 2)
+        # Catalog unavailable (None) or empty (()) never invents offline months.
+        self.assertEqual(suggest_contracts('ag', None, limit=6, today=ref), ([], False))
+        self.assertEqual(suggest_contracts('ag', (), limit=6, today=ref), ([], False))
+        # Catalog available without CM does not invent CM months.
+        catalog = [f'SHFE.ag2612', *(f'SHFE.ag270{m}' for m in range(1, 9)), 'SHFE.cu2701']
+        self.assertEqual(suggest_contracts('cm', catalog, limit=6, today=ref), ([], False))
+
         dialog = self.dialog()
         dialog.show()
         self.app.processEvents()
         dialog.fields['code'].setFocus()
         QTest.keyClicks(dialog.fields['code'], 'ag')
-        codes = [dialog.suggestion_list.item(i).data(Qt.UserRole) for i in range(dialog.suggestion_list.count())]
-        self.assertEqual(len(codes), 6)
-        self.assertTrue(dialog.suggestion_list.isVisible())
-        self.assertTrue(all(item.startswith('SHFE.ag') for item in codes))
+        self.assertEqual(dialog.suggestion_list.count(), 0)
+        self.assertFalse(dialog.suggestion_list.isVisible())
 
-        catalog = [f'SHFE.ag2612', *(f'SHFE.ag270{m}' for m in range(1, 9)), 'SHFE.cu2701']
-        dialog.set_contract_catalog(catalog)
-        codes = [dialog.suggestion_list.item(i).data(Qt.UserRole) for i in range(dialog.suggestion_list.count())]
+        dialog.set_contract_catalog_error('E_CONTRACT_CATALOG')
+        self.assertEqual(dialog.suggestion_list.count(), 0)
+        self.assertFalse(dialog.suggestion_list.isVisible())
+        self.assertIn('手动填写完整合约代码', dialog.contract_hint.text())
+
+        # Manual entry remains possible when catalog is unavailable.
+        dialog.fields['code'].setText('SHFE.cm2705')
+        self.assertTrue(dialog.validate_symbol())
+
+        dialog2 = self.dialog()
+        dialog2.set_contract_catalog(catalog)
+        dialog2.show()
+        self.app.processEvents()
+        dialog2.fields['code'].setFocus()
+        QTest.keyClicks(dialog2.fields['code'], 'ag')
+        codes = [dialog2.suggestion_list.item(i).data(Qt.UserRole) for i in range(dialog2.suggestion_list.count())]
         self.assertEqual(
             codes,
             ['SHFE.ag2612', 'SHFE.ag2701', 'SHFE.ag2702', 'SHFE.ag2703', 'SHFE.ag2704', 'SHFE.ag2705'],
+        )
+
+        # Once a new product is listed in the real catalog, suggestions appear from the catalog.
+        listed_cm = catalog + ['SHFE.cm2705', 'SHFE.cm2706']
+        self.assertEqual(
+            suggest_contracts('cm', listed_cm, limit=6, today=ref),
+            (['SHFE.cm2705', 'SHFE.cm2706'], True),
         )
 
     def test_contract_dropdown_single_click_selects_and_closes(self):

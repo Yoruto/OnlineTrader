@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import re
 
-from online_trader.configuration.symbol_csv import ALL_ALIASES
+from online_trader.configuration.instrument_identity import PRODUCT_EXCHANGES, parse_contract
 from online_trader.domain.values import decimal_text, decimal_value
 from online_trader.errors import TraderError
 
@@ -14,12 +14,10 @@ EXCHANGE_LABELS = {
     'CFFEX': '中金所', 'SHFE': '上期所', 'DCE': '大商所',
     'CZCE': '郑商所', 'INE': '能源中心', 'GFEX': '广期所',
 }
-PRODUCT_EXCHANGES = {product.upper(): exchange for exchange, product in ALL_ALIASES.values()}
 _CODE = re.compile(r'^[A-Za-z]{1,3}★?$')
 _NAME = re.compile(r'^[\u4e00-\u9fffA-Za-z0-9（）()]{1,16}$')
 _NUMBER = re.compile(r'^[0-9]+(?:\.[0-9]+)?')
 _PERCENT = re.compile(r'^(\d+(?:\.\d+)?)%')
-_CONTRACT = re.compile(r'([A-Z]+)\.([a-zA-Z]{1,3})[0-9]{3,4}\Z')
 
 
 @dataclass(frozen=True)
@@ -57,9 +55,9 @@ class ProductRule:
 
 
 def product_code(contract):
-    match = _CONTRACT.fullmatch(contract)
-    if match is not None and PRODUCT_EXCHANGES.get(match[2].upper()) == match[1]:
-        return match[2].upper()
+    parsed = parse_contract(contract)
+    if parsed is not None and PRODUCT_EXCHANGES.get(parsed.product.upper()) == parsed.exchange:
+        return parsed.product.upper()
     return None
 
 

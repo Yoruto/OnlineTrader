@@ -14,6 +14,7 @@ import time
 
 from online_trader.domain.values import decimal_text, identifier
 from online_trader.errors import TraderError
+from online_trader.configuration.instrument_identity import parse_contract
 from online_trader.configuration.rollover import expiry_date, filter_active_contracts, future_product
 from online_trader.gateway.tqkq import number
 from online_trader.scheduling.calendar import TradingCalendar
@@ -219,7 +220,8 @@ def read_metadata(credential_reference, contracts, *, now=None, timeout_seconds=
         _error('启动品种列表无效。')
     for code in contracts:
         identifier(code)
-        if not re.fullmatch(r'(?:SHFE|DCE|CZCE|CFFEX|INE|GFEX)\.[A-Za-z]+\d+', code):
+        parsed = parse_contract(code)
+        if parsed is None or parsed.code != code:
             _error('启动需要明确的期货合约代码。')
     instant = now or datetime.now(timezone.utc)
     if instant.tzinfo is None:

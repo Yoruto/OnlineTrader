@@ -29,7 +29,7 @@ def fit_dialog(dialog, width, height):
 
 
 class SymbolEditorDialog(QDialog):
-    def __init__(self, profile, parent=None, *, symbol_row=None, contract_catalog=(), catalog_loader=None,
+    def __init__(self, profile, parent=None, *, symbol_row=None, contract_catalog=None, catalog_loader=None,
                  max_symbols=MAX_RUNTIME_SYMBOLS):
         super().__init__(parent)
         self.base_profile, self.base_hash = profile, profile.content_hash
@@ -38,7 +38,7 @@ class SymbolEditorDialog(QDialog):
         self.result_profile = self.result_symbol = None
         self._catalog_loader = catalog_loader
         self._catalog_loading = False
-        self._contract_catalog = tuple(filter_active_contracts(contract_catalog or ()))
+        self._contract_catalog = None if contract_catalog is None else tuple(filter_active_contracts(contract_catalog))
         rows = form_values(profile)['symbols']
         if symbol_row is not None and not 0 <= symbol_row < len(rows):
             raise TraderError('E_CONFIG_EDIT', '请选择一个有效品种。')
@@ -149,7 +149,7 @@ class SymbolEditorDialog(QDialog):
         self.more_button.setText('更多设置 ▾' if checked else '更多设置 ▸')
 
     def start_catalog_load(self):
-        if self._contract_catalog or self._catalog_loader is None:
+        if self._contract_catalog is not None or self._catalog_loader is None:
             return
         self._catalog_loading = True
         self.contract_hint.setText('正在加载可选期货合约；也可以直接输入完整合约代码。')
@@ -161,23 +161,18 @@ class SymbolEditorDialog(QDialog):
             self.set_contract_catalog_error('E_CONTRACT_CATALOG')
 
     def set_contract_catalog(self, contracts):
-        self._contract_catalog = tuple(filter_active_contracts(contracts or ()))
+        self._contract_catalog = None if contracts is None else tuple(filter_active_contracts(contracts))
         self._catalog_loading = False
         self._refresh_contract_suggestions(self.fields['code'].text())
 
     def set_contract_catalog_error(self, code):
         self._catalog_loading = False
+        self._set_suggestions(())
         text = self.fields['code'].text().strip()
         try:
             resolve_contract(text)
         except TraderError:
-            matches, _ = suggest_contracts(text, self._contract_catalog, limit=MAX_CONTRACT_SUGGESTIONS)
-            if matches:
-                self._set_suggestions(matches)
-                self.contract_hint.setText(f'目录暂不可用（{code}），已生成 {len(matches)} 个常用月份供点击选择。')
-            else:
-                self._set_suggestions(())
-                self.contract_hint.setText(f'合约目录加载失败（{code}），仍可输入简称选择月份或手动填写完整代码。')
+            self.contract_hint.setText(f'合约目录加载失败（{code}），请手动填写完整合约代码（例如 cu2701 或 SHFE.cu2701）。')
 
     def _set_suggestions(self, matches):
         codes = list(matches[:MAX_CONTRACT_SUGGESTIONS])
@@ -220,24 +215,27 @@ class SymbolEditorDialog(QDialog):
             self._set_suggestions(())
             return
 
-        matches, from_catalog = suggest_contracts(text, self._contract_catalog, limit=MAX_CONTRACT_SUGGESTIONS)
+        matches, _ = suggest_contracts(text, self._contract_catalog, limit=MAX_CONTRACT_SUGGESTIONS)
         self._set_suggestions(matches)
         if matches:
-            if from_catalog:
-                self.contract_hint.setText(f'找到 {len(matches)} 个可选合约，点击下方列表即可选中。')
-            else:
-                self.contract_hint.setText(f'已匹配 {len(matches)} 个常用月份，点击下方列表即可选中。')
-        else:
-            if text.strip() and self._contract_catalog:
+            self.contract_hint.setText(f'找到 {len(matches)} 个可选合约，点击下方列表即可选中。')
+        elif self._catalog_loading:
+            self.contract_hint.setText('正在加载可选期货合约；也可以直接输入完整合约代码。')
+        elif self._contract_catalog is not None:
+            if text.strip():
                 self.contract_hint.setText('当前目录没有匹配合约；可继续输入或手动填写完整代码。')
-            elif text.strip() and self._catalog_loading:
-                self.contract_hint.setText('正在加载可选期货合约；也可以直接输入完整合约代码。')
+            elif not self._contract_catalog:
+                self.contract_hint.setText('当前合约目录为空；请直接输入完整合约代码（例如 cu2701 或 SHFE.cu2701）。')
+            else:
+                self.contract_hint.setText('支持品种简称（如 ag、白银）从目录匹配，或直接输入完整代码。')
+        else:
+            self.contract_hint.setText('合约目录未加载；请直接输入完整合约代码（例如 cu2701 或 SHFE.cu2701）。')
 
     def _sync_contract(self):
         try: code = resolve_contract(self.fields['code'].text().strip())
         except TraderError:
-            if not self._catalog_loading and not self._contract_catalog:
-                self.contract_hint.setText('支持品种简称（如 ag、白银）从下方列表选月份，或直接输入完整代码。')
+            if not self._catalog_loading and self._contract_catalog is None:
+                self.contract_hint.setText('合约目录未加载；请直接输入完整合约代码（例如 cu2701 或 SHFE.cu2701）。')
             return None
         name = PRODUCT_NAMES.get(re.sub(r'\d+$', '', code), '')
         self.contract_hint.setText('已识别：' + code)

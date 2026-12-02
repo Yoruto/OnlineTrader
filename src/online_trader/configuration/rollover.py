@@ -5,66 +5,17 @@ from decimal import Decimal, InvalidOperation
 import re
 
 from online_trader.configuration.dsv import DsvProfile
+from online_trader.configuration.instrument_identity import (
+    CHINA_TIME,
+    contract_delivery_ym,
+    filter_active_contracts,
+    future_product,
+    is_contract_expired,
+)
 from online_trader.errors import TraderError
 
 
-CHINA_TIME = timezone(timedelta(hours=8))
-_FUTURE = re.compile(r"([A-Z]{2,8})\.([A-Za-z]{1,16})[0-9]{1,2}(0[1-9]|1[0-2])\Z")
 _EXPIRY = re.compile(r"([0-9]{4})[-/.]([0-9]{1,2})[-/.]([0-9]{1,2})(?:$|[T ])")
-
-
-def future_product(code):
-    """Return the exact exchange/product pair of a dated futures contract."""
-    match = _FUTURE.fullmatch(code) if isinstance(code, str) else None
-    return match.group(1, 2) if match else None
-
-
-def contract_delivery_ym(code, *, today=None):
-    """Return ``(year, month)`` for a dated futures contract, or ``None`` if invalid."""
-    product = future_product(code)
-    if product is None:
-        return None
-    exchange, symbol = product
-    digits = code[len(exchange) + 1 + len(symbol):]
-    if len(digits) not in (3, 4) or not digits.isdecimal():
-        return None
-    month = int(digits[-2:])
-    if not 1 <= month <= 12:
-        return None
-    reference = today or datetime.now(CHINA_TIME).date()
-    if len(digits) == 4:
-        year = 2000 + int(digits[:2])
-    else:
-        y_digit = int(digits[0])
-        base = (reference.year // 10) * 10 + y_digit
-        candidates = (base - 10, base, base + 10)
-        year = min(candidates, key=lambda candidate: (abs(candidate - reference.year), candidate < reference.year))
-    return year, month
-
-
-def is_contract_expired(code, *, today=None):
-    """Return ``True`` when ``code`` is an invalid or past-delivery futures contract."""
-    ym = contract_delivery_ym(code, today=today)
-    if ym is None:
-        return True
-    reference = today or datetime.now(CHINA_TIME).date()
-    year, month = ym
-    if (year, month) < (reference.year, reference.month):
-        return True
-    if year > reference.year + 5:
-        return True
-    return False
-
-
-def filter_active_contracts(contracts, *, today=None):
-    """Return deduplicated, syntactically valid, non-expired dated futures contracts."""
-    if not contracts:
-        return []
-    reference = today or datetime.now(CHINA_TIME).date()
-    return sorted({
-        code for code in contracts
-        if isinstance(code, str) and not is_contract_expired(code, today=reference)
-    })
 
 
 def expiry_date(raw):

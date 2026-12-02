@@ -11,11 +11,14 @@ from online_trader.desktop.symbol_editor import SymbolEditorDialog, fit_dialog
 
 
 class ParameterEditorDialog(QDialog):
-    def __init__(self, profile, parent=None, *, manual_only=False, contract_catalog=(), catalog_loader=None):
+    def __init__(self, profile, parent=None, *, manual_only=False, contract_catalog=None, catalog_loader=None):
         super().__init__(parent)
         self.base_profile, self.result_profile = profile, None
         self.base_hash = profile.content_hash
-        self._contract_catalog = tuple(dict.fromkeys(contract_catalog or ()))
+        self._contract_catalog = (
+            None if contract_catalog is None
+            else tuple(dict.fromkeys(code for code in contract_catalog if isinstance(code, str)))
+        )
         self._catalog_loader = catalog_loader
         self._symbol_editor = None
         self._closed = False
@@ -144,7 +147,10 @@ class ParameterEditorDialog(QDialog):
         return self._edit_symbol(rows[0].row())
 
     def set_contract_catalog(self, contracts):
-        self._contract_catalog = tuple(dict.fromkeys(code for code in (contracts or ()) if isinstance(code, str)))
+        self._contract_catalog = (
+            None if contracts is None
+            else tuple(dict.fromkeys(code for code in contracts if isinstance(code, str)))
+        )
         if self._symbol_editor is not None:
             self._symbol_editor.set_contract_catalog(self._contract_catalog)
 

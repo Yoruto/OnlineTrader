@@ -1,15 +1,22 @@
 """Whole-batch DSV symbol CSV previews; no live contract discovery or activation."""
 
 import csv
-from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from io import StringIO
 from pathlib import Path
 import re
-from types import MappingProxyType
 
 from online_trader.configuration.dsv import DsvProfile, MAX_SYMBOLS
 from online_trader.configuration.files import publish_new_bytes
+from online_trader.configuration.instrument_identity import (
+    ALIASES,
+    ALL_ALIASES,
+    EXCHANGES,
+    PRODUCT_NAMES,
+    filter_active_contracts,
+    future_product,
+    resolve_contract,
+)
 from online_trader.domain.values import decimal_text
 from online_trader.errors import TraderError
 
@@ -22,90 +29,6 @@ _HEADERS = dict(zip(HEADERS, FIELDS)) | {key: key for key in FIELDS} | {"半仓%
 _REQUIRED = frozenset(FIELDS[:5])
 _DECIMALS = frozenset({"open_offset", "stop_offset", "profit_offset", "half_close_ratio", "hysteresis_points"})
 _NUMBER = re.compile(r"(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?\Z")
-# Data facts from DSV SYMBOL_ALIAS, gui.py 3060-3130; source fingerprint in
-# docs/parameter-workspace-contract.md. These aliases are not a contract catalog.
-_GROUPS = (
- ("SHFE", "cu", "铜", "CU"), ("SHFE", "al", "铝", "AL"), ("SHFE", "zn", "锌", "ZN"),
- ("SHFE", "pb", "铅", "PB"), ("SHFE", "ni", "镍", "NI"), ("SHFE", "sn", "锡", "SN"),
- ("SHFE", "au", "黄金", "AU"), ("SHFE", "ag", "白银", "AG"), ("SHFE", "rb", "螺纹钢", "螺纹", "RB"),
- ("SHFE", "hc", "热卷", "HC"), ("SHFE", "bu", "沥青", "BU"), ("SHFE", "fu", "燃料油", "FU"),
- ("SHFE", "ru", "橡胶", "RU"), ("SHFE", "sp", "纸浆", "SP"), ("SHFE", "ss", "不锈钢", "SS"),
- ("SHFE", "ao", "氧化铝", "AO"), ("DCE", "a", "豆一", "A"), ("DCE", "b", "豆二", "B"),
- ("DCE", "m", "豆粕", "M"), ("DCE", "y", "豆油", "Y"), ("DCE", "p", "棕榈油", "棕榈", "P"),
- ("DCE", "c", "玉米", "C"), ("DCE", "cs", "淀粉", "CS"), ("DCE", "jd", "鸡蛋", "JD"),
- ("DCE", "lh", "生猪", "LH"), ("DCE", "l", "塑料", "L"), ("DCE", "v", "PVC", "V"),
- ("DCE", "pp", "聚丙烯", "PP"), ("DCE", "eg", "乙二醇", "EG"), ("DCE", "eb", "苯乙烯", "EB"),
- ("DCE", "pg", "液化石油气", "PG"), ("DCE", "j", "焦炭", "J"), ("DCE", "jm", "焦煤", "JM"),
- ("DCE", "i", "铁矿石", "I"), ("DCE", "lg", "原木", "LG"),
- ("CZCE", "TA", "PTA", "精对苯二甲酸", "TA"), ("CZCE", "OI", "菜油", "菜籽油", "OI"),
- ("CZCE", "SR", "白糖", "SR"), ("CZCE", "CF", "棉花", "CF"), ("CZCE", "CY", "棉纱", "CY"),
- ("CZCE", "MA", "甲醇", "MA"), ("CZCE", "FG", "玻璃", "FG"), ("CZCE", "SA", "纯碱", "SA"),
- ("CZCE", "ZC", "动力煤", "ZC"), ("CZCE", "RM", "菜粕", "RM"), ("CZCE", "AP", "苹果", "AP"),
- ("CZCE", "CJ", "红枣", "CJ"), ("CZCE", "PK", "花生", "PK"), ("CZCE", "SF", "硅铁", "SF"),
- ("CZCE", "SM", "锰硅", "SM"), ("CZCE", "UR", "尿素", "UR"), ("CZCE", "PF", "短纤", "PF"),
- ("CZCE", "SH", "烧碱", "SH"), ("CZCE", "PX", "对二甲苯", "PX"),
- ("CFFEX", "IF", "沪深300", "IF"), ("CFFEX", "IH", "上证50", "IH"),
- ("CFFEX", "IC", "中证500", "IC"), ("CFFEX", "IM", "中证1000", "IM"),
- ("CFFEX", "T", "十年国债", "T"), ("CFFEX", "TF", "五年国债", "TF"),
- ("CFFEX", "TS", "二年国债", "TS"), ("CFFEX", "TL", "三十国债", "TL"),
- ("INE", "sc", "原油", "SC"), ("INE", "nr", "20号胶", "NR"), ("INE", "lu", "低硫燃油", "LU"),
- ("INE", "bc", "国际铜", "BC"), ("INE", "ec", "集运指数", "EC"),
- ("GFEX", "si", "工业硅", "SI"), ("GFEX", "lc", "碳酸锂", "LC"), ("GFEX", "ps", "多晶硅", "PS"),
-)
-# Extended domestic futures varieties legally listed across China's 6 futures
-# exchanges (SHFE / DCE / CZCE / CFFEX / INE / GFEX), kept separate from the
-# original 144-entry DSV static alias baseline (_GROUPS / ALIASES).
-_EXTENDED_GROUPS = (
-    # SHFE (上期所)
-    ("SHFE", "wr", "线材", "WR"),
-    ("SHFE", "br", "丁二烯橡胶", "合成橡胶", "BR"),
-    ("SHFE", "ad", "铸造铝合金", "铝合金", "AD"),
-    ("SHFE", "op", "胶版印刷纸", "胶版纸", "OP"),
-    ("SHFE", "cm", "瓦楞原纸", "CM"),
-    # DCE (大商所)
-    ("DCE", "rr", "粳米", "RR"),
-    ("DCE", "fb", "纤维板", "FB"),
-    ("DCE", "bb", "胶合板", "BB"),
-    ("DCE", "bz", "纯苯", "BZ"),
-    # CZCE (郑商所)
-    ("CZCE", "PR", "瓶片", "PR"),
-    ("CZCE", "PL", "丙烯", "PL"),
-    ("CZCE", "SO", "葵花籽油", "SO"),
-    ("CZCE", "RS", "菜籽", "油菜籽", "RS"),
-    ("CZCE", "WH", "强麦", "WH"),
-    ("CZCE", "PM", "普麦", "PM"),
-    ("CZCE", "RI", "早籼稻", "RI"),
-    ("CZCE", "JR", "粳稻", "JR"),
-    ("CZCE", "LR", "晚籼稻", "LR"),
-    # GFEX (广期所)
-    ("GFEX", "pt", "铂", "PT"),
-    ("GFEX", "pd", "钯", "PD"),
-    ("GFEX", "li", "氢氧化锂", "LI"),
-)
-_EXTRA_ALIASES = (
-    ("SHFE", "hc", "热轧卷板"),
-    ("SHFE", "ru", "天然橡胶"),
-    ("SHFE", "bu", "石油沥青"),
-    ("DCE", "cs", "玉米淀粉"),
-    ("DCE", "l", "聚乙烯"),
-    ("DCE", "v", "聚氯乙烯"),
-    ("CZCE", "RM", "菜籽粕"),
-    ("INE", "lu", "低硫燃料油"),
-    ("INE", "ec", "集运欧线", "欧线"),
-    ("CFFEX", "T", "10年国债", "10年期国债"),
-    ("CFFEX", "TF", "5年国债", "5年期国债"),
-    ("CFFEX", "TS", "2年国债", "2年期国债"),
-    ("CFFEX", "TL", "30年国债", "30年期国债"),
-)
-_ALL_GROUPS = _GROUPS + _EXTENDED_GROUPS
-EXCHANGES = frozenset(row[0] for row in _ALL_GROUPS)
-_UPPERCASE_PRODUCT_EXCHANGES = frozenset({"CFFEX", "CZCE"})
-ALIASES = MappingProxyType({name.casefold(): (exchange, product) for exchange, product, *names in _GROUPS for name in names})
-ALL_ALIASES = MappingProxyType(
-    {name.casefold(): (exchange, product) for exchange, product, *names in _ALL_GROUPS for name in names}
-    | {name.casefold(): (exchange, product) for exchange, product, *names in _EXTRA_ALIASES for name in names}
-)
-PRODUCT_NAMES = MappingProxyType({f"{exchange}.{product}": names[0] for exchange, product, *names in _ALL_GROUPS})
 
 
 class SymbolCsvError(TraderError):
@@ -119,7 +42,6 @@ def match_contract_catalog(value, contracts, *, limit=100, today=None):
     """Filter an already-discovered futures catalog by code, product alias or Chinese name."""
     if type(value) is not str or not isinstance(contracts, (list, tuple)):
         return []
-    from online_trader.configuration.rollover import filter_active_contracts, future_product
 
     term = value.strip().casefold()
     if not term:
@@ -146,74 +68,12 @@ def match_contract_catalog(value, contracts, *, limit=100, today=None):
     return matches
 
 
-def suggest_contracts(value, contracts=(), *, limit=6, today=None):
-    """Return up to ``limit`` matching catalog contracts, or upcoming months for known aliases."""
-    if type(value) is not str or limit <= 0:
+def suggest_contracts(value, contracts=None, *, limit=6, today=None):
+    """Return up to ``limit`` matching contracts from an available catalog; never invent offline months."""
+    if type(value) is not str or limit <= 0 or contracts is None:
         return [], False
-    if contracts:
-        matched = match_contract_catalog(value, sorted(dict.fromkeys(contracts)), limit=limit, today=today)
-        if matched:
-            return matched, True
-    term = value.strip().casefold()
-    if not term:
-        return [], False
-    exchange_part, dot, tail = term.partition('.')
-    body = tail if dot else term
-    prefix = body.rstrip('0123456789')
-    digits = body[len(prefix):]
-    alias = ALL_ALIASES.get(prefix)
-    if alias is None or (dot and exchange_part.upper() != alias[0]):
-        return [], False
-    exchange, product = alias
-    reference = today or datetime.now(timezone(timedelta(hours=8))).date()
-    start_offset = 1 if reference.day >= 20 else 0
-    results = []
-    for step in range(start_offset, start_offset + 12):
-        month_index = (reference.year * 12 + (reference.month - 1)) + step
-        year, month = divmod(month_index, 12)
-        month += 1
-        suffix = f'{year % 10}{month:02d}' if exchange == 'CZCE' else f'{year % 100:02d}{month:02d}'
-        if digits and not suffix.startswith(digits):
-            continue
-        results.append(f'{exchange}.{product}{suffix}')
-        if len(results) >= limit:
-            break
-    return results, False
-
-
-def resolve_contract(value):
-    """Resolve a DSV alias plus an explicit month; never infer a main contract."""
-    if type(value) is not str:
-        raise TraderError("E_SYMBOL_CODE", "Expected an explicit contract code")
-    exchange, dot, tail = value.partition(".")
-    code = tail if dot else value
-    # Chinese aliases can contain digits (20号胶, 沪深300), so try each explicit
-    # suffix length against the complete alias rather than splitting at first digit.
-    matches = set()
-    for size in (3, 4):
-        alias, month = code[:-size], code[-size:]
-        if not re.fullmatch(r"[0-9]{3,4}", month) or not 1 <= int(month[-2:]) <= 12:
-            continue
-        resolved = ALL_ALIASES.get(alias.casefold())
-        if resolved and (not dot or exchange.upper() == resolved[0]):
-            normalized_month = month[-3:] if resolved[0] == "CZCE" and len(month) == 4 else month
-            matches.add(f"{resolved[0]}.{resolved[1]}{normalized_month}")
-    if len(matches) == 1:
-        return matches.pop()
-    # Future products remain possible only with a fully qualified, explicit code.
-    exchange_upper = exchange.upper()
-    if (dot and exchange_upper in EXCHANGES
-            and re.fullmatch(r"[A-Za-z]{1,3}[0-9]{3,4}", tail)
-            and 1 <= int(tail[-2:]) <= 12):
-        raw_product = tail.rstrip("0123456789")
-        raw_month = tail[len(raw_product):]
-        if raw_product.casefold() not in ALL_ALIASES:
-            normalized_product = (
-                raw_product.upper() if exchange_upper in _UPPERCASE_PRODUCT_EXCHANGES else raw_product.lower()
-            )
-            normalized_month = raw_month[-3:] if exchange_upper == "CZCE" and len(raw_month) == 4 else raw_month
-            return f"{exchange_upper}.{normalized_product}{normalized_month}"
-    raise TraderError("E_SYMBOL_CODE", "Use an exchange-qualified contract or a DSV alias with an explicit month")
+    matched = match_contract_catalog(value, sorted(dict.fromkeys(contracts)), limit=limit, today=today)
+    return matched, bool(matched)
 
 
 def _number(value, line, field):
