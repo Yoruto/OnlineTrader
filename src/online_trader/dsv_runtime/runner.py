@@ -1786,6 +1786,13 @@ class DsvSession:
                 reason='SYNCHRONIZE_PENDING_CHILDREN_MISSING',
                 detail=f'missing={",".join(missing)};unknown={",".join(unknown_missing)}',
             )
+            if (
+                not getattr(self, '_standalone_convergence', False)
+                and state['symbols']
+                and all(contract in missing_by_contract for contract in state['symbols'])
+            ):
+                state['synchronized'] = False
+                return
         else:
             self._diag().observe_block(('synchronize', 'ACCOUNT'), active=False)
         for market in frame['market']:

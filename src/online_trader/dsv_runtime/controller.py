@@ -1962,11 +1962,11 @@ class ExplicitOrderController:
             block_key = ('controller', contract_id, effect)
             accounting = self.target_accounting(state, position, effect)
             block_detail = None
-            if opening:
+            if (state.get('sync_pending_by_contract') or {}).get(contract_id):
+                block_detail = 'SYNCHRONIZE_PENDING_CHILDREN_MISSING'
+            elif opening:
                 if not state.get('running'):
                     block_detail = 'ENTRY_NOT_ARMED'
-                elif (state.get('sync_pending_by_contract') or {}).get(contract_id):
-                    block_detail = 'SYNCHRONIZE_PENDING_CHILDREN_MISSING'
                 elif market.get('feed_entry_blocked'):
                     feed_status = market.get('feed_health_status')
                     block_detail = f'FEED_HEALTH_BLOCK:{feed_status}' if feed_status else 'FEED_HEALTH_BLOCK'
@@ -1998,8 +1998,9 @@ class ExplicitOrderController:
                     needed_qty=accounting.needed_qty,
                 )
                 continue
-            proof_reason = self._position_proof_reason(state, position, market, for_effect=effect)
-            proven_position = proof_reason is None
+            proven_position = self.proves_position(state, position, market, for_effect=effect)
+            proof_reason = None if proven_position else self._position_proof_reason(
+                state, position, market, for_effect=effect)
             previous = self.child_orders(state, position, effect)
             outstanding = [order for order in previous if not execution_resolved(order)]
             needed = accounting.needed_qty
@@ -2491,12 +2492,15 @@ class ExplicitOrderController:
         return 'DEFERRED_SESSION_OR_QUOTE'
 
     @staticmethod
-    def _convergence_cond_fp(offset, desired, free_today, free_hist, excess_qty, has_ext, perm, tick):
+    def _convergence_cond_fp(offset, desired, free_today, free_hist, excess_qty, has_ext, perm, tick,
+                             *, broker_today=None, broker_hist=None):
         return '|'.join(str(part) for part in (
             offset,
             desired,
             free_today,
             free_hist,
+            '' if broker_today is None else broker_today,
+            '' if broker_hist is None else broker_hist,
             excess_qty,
             int(bool(has_ext)),
             (perm or {}).get('market_phase') or 'UNKNOWN',
@@ -2743,8 +2747,15 @@ class ExplicitOrderController:
 
             ticks = market.get('ticks') or ()
             if not perm.get('can_close', False) or not ticks:
-                defer_status = excess_cancel_status or self._convergence_deferred_status(perm)
-                defer_reason = excess_cancel_wait or perm.get('wait_reason') or 'OUTSIDE_SESSION_OR_NO_QUOTE'
+                if excess_cancel_status is not None:
+                    defer_status = excess_cancel_status
+                    defer_reason = excess_cancel_wait
+                elif has_ext and perm.get('can_cancel', False):
+                    defer_status = 'CANCELLING_NON_STRATEGY_ORDERS'
+                    defer_reason = 'WAITING_NON_STRATEGY_CANCEL'
+                else:
+                    defer_status = self._convergence_deferred_status(perm)
+                    defer_reason = perm.get('wait_reason') or 'OUTSIDE_SESSION_OR_NO_QUOTE'
                 statuses[cid] = {
                     'configured': is_configured,
                     'status': defer_status,
@@ -2875,8 +2886,11 @@ class ExplicitOrderController:
                     })
                     continue
 
+                side_key = pos_side.lower()
                 cond_fp = self._convergence_cond_fp(
                     offset, desired, free_today, free_hist, excess_qty, has_ext, perm, tick,
+                    broker_today=market.get(f'{side_key}_today'),
+                    broker_hist=market.get(f'{side_key}_historical'),
                 )
 
                 # Classify prior unfilled convergence failures on this side (since last fill, current day).

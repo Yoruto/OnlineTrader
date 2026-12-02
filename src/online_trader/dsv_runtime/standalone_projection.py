@@ -560,7 +560,8 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
                'order_source': order.get('order_source') or 'STRATEGY',
                'broker_presence_observed': bool(order.get('broker_presence_observed')),
                'cross_day_manual_resolution': order.get('cross_day_manual_resolution')})
-    synchronized = connected and snapshot['synchronized'] and adapter_synchronized
+    all_contracts_isolated = bool(symbols) and set(snapshot.get('sync_pending_by_contract') or {}) >= set(symbols)
+    synchronized = connected and snapshot['synchronized'] and adapter_synchronized and not all_contracts_isolated
     storage_failed = bool(snapshot.get('storage_failed', False))
     clock_fault = snapshot.get('clock_recovery_required')
     owner_fault = snapshot.get('owner_fault_code')
