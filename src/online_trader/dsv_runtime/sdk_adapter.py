@@ -853,6 +853,15 @@ class DsvSdkAdapter:
                             'short_qty': 0 if pos_obj is None else native_integer(getattr(pos_obj, 'pos_short', 0)),
                             'position_known': True,
                         }
+            target_child_ids = list(command.get('child_order_ids') or ())
+            with self._probe_lock_obj():
+                probe_state = getattr(self, '_probe_state', 'IDLE')
+                if probe_state in {'RUNNING', 'COMPLETED'}:
+                    raise TraderError('E_DSV_SYNC', '后台独立柜台探测正在进行或结果待消费，请等待核对完成后再执行跨日人工处置。')
+                presence_map = self._broker_presence_map()
+                for child_id in target_child_ids:
+                    if child_id in presence_map:
+                        raise TraderError('E_DSV_SYNC', f'委托 {child_id} 已观测到柜台存在证据，禁止跨日人工结案。')
             self.enabled = False
             receipt = session.command(command, broker_positions_by_contract=broker_positions)
             self.step(

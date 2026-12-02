@@ -993,7 +993,8 @@ class ExplicitOrderController:
     def _recover_late_trade(self, state, row, order, qty):
         position = row['position']
         had_manual_resolution = isinstance(order.get('cross_day_manual_resolution'), dict)
-        if (not order['terminal_confirmed'] and not had_manual_resolution) or (
+        was_terminal_confirmed = bool(order['terminal_confirmed'])
+        if (not was_terminal_confirmed and not had_manual_resolution) or (
             position is not None and position['id'] != order['position_id']
         ):
             raise TraderError('E_DSV_NATIVE_FACT', 'Trade would exceed its bound order or position')
@@ -1005,11 +1006,24 @@ class ExplicitOrderController:
                 raise TraderError('E_DSV_NATIVE_FACT', 'Terminal correction lacks its original strategy position')
             row['position'] = position
             tighten_target(position, 0)
-        order.update(terminal_confirmed=False, terminal_conflict=True)
+        if was_terminal_confirmed:
+            order.update(terminal_confirmed=False, terminal_conflict=True)
+            self.journal.event('NATIVE_TERMINAL_CONFLICT', {'child_order_id': order['child_order_id'],
+                                                            'reported_fill_qty': order['reported_fill_qty'],
+                                                            'new_fill_qty': order['filled_qty'] + qty})
+        else:
+            # Manual cross-day resolution was superseded by a real late fill; the broker never
+            # confirmed a conflicting terminal state, so do not mislabel as terminal_conflict
+            # (which would otherwise block risk-reducing cancels on remaining ALIVE qty).
+            order['terminal_confirmed'] = False
+            self.journal.event('LATE_TRADE_RECOVERED_AFTER_MANUAL_RESOLUTION', {
+                'child_order_id': order['child_order_id'],
+                'position_id': position['id'],
+                'contract_id': order['contract_id'],
+                'new_fill_qty': order['filled_qty'] + qty,
+                'command_id': order['cross_day_manual_resolution'].get('command_id'),
+            })
         position.update(entry_stopped=True, preserve_open_on_stop=False)
-        self.journal.event('NATIVE_TERMINAL_CONFLICT', {'child_order_id': order['child_order_id'],
-                                                     'reported_fill_qty': order['reported_fill_qty'],
-                                                     'new_fill_qty': order['filled_qty'] + qty})
         return position
 
     def new_order(self, state, position, market, effect, qty, price, offset, *, price_intent=None):
@@ -1668,9 +1682,16 @@ class ExplicitOrderController:
             if not allow_cancel:
                 return retry_effects, False
             current = [] if position is None else self.child_orders(state, position)
+            cancel_targets = [
+                order for order in prior
+                if order['effect'] in {'OPEN', 'REDUCE'} and not order.get('terminal_conflict')
+            ] + [
+                order for order in current
+                if order['effect'] == 'OPEN' and not order.get('terminal_conflict')
+            ]
             return retry_effects + [
-                request for order in prior + current if order['effect'] == 'OPEN' and not order.get('terminal_conflict')
-                and (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time))
+                request for order in cancel_targets
+                if (request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time))
             ], False
         if row.get('detached_positions') or row.get('native_conflicts'):
             if not allow_cancel:
@@ -1704,15 +1725,27 @@ class ExplicitOrderController:
                 continue
             # A cancellation does not release capacity. Cancel newest children
             # first and let later native facts drive a fresh calculation.
+            # Only count orders that either emitted a cancel request now OR
+            # already have an active in-flight cancel toward shrinking excess;
+            # uncancellable orders (e.g. UNKNOWN lacking native_id, or cancel_risk_blocked)
+            # must NOT consume excess and skip older cancellable ALIVE orders.
             for order in reversed(self.child_orders(state, position, effect)):
                 if terminal(order):
                     continue
-                if request := self.cancel(order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time):
+                remaining = max(0, int(order['original_qty']) - int(order['filled_qty']))
+                if not remaining:
+                    continue
+                already_cancelling = order.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
+                request = None if already_cancelling else self.cancel(
+                    order, 'TARGET_REDUCED', wall_time=wall_time, mono_time=mono_time,
+                )
+                if request is not None:
                     effects.append(request)
                     position['execution_reason'] = 'TARGET_REDUCED'
-                excess -= max(0, order['original_qty'] - order['filled_qty'])
-                if excess <= 0:
-                    break
+                if request is not None or already_cancelling:
+                    excess -= remaining
+                    if excess <= 0:
+                        break
         if has_cross_day_open:
             return effects, False
         return effects, True
