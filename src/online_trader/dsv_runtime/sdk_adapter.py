@@ -1353,14 +1353,25 @@ class DsvSdkAdapter:
                     and native_id not in self._legacy_native_orders
                     and getattr(order, 'status', None) == 'ALIVE'
                     and native_integer(getattr(order, 'volume_left', 0)) > 0):
-                result.append({
+                contract_id = self._contract(order)
+                evidence = {
                     'native_order_id': str(native_id),
-                    'contract_id': self._contract(order),
+                    'contract_id': contract_id,
                     'direction': order.direction,
                     'native_offset': order.offset,
                     'volume_left': native_integer(order.volume_left, minimum=1),
                     'limit_price': number(order.limit_price),
-                })
+                }
+                stamp = getattr(order, 'insert_date_time', None)
+                if type(stamp) is int and stamp > 0 and order.offset == 'CLOSETODAY':
+                    try:
+                        evidence['trading_day'] = native_day(self._calendar_for(contract_id), contract_id, str(stamp))['trading_day']
+                    except TraderError as error:
+                        if error.code not in {'E_FACT_BARRIER', 'E_CALENDAR_INCOMPLETE'}:
+                            raise
+                        # No proved offset bucket. The order reserves both buckets.
+                        evidence['trading_day'] = None
+                result.append(evidence)
         return result
 
     def _calendar_for(self, code):

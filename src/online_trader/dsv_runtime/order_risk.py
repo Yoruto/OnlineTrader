@@ -76,6 +76,7 @@ class OrderRisk:
     cancel_pending: bool
     cancel_identity: str | None
     cancel_capability: str
+    cancel_covers_excess: bool
 
     @property
     def reservation_qty(self) -> int:
@@ -113,8 +114,15 @@ def order_risk(order: Mapping[str, Any]) -> OrderRisk:
         capability = 'IDENTITY_UNAVAILABLE'
     else:
         capability = 'READY'
+    resolution = order.get('cross_day_manual_resolution')
+    restored_cancel = (
+        isinstance(resolution, dict) and resolution.get('cancel_status_restored')
+        and (resolution.get('restored_cancel_seq') is None
+             or order.get('cancel_seq', order.get('cancel_attempt', 0)) <= resolution['restored_cancel_seq'])
+    )
     return OrderRisk(
         order['child_order_id'], filled, remaining, native_terminal(order), resolved,
         bool(order.get('native_id') or order.get('broker_presence_observed')), conflict,
         send_state in UNCERTAIN_SEND, cancel_pending, identity, capability,
+        capability == 'IN_FLIGHT' and not restored_cancel,
     )

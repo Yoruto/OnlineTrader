@@ -214,6 +214,13 @@ def _close_bucket(offset: str | None, separated: bool) -> str:
     return 'unknown'
 
 
+def _reservation_bucket(offset: str | None, separated: bool, original_day: str | None, trading_day: str) -> str:
+    bucket = _close_bucket(offset, separated)
+    if bucket == 'today' and original_day != trading_day:
+        return 'historical' if original_day and original_day < trading_day else 'unknown'
+    return bucket
+
+
 def close_budget(
     *, market: Mapping[str, Any], orders: Iterable[Mapping[str, Any]], direction: str, trading_day: str,
 ) -> CloseBudget:
@@ -239,10 +246,8 @@ def close_budget(
         risk = order_risk(order)
         if not risk.reservation_qty:
             continue
-        bucket = _close_bucket(order.get('native_offset'), separated)
         original_day = order.get('native_trading_day')
-        if bucket == 'today' and original_day != trading_day:
-            bucket = 'historical' if original_day and original_day < trading_day else 'unknown'
+        bucket = _reservation_bucket(order.get('native_offset'), separated, original_day, trading_day)
         identity = risk.cancel_identity
         duplicate = external.get(identity)
         if duplicate is not None and duplicate.get('native_offset') == order.get('native_offset'):
@@ -260,8 +265,13 @@ def close_budget(
         reservations.append(CloseReservation(bucket, reserved, overlap, position_id))
 
     for order in external.values():
-        bucket = _close_bucket(order.get('native_offset'), separated)
-        reservations.append(CloseReservation(bucket, order['volume_left'], order['volume_left']))
+        bucket = _reservation_bucket(
+            order.get('native_offset'), separated, order.get('trading_day'), trading_day,
+        )
+        overlap = order['volume_left'] if bucket != 'unknown' and order.get('trading_day') in {
+            None, trading_day,
+        } else 0
+        reservations.append(CloseReservation(bucket, order['volume_left'], overlap))
     frozen_today = market.get(f'{side}_frozen_today', 0)
     frozen_historical = market.get(f'{side}_frozen_historical', 0)
     frozen_total = max(market.get(f'{side}_frozen_qty', 0), frozen_today + frozen_historical)
