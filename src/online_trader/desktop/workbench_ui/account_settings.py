@@ -146,12 +146,17 @@ class AccountSettingsPanel:
         appearance.addWidget(tray_preference)
         appearance.addLayout(row(QLabel('字号'), self.font_size, button('按屏幕自适应', fit_screen)))
         appearance.addWidget(button('授权状态', show_license))
-        for title, key, set_visible in (
-            ('显示 K 线图', 'show_candles', set_candles_visible),
-            ('显示权益曲线', 'show_equity', set_equity_visible),
+        for title, key, default, set_visible in (
+            ('显示 K 线图', 'show_candles', False, set_candles_visible),
+            (
+                '显示权益曲线',
+                'show_equity',
+                self._settings.value('show_charts', True, bool),
+                set_equity_visible,
+            ),
         ):
             chart = QCheckBox(title)
-            chart.setChecked(self._settings.value(key, self._settings.value('show_charts', True, bool), bool))
+            chart.setChecked(self._settings.value(key, default, bool))
             set_visible(chart.isChecked())
             chart.toggled.connect(set_visible)
             chart.toggled.connect(lambda visible, setting=key: self._settings.setValue(setting, visible))

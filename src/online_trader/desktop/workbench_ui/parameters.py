@@ -28,14 +28,13 @@ from online_trader.configuration.rollover import expiry_date, expiry_warning, pr
 from online_trader.contracts.codec import strict_loads
 from online_trader.desktop.algo_execution_panel import AlgoExecutionPanel
 from online_trader.desktop.settings import SettingsDialog
-from online_trader.desktop.workbench_ui.formatting import BEIJING, display_value
+from online_trader.desktop.workbench_ui.formatting import BEIJING
 from online_trader.desktop.workbench_ui.market_reads import OffsetQuery
 from online_trader.desktop.workbench_ui.market_status import ProjectionRecord
 from online_trader.desktop.workbench_ui.tables import populate, table
 from online_trader.desktop.workbench_ui.widgets import button, group, row
 from online_trader.errors import TraderError
 
-SYMBOL_HEADERS = ('品种名', '合约代码', '开仓', '止损', '止盈', '下单手数', '半仓参数', '滞回点')
 
 
 def suggested_lots(
@@ -316,48 +315,6 @@ class ParameterWorkspace:
         self.symbols_page(
             layout, show_execution=show_execution, can_subscribe=can_subscribe, subscribe_quotes=subscribe_quotes
         )
-        comparison = group('所选合约 · 运行中与草稿', layout)
-        self.parameter_comparison = table(('参数', '运行中', '编辑草稿'))
-        self.parameter_comparison.setFixedHeight(175)
-        comparison.addWidget(self.parameter_comparison)
-        comparison.addWidget(button('编辑所选草稿', self.edit_selected_symbol))
-        self.symbol_grid.currentCellChanged.connect(self.render_symbol_comparison)
-
-    def render_symbol_comparison(self, *_):
-        cell = self.symbol_grid.item(self.symbol_grid.currentRow(), 1)
-        code = cell.text() if cell else None
-        view = self._get_view() if not self._market().stale else None
-        active = next(
-            (
-                item
-                for item in (view or {}).get('configuration', {}).get('strategy_symbols', ())
-                if item['code'] == code
-            ),
-            {},
-        )
-        draft = next((item for item in self.preview_symbols if item['code'] == code), {})
-        fields = (
-            'open_offset',
-            'stop_offset',
-            'profit_offset',
-            'order_volume',
-            'half_close_ratio',
-            'hysteresis_points',
-        )
-
-        def value(record, key):
-            return '自动' if key == 'order_volume' and record.get(key) == 0 else display_value(record.get(key))
-
-        rows = (
-            [(title, value(active, key), value(draft, key)) for title, key in zip(SYMBOL_HEADERS[2:], fields)]
-            if draft
-            else []
-        )
-        populate(self.parameter_comparison, rows)
-        for index, (_, current, edited) in enumerate(rows):
-            self.parameter_comparison.item(index, 2).setForeground(
-                QColor('#075de5' if current != edited else '#172438')
-            )
 
     def has_unsaved_symbol_changes(self) -> bool:
         dialog = self.dialog
@@ -620,7 +577,7 @@ class ParameterWorkspace:
             symbol_header.setSectionResizeMode(column, QHeaderView.Interactive)
             symbol_header.resizeSection(column, width)
         self.symbol_grid.setMinimumHeight(140)
-        contracts.addWidget(self.symbol_grid)
+        contracts.addWidget(self.symbol_grid, 1)
         self.symbol_grid.itemDoubleClicked.connect(lambda _: QTimer.singleShot(0, self.edit_selected_symbol))
         actions = row(
             button('添加品种', self.add_symbol),
@@ -726,7 +683,6 @@ class ParameterWorkspace:
         if self.symbol_grid.rowCount():
             index = next((index for index, item in enumerate(self.preview_symbols) if item['code'] == selected_code), 0)
             self.symbol_grid.setCurrentCell(index, 1)
-        self.render_symbol_comparison()
 
     def choose_dsv_parameters(self):
         path, _ = QFileDialog.getOpenFileName(

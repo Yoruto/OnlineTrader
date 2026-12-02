@@ -362,7 +362,8 @@ class WorkbenchLayout:
     def _parameter_profile_reloaded(self) -> None:
         view = self.rendered_view or {}
         contracts = view.get('configuration', {}).get('scoped_contracts') or list(self.parameters.names)
-        self.market_overview.replace_chart_contracts(contracts)
+        if self.market_overview.candles_visible:
+            self.market_overview.replace_chart_contracts(contracts)
         self.orders.replace_contracts(contracts)
         if self.window.view is None:
             self.manual.filter_manual_catalog()
@@ -981,7 +982,6 @@ class WorkbenchLayout:
             w.clear_pending_focus()
         self.record_dashboard_alerts(view)
         self.render_dashboard_events(view)
-        self.parameters.render_symbol_comparison()
         mf_panel = getattr(self, 'market_feed_panel', None)
         if mf_panel is not None and (view is None or stale):
             mf_panel.apply_view(view, stale=bool(stale))
@@ -1392,8 +1392,22 @@ class WorkbenchLayout:
             recover=self.window.force_recover_workbench,
             fit_screen=self.fit_current_screen,
             show_license=self.show_license_status,
-            set_candles_visible=self.market_overview.set_candles_visible,
+            set_candles_visible=self.set_candles_visible,
             set_equity_visible=self.equity_display.set_visible,
+        )
+
+    def set_candles_visible(self, visible: bool) -> None:
+        self.market_overview.set_candles_visible(visible)
+        if not visible:
+            return
+        view = self.rendered_view
+        if view is None:
+            return
+        configuration = view.get('configuration') or {}
+        codes = configuration.get('scoped_contracts') or list(self.names)
+        self.market_overview.replace_chart_contracts(codes)
+        self.market_overview.show_native_bars(
+            view.get('minute_bars', {}) | configuration.get('native_minute_bars', {})
         )
 
     def update_page(self, layout):
@@ -1462,7 +1476,8 @@ class WorkbenchLayout:
         markets = {item['contract_id']:item for item in view['markets']}
         self.parameters.render_rollover_status(markets)
         codes = view['configuration'].get('scoped_contracts') or list(self.names)
-        self.market_overview.replace_chart_contracts(codes)
+        if self.market_overview.candles_visible:
+            self.market_overview.replace_chart_contracts(codes)
         owner = view['account_key']
         if owner != self._projection_account:
             self._projection_account = owner
@@ -1483,9 +1498,10 @@ class WorkbenchLayout:
         self.render_home()
         self.equity_display.record_balance(account, view)
         self.equity_display.render_equity_chart()
-        self.market_overview.show_native_bars(
-            view.get('minute_bars', {}) | view['configuration'].get('native_minute_bars', {})
-        )
+        if self.market_overview.candles_visible:
+            self.market_overview.show_native_bars(
+                view.get('minute_bars', {}) | view['configuration'].get('native_minute_bars', {})
+            )
         run = self.latest_run()
         strategy_records = self.log_source.logged_strategy_reasons(run)
         waiting, blocked, pending = [], [], []

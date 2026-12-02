@@ -33,6 +33,9 @@ from online_trader.desktop.workbench_ui.tables import fill_selectable, table
 from online_trader.desktop.workbench_ui.widgets import MinuteCandles, StatusBadge, group, row
 
 
+_QWIDGETSIZE_MAX = 16777215
+
+
 class _MarketRow(NamedTuple):
     status: str
     quote: ProjectionRecord
@@ -49,8 +52,11 @@ def _market_time(stamp: str | None) -> str:
 class MarketOverview:
     def __init__(self, market_layout: QVBoxLayout, detail: QSplitter, *, format_reason: Callable[[str], str]) -> None:
         self._format_reason = format_reason
-        listing = group('监控合约', market_layout)
-        listing.parentWidget().setObjectName('workspaceCard')
+        self._market_layout = market_layout
+        self._candles_visible = False
+        listing = group('监控合约', market_layout, stretch=1)
+        self.listing_panel = listing.parentWidget()
+        self.listing_panel.setObjectName('workspaceCard')
         self.grid = table(('合约', '最新价', '当前关注', '持仓', '状态'))
         self.grid.setObjectName('dashboardGrid')
         self.grid.verticalHeader().setDefaultSectionSize(29)
@@ -60,10 +66,11 @@ class MarketOverview:
         self.grid.setItemDelegateForColumn(4, StatusBadge(self.grid))
         self.grid.setSelectionMode(QAbstractItemView.SingleSelection)
         self._market_rows: dict[str, _MarketRow] = {}
-        listing.addWidget(self.grid)
-        prices = group('行情', market_layout, stretch=1)
+        listing.addWidget(self.grid, 1)
+        prices = group('行情', market_layout, stretch=0)
         prices.parentWidget().setObjectName('workspaceCard')
         self.candle_panel = prices.parentWidget()
+        self.candle_panel.hide()
         self.candle_header = QLabel(objectName='chartTitle')
         self.candle_source = QLabel(objectName='chartSource')
         self.candle_contract = QComboBox(prices.parentWidget())
@@ -292,15 +299,9 @@ class MarketOverview:
         target = next((code for code in focus_contracts if code in all_codes), None)
         if target is not None:
             self.grid.setCurrentCell(all_codes.index(target), 0)
-            if self.candle_contract.findText(target) >= 0:
+            if self._candles_visible and self.candle_contract.findText(target) >= 0:
                 self.candle_contract.setCurrentText(target)
-        table_height = (
-            self.grid.horizontalHeader().sizeHint().height()
-            + max(1, min(6, len(all_codes))) * self.grid.verticalHeader().defaultSectionSize()
-            + 4
-        )
-        if self.grid.height() != table_height:
-            self.grid.setFixedHeight(table_height)
+        self._sync_grid_height(len(all_codes))
         for index, (_, _, _, position, status) in enumerate(rows):
             contract = self.grid.item(index, 0)
             font = QFont(self.grid.font())
@@ -356,6 +357,25 @@ class MarketOverview:
         self._select_market()
         return target is not None
 
+    @property
+    def candles_visible(self) -> bool:
+        return self._candles_visible
+
+    def _sync_grid_height(self, row_count: int) -> None:
+        if not self._candles_visible:
+            if self.grid.minimumHeight() != 0:
+                self.grid.setMinimumHeight(0)
+            if self.grid.maximumHeight() != _QWIDGETSIZE_MAX:
+                self.grid.setMaximumHeight(_QWIDGETSIZE_MAX)
+            return
+        table_height = (
+            self.grid.horizontalHeader().sizeHint().height()
+            + max(1, min(6, row_count)) * self.grid.verticalHeader().defaultSectionSize()
+            + 4
+        )
+        if self.grid.minimumHeight() != table_height or self.grid.maximumHeight() != table_height:
+            self.grid.setFixedHeight(table_height)
+
     def reset(self) -> None:
         self._market_rows.clear()
         self.grid.setRowCount(0)
@@ -363,9 +383,12 @@ class MarketOverview:
         self.clear_native_bars()
         self.decision_reason.clear()
         self.decision_reason.setToolTip('')
+        self._sync_grid_height(0)
         self._select_market()
 
     def replace_chart_contracts(self, codes: Sequence[str]) -> None:
+        if not self._candles_visible:
+            return
         combo = self.candle_contract
         if [combo.itemText(index) for index in range(combo.count())] == list(codes):
             return
@@ -376,12 +399,27 @@ class MarketOverview:
             combo.setCurrentText(selected)
 
     def set_candles_visible(self, visible: bool) -> None:
-        self.candle_panel.setVisible(visible)
+        enabled = bool(visible)
+        self._candles_visible = enabled
+        self._sync_grid_height(self.grid.rowCount())
+        self._market_layout.setStretchFactor(self.listing_panel, 0 if enabled else 1)
+        self._market_layout.setStretchFactor(self.candle_panel, 1 if enabled else 0)
+        self.candle_panel.setVisible(enabled)
+        self.grid.updateGeometry()
+        self.listing_panel.updateGeometry()
+        self._market_layout.invalidate()
+        if enabled:
+            self._select_market()
+        else:
+            self.clear_native_bars()
 
     def clear_native_bars(self) -> None:
-        self.candles.show_native_bars({})
+        if self.candles.native_series:
+            self.candles.show_native_bars({})
 
     def show_native_bars(self, bars: Mapping[str, Iterable[Sequence[int | str]]]) -> None:
+        if not self._candles_visible:
+            return
         self.candles.show_native_bars(bars)
         self._select_market()
 
@@ -416,7 +454,8 @@ class MarketOverview:
             if nearby and quote.get('price_tick') and Decimal(quote['price_tick']) > 0:
                 ticks = abs(Decimal(lines[nearby]) - Decimal(quote['last'])) / Decimal(quote['price_tick'])
                 details['距离最近触发'] = f'{ticks.normalize():f} 跳'
-        self.candles.set_trigger_lines(lines)
+        if self._candles_visible:
+            self.candles.set_trigger_lines(lines)
         for key, (band, value) in self.decision_fields.items():
             value.setText(details.get(key, '—'))
             band.setVisible(key in details)
@@ -433,9 +472,12 @@ class MarketOverview:
         card_height = layout.sizeHint().height() + 26
         if self.explanation_card.height() != card_height:
             self.explanation_card.setFixedHeight(card_height)
-        self._select_candles(code)
+        if self._candles_visible:
+            self._select_candles(code)
 
     def _select_candles(self, code: str) -> None:
+        if not self._candles_visible:
+            return
         self.candles.select(code)
         self.candle_header.setText(f'{code} · 1 分钟' if code else '1 分钟')
         self.candle_source.setText('原生 1 分钟' if self.candles.has_native_bars(code) else '等待原生 K 线')
