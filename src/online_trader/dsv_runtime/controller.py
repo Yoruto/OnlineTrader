@@ -15,7 +15,7 @@ from online_trader.dsv_core.transition import entry_price, price_value
 from online_trader.dsv_runtime.market_permissions import infer_offline_market_permission
 from online_trader.dsv_runtime.order_diagnostics import OrderDiagnosticTracker
 from online_trader.dsv_runtime.execution_planner import (
-    SymbolExecution, allow_cancel, cancel_retry_due, external_may_cross, plan_execution_round,
+    SymbolExecution, allow_cancel, cancel_elapsed_seconds, cancel_retry_due, external_may_cross, plan_execution_round,
     plan_excess_cancellations, protection_priority,
 )
 from online_trader.dsv_runtime.order_risk import (
@@ -262,6 +262,7 @@ class ExplicitOrderController:
                 restored_cancel = None
             order['cancel_status'] = restored_cancel
             resolution['cancel_status_restored'] = True
+            resolution['restored_cancel_seq'] = order.get('cancel_seq', order.get('cancel_attempt', 0))
         self._disarm_all_entries(state)
         payload = {
             'child_order_id': order['child_order_id'],
@@ -1046,15 +1047,7 @@ class ExplicitOrderController:
 
     _is_cancel_risk_blocked = staticmethod(cancel_risk_blocked)
 
-    @staticmethod
-    def _cancel_elapsed_seconds(order, *, mono_time=None, wall_time=None) -> float | None:
-        throttled_mono = order.get('cancel_throttled_mono_s')
-        if mono_time is not None and throttled_mono is not None:
-            return float(mono_time) - float(throttled_mono)
-        requested_at = order.get('cancel_requested_at')
-        if wall_time is not None and requested_at is not None:
-            return float(wall_time) - float(requested_at)
-        return None
+    _cancel_elapsed_seconds = staticmethod(cancel_elapsed_seconds)
 
     def cancel(self, order, reason, *, retry_risk_refusal=False, wall_time=None, mono_time=None):
         risk = order_risk(order)
@@ -1246,7 +1239,8 @@ class ExplicitOrderController:
         return routes, None
 
     def plan_detached(self, state, row, market, wall_time):
-        if (row.get('native_conflicts') or market.get('external_orders') or market.get('tick') is None
+        if (row.get('native_conflicts') or market.get('tick') is None
+                or market.get('external_orders') and not market.get('standalone_external_model')
                 or not market.get('allow_protective_exit', market.get('allow_new_order', True))):
             return []
         positions = [state['retired_positions'][identity] for identity in row['detached_positions']]
@@ -1275,7 +1269,11 @@ class ExplicitOrderController:
                 state, position, market, accounting.needed_qty, positions=positions,
             )
             desired = self._desired(position, market, 'REDUCE', wall_time)
-            if routes and desired is not None:
+            close_direction = 'SELL' if position['direction'] == 'LONG' else 'BUY'
+            if routes and desired is not None and not any(
+                external_may_cross(order, close_direction, desired)
+                for order in market.get('external_order_reservations', ())
+            ):
                 route = routes[0]
                 effects.append(self.new_order(state, position, market, 'REDUCE',
                                               min(route['quantity'], market.get('max_order_qty', 2_147_483_647)),
@@ -1937,7 +1935,7 @@ class ExplicitOrderController:
             accounting = self.target_accounting(state, position, effect)
             block_detail = None
             if opening:
-                if not state.get('running', True):
+                if not state.get('running'):
                     block_detail = 'ENTRY_NOT_ARMED'
                 elif (state.get('sync_pending_by_contract') or {}).get(contract_id):
                     block_detail = 'SYNCHRONIZE_PENDING_CHILDREN_MISSING'
@@ -1972,14 +1970,20 @@ class ExplicitOrderController:
                     needed_qty=accounting.needed_qty,
                 )
                 continue
-            proven_position = self.proves_position(state, position, market, for_effect=effect)
-            proof_reason = (None if proven_position else
-                            self._position_proof_reason(state, position, market, for_effect=effect))
+            proof_reason = self._position_proof_reason(state, position, market, for_effect=effect)
+            proven_position = proof_reason is None
             previous = self.child_orders(state, position, effect)
             outstanding = [order for order in previous if not execution_resolved(order)]
             needed = accounting.needed_qty
             if opening:
                 self._sync_algo_open_progress(state, position, contract_id, accounting, diag)
+                if position['exit_target'] is not None:
+                    position['algo_execution_active'] = False
+                    diag.observe_block(block_key, active=False, contract_id=contract_id)
+                    continue
+            elif not needed and not accounting.pending_qty:
+                diag.observe_block(block_key, active=False, contract_id=contract_id)
+                continue
             algo_proposal = None
             algo_cfg = None
             algo_now_mono_ns = None
@@ -2251,7 +2255,7 @@ class ExplicitOrderController:
 
     def settle(self, state, row):
         position = row['position']
-        if position is None or row.get('native_conflicts') or row.get('detached_positions') or 'close_request_at' in position:
+        if position is None or row.get('native_conflicts') or 'close_request_at' in position:
             return
         if position['owned'] == 0 and position['entry_stopped'] and not position['children']:
             row['position'] = None
@@ -2608,33 +2612,13 @@ class ExplicitOrderController:
                 'pending_close_long': pending_summary['close_long'],
                 'pending_close_short': pending_summary['close_short'],
             }
-            if market.get('position_known') is False or row.get('native_conflicts'):
-                defer_reason = (
-                    'NATIVE_POSITION_CONFLICT'
-                    if row.get('native_conflicts')
-                    else 'POSITION_FACTS_UNAVAILABLE'
-                )
-                statuses[cid] = {
-                    'configured': is_configured,
-                    'status': 'DEFERRED_FACTS_INCOMPLETE',
-                    'wait_reason': defer_reason,
-                    'failure_count': 0,
-                    **qty_meta,
-                    **perm_meta,
-                }
-                events.append({
-                    'event': 'CONVERGENCE_DEFERRED',
-                    'contract_id': cid,
-                    'reason': defer_reason,
-                })
-                continue
-
+            position_unproved = market.get('position_known') is False or bool(row.get('native_conflicts'))
             excess_cancel_status = None
             excess_cancel_wait = None
             for pos_side, conv_excess in (('LONG', conv_excess_long), ('SHORT', conv_excess_short)):
                 side_orders = [order for order in conv_orders if order.get('convergence_side') == pos_side]
                 risks = [order_risk(order) for order in side_orders]
-                over = sum(risk.reservation_qty for risk in risks) - conv_excess
+                over = 0 if position_unproved else sum(risk.reservation_qty for risk in risks) - conv_excess
                 requests = self._plan_owned_cancellations(
                     state, side_orders, excess_qty=over, permitted=bool(perm.get('can_cancel')),
                     wall_time=wall_time, mono_time=mono_time,
@@ -2659,6 +2643,27 @@ class ExplicitOrderController:
                         excess_cancel_status = 'SEND_RESULT_UNKNOWN'
                     else:
                         excess_cancel_status = 'CANCELLING_EXCESS_CLOSE'
+
+            if position_unproved:
+                defer_reason = (
+                    'NATIVE_POSITION_CONFLICT'
+                    if row.get('native_conflicts')
+                    else 'POSITION_FACTS_UNAVAILABLE'
+                )
+                statuses[cid] = {
+                    'configured': is_configured,
+                    'status': 'DEFERRED_FACTS_INCOMPLETE',
+                    'wait_reason': defer_reason,
+                    'failure_count': 0,
+                    **qty_meta,
+                    **perm_meta,
+                }
+                events.append({
+                    'event': 'CONVERGENCE_DEFERRED',
+                    'contract_id': cid,
+                    'reason': defer_reason,
+                })
+                continue
 
             if conv_excess_long == 0 and conv_excess_short == 0 and not has_ext:
                 if excess_cancel_status is not None:

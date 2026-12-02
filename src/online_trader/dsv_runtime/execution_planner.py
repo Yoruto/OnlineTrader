@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable, Iterable, Mapping
 
+from online_trader.dsv_core.transition import price_value
 from online_trader.dsv_runtime.order_risk import (
     CANCEL_RECOVERY_PROBE_INTERVAL_SECONDS,
     CANCEL_RETRY_INTERVAL_SECONDS,
@@ -12,7 +13,6 @@ from online_trader.dsv_runtime.order_risk import (
     MAX_CANCEL_TOTAL_ATTEMPTS,
     order_risk,
 )
-from online_trader.dsv_core.transition import price_value
 
 
 def plan_excess_cancellations(
@@ -23,7 +23,7 @@ def plan_excess_cancellations(
     if excess_qty <= 0 or not allow_cancel:
         return []
     candidates = [(order, order_risk(order)) for order in orders]
-    excess_qty -= sum(risk.reservation_qty for _, risk in candidates if risk.cancel_capability == 'IN_FLIGHT')
+    excess_qty -= sum(risk.reservation_qty for _, risk in candidates if risk.cancel_covers_excess)
     effects = []
     for order, risk in reversed(candidates):
         if excess_qty <= 0:
@@ -34,19 +34,26 @@ def plan_excess_cancellations(
     return effects
 
 
+def cancel_elapsed_seconds(
+    record: Mapping[str, Any], *, mono_time: float | None = None, wall_time: float | None = None,
+) -> float | None:
+    since_mono = record.get('cancel_throttled_mono_s')
+    since_wall = record.get('cancel_requested_at')
+    if mono_time is not None and since_mono is not None:
+        return float(mono_time) - float(since_mono)
+    if wall_time is not None and since_wall is not None:
+        return float(wall_time) - float(since_wall)
+    return None
+
+
 def cancel_retry_due(
     record: dict, *, diag: Any, contract_id: str, identity: str, external: bool,
     wall_time: float | None, mono_time: float | None,
 ) -> bool:
     if mono_time is None and wall_time is None:
         return False
-    since_mono = record.get('cancel_throttled_mono_s')
-    since_wall = record.get('cancel_requested_at')
-    if mono_time is not None and since_mono is not None:
-        elapsed = float(mono_time) - float(since_mono)
-    elif wall_time is not None and since_wall is not None:
-        elapsed = float(wall_time) - float(since_wall)
-    else:
+    elapsed = cancel_elapsed_seconds(record, mono_time=mono_time, wall_time=wall_time)
+    if elapsed is None:
         if mono_time is not None:
             record['cancel_throttled_mono_s'] = str(float(mono_time))
         else:
@@ -80,7 +87,7 @@ def protection_priority(position: Mapping[str, Any] | None) -> bool:
     if position is None:
         return True
     reason = (position.get('rollback_exit') or {}).get('reason')
-    return not (position.get('calendar_exit') or reason in {'STOP_LOSS', 'FORCE_CLOSE', 'STALE_FORCE_CLOSE'})
+    return not (position.get('calendar_exit') or reason in {'STOP_LOSS', 'DATA_GAP_EXIT', 'ADVERSE_SLIPPAGE'})
 
 
 def plan_execution_round(

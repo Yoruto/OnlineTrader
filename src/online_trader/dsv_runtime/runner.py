@@ -20,7 +20,7 @@ from online_trader.dsv_core.transition import continuation_entry, ordinary_entry
 from online_trader.dsv_core.price_rules import scheduled_close_mode
 from online_trader.dsv_runtime.controller import ExplicitOrderController, tighten_target
 from online_trader.dsv_runtime.execution_planner import SymbolExecution, plan_execution_round
-from online_trader.dsv_runtime.order_risk import execution_resolved
+from online_trader.dsv_runtime.order_risk import CANCEL_RETRY_INTERVAL_SECONDS, execution_resolved
 from online_trader.dsv_runtime.market_permissions import infer_offline_market_permission
 from online_trader.dsv_runtime.order_diagnostics import OrderDiagnosticTracker
 from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
@@ -48,6 +48,8 @@ _CLOSE_FROZEN_FIELDS = tuple(f'{side}_frozen_{field}' for side in ('long', 'shor
 
 
 def _validate_close_evidence(market: dict) -> None:
+    if 'position_known' in market and type(market['position_known']) is not bool:
+        raise TraderError('E_DSV_ROUND', 'Position availability must be an explicit boolean')
     for field in _CLOSE_FROZEN_FIELDS:
         if field in market:
             quantity(market[field])
@@ -851,6 +853,8 @@ class DsvSession:
                 if ext.get('direction') not in {'BUY', 'SELL'}:
                     raise TraderError('E_DSV_ROUND', 'Non-strategy order direction must be BUY or SELL')
                 quantity(ext.get('volume_left'), positive=True)
+                if ext.get('trading_day') is not None:
+                    _day(ext['trading_day'])
 
     def _evaluate(self, state, frame, *, timing=None):
         mono = str(frame['monotonic_ms'])
@@ -1437,6 +1441,8 @@ class DsvSession:
                     excess_long=ev.get('excess_long'),
                     excess_short=ev.get('excess_short'),
                     excess_qty=ev.get('excess_qty'),
+                    needed_qty=ev.get('needed'),
+                    reserved_qty=ev.get('reserved_qty'),
                 )
         for cid, st in statuses.items():
             if not str(st.get('status', '')).startswith('DEFERRED_') and st.get('status') != 'CANCELLING_NON_STRATEGY_ORDERS':
@@ -1859,6 +1865,8 @@ class DsvSession:
     def _evaluate_symbol(self, state, row, market, frame, spec, *, timing=None):
         position, tick = row['position'], market['tick']
         if row.get('detached_positions') or row.get('native_conflicts'):
+            if not row.get('native_conflicts') and position and 'close_request_at' in position:
+                self._synchronize_protection_exit(state, position, market, frame, spec, timing=timing)
             return [{'reason': 'LATE_FILL_OWNERSHIP_REVIEW', 'rule_ids': ['I01', 'I02']}]
         if position is not None:
             if position.get('awaiting_start_arm') and not state['running']:
@@ -2019,13 +2027,16 @@ class DsvSession:
         reads = market.get('wall_reads', {})
         ext_orders = (market.get('external_active_orders')
                       if market.get('standalone_external_model') else market.get('external_orders'))
-        native_flat = not market['long_qty'] and not market['short_qty'] and not ext_orders
+        broker_snapshot_usable = market.get('position_known') is not False and (
+            bool(market.get('standalone_external_model'))
+            or not market['long_qty'] and not market['short_qty'] and not ext_orders
+        )
         children = self._controller.child_orders(state, position)
         all_terminal = all(execution_resolved(order) for order in children)
         # _run line 6236 guards the account read for five seconds. The
         # position mismatch (booked side versus native flat) takes the
         # reconciliation branch regardless of POSITION_ACT_GRACE.
-        if native_flat and not position['owned'] and all_terminal:
+        if broker_snapshot_usable and not position['owned'] and all_terminal:
             if timing:
                 due = timing.due(position, 'protection_sync', position['id'], consume=True)
             else:
@@ -2046,7 +2057,7 @@ class DsvSession:
                 position['close_request_at'] = reads.get('protection', frame['wall_time'])
                 if timing:
                     position['protection_request_quote'] = quote_revision
-                    if not (native_flat and not position['owned'] and all_terminal):
+                    if not (broker_snapshot_usable and not position['owned'] and all_terminal):
                         timing.arm(position, 'protection_sync', position['id'], 5)
         if not position['owned']:
             return {'reason': 'PROTECTION_EXIT_AWAITING_SYNC', 'rule_ids': ['D08', 'I02']}
@@ -2384,7 +2395,6 @@ class DsvSession:
     def _manual_cancel_order(self, order, *, wall_time=None, mono_time=None):
         if execution_resolved(order) or order.get('terminal_conflict'):
             return None, 'CANCEL_UNAVAILABLE'
-        min_interval = self._controller._CANCEL_RETRY_INTERVAL_SECONDS
         elapsed = self._controller._cancel_elapsed_seconds(order, mono_time=mono_time, wall_time=wall_time)
         has_prior_throttle = (
             order.get('cancel_throttled_mono_s') is not None
@@ -2395,7 +2405,7 @@ class DsvSession:
             and self._controller._is_cancel_risk_blocked(order)
             and has_prior_throttle
         ):
-            if elapsed is None or elapsed < min_interval:
+            if elapsed is None or elapsed < CANCEL_RETRY_INTERVAL_SECONDS:
                 return None, 'CANCEL_RETRY_COOLDOWN'
         request = self._controller.cancel(
             order, 'USER_CANCEL', retry_risk_refusal=True, wall_time=wall_time, mono_time=mono_time,
@@ -2414,7 +2424,7 @@ class DsvSession:
                 elif wall_time is not None and order.get('cancel_requested_at') is None:
                     order['cancel_requested_at'] = str(float(wall_time))
                 return None, 'CANCEL_AWAITING_NATIVE_RESULT'
-            if elapsed < min_interval:
+            if elapsed < CANCEL_RETRY_INTERVAL_SECONDS:
                 return None, 'CANCEL_AWAITING_NATIVE_RESULT'
             prior_status = order['cancel_status']
             order['prior_cancel_status'] = prior_status
