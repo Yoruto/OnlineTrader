@@ -268,10 +268,10 @@ class WorkbenchDesktopTests(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(dashboard.dashboard_markets.isVisible())
             self.assertFalse(dashboard.symbol_grid.isVisible())
-            self.assertFalse(dashboard.home_positions.isVisible())
-            dashboard.home_sections.setCurrentWidget(dashboard.position_tab)
+            self.assertFalse(window.cycles.isVisible())
+            dashboard.home_sections.setCurrentWidget(dashboard.monitor_tab)
             self.assertFalse(dashboard.dashboard_markets.isVisible())
-            self.assertTrue(dashboard.home_empty_positions.isVisible())
+            self.assertTrue(window.cycles.isVisible())
             self.assertTrue(window.command_buttons['arm'].isVisible())
             self.assertFalse(dashboard.home_account.isVisible())
             self.assertFalse(dashboard.parameter_fields['max_volume'].isVisible())
@@ -366,7 +366,10 @@ class WorkbenchDesktopTests(unittest.TestCase):
                          ['品种名', '合约代码', '开仓', '止损', '止盈', '下单手数', '半仓参数', '滞回点'])
         self.assertEqual(dashboard.home_symbols.columnCount(), 8)
         self.assertEqual(dashboard.home_symbols.item(0, 2).text(), '57')
-        self.assertEqual(dashboard.home_positions.item(0, 3).text(), '-¥340.00')
+        self.assertEqual(
+            dashboard.home_position_rows(window.view, window.view['cycles'], available=not window.projection_stale)[1][0][3],
+            '-¥340.00',
+        )
         self.assertIn('平仓委托 1 手待成交', dashboard.home_pending.text())
 
         snapshot['orders'].clear()
@@ -376,12 +379,18 @@ class WorkbenchDesktopTests(unittest.TestCase):
         self.idle(window)
         self.assertTrue(dashboard.home_pending.isHidden())
         self.assertEqual(dashboard.home_state.text(), '已停止新开仓')
-        self.assertEqual(dashboard.home_positions.item(0, 4).text(), '保护中')
+        self.assertEqual(
+            dashboard.home_position_rows(window.view, window.view['cycles'], available=not window.projection_stale)[1][0][4],
+            '保护中',
+        )
 
         window._job_failed({'code': 'E_TIMEOUT', 'identity': None})
         self.assertEqual(dashboard.home_money['available'][0].text(), '—')
-        self.assertEqual(dashboard.home_positions.item(0, 3).text(), '—')
-        self.assertEqual(dashboard.home_positions.item(0, 4).text(), '待核对')
+        failed_rows = dashboard.home_position_rows(
+            window.view, window.view['cycles'], available=not window.projection_stale
+        )[1]
+        self.assertEqual(failed_rows[0][3], '—')
+        self.assertEqual(failed_rows[0][4], '待核对')
 
     def test_switching_accounts_clears_old_facts_even_when_new_account_is_unavailable(self):
         from online_trader.accounts import AccountStore
@@ -413,10 +422,12 @@ class WorkbenchDesktopTests(unittest.TestCase):
             window = WorkbenchWindow('pipe', store=store, account_id=state['selected_id'], client_factory=Client)
             try:
                 window.timer.stop()
+                dashboard = window.dashboard
+                dashboard.set_candles_visible(True)
                 window.refresh()
                 self.idle(window)
-                dashboard = window.dashboard
-                self.assertIn('200,000', dashboard.fund_metrics['equity'][0].text())
+                self.assertEqual(dashboard.connection_monitor.fund_values.get('equity'), '200,000.00')
+                self.assertIn('180,000', dashboard.home_money['available'][0].text())
                 self.assertTrue(dashboard.candles.native_series)
                 dashboard.account_picker.setCurrentIndex(dashboard.account_picker.findData(accounts['TQKQ']['account_id']))
                 Client.fail = True
@@ -425,7 +436,8 @@ class WorkbenchDesktopTests(unittest.TestCase):
                 self.assertEqual(window.selected_account['provider'], 'TQKQ')
                 self.assertIn('offline-kq', dashboard.home_account.text())
                 self.assertIsNone(window.view)
-                self.assertEqual(dashboard.fund_metrics['equity'][0].text(), '账户权益   —')
+                self.assertEqual(dashboard.connection_monitor.fund_values, {})
+                self.assertEqual(dashboard.home_money['available'][0].text(), '—')
                 self.assertEqual(dashboard.instrument_grid.rowCount(), 0)
                 self.assertFalse(dashboard.candles.native_series)
                 self.assertFalse(dashboard.equity.rows)

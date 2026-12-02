@@ -925,6 +925,39 @@
       ],
       "case_overrides": {}
     },
+    "test_dev51_special_cases": {
+      "tier": "T2",
+      "domains": [
+        "dev51-special-cases"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [
+        "PySide6"
+      ],
+      "timeout_seconds": 120,
+      "cases": [
+        "Dev51ContractIdentityAndImportEdgeCases.test_csv_and_xlsx_import_enforce_expiry_and_exchange_ownership",
+        "Dev51ContractIdentityAndImportEdgeCases.test_extended_varieties_aliases_and_czce_normalization",
+        "Dev51ContractIdentityAndImportEdgeCases.test_startup_metadata_rejects_expired_contract_for_injected_now",
+        "Dev51ContractIdentityAndImportEdgeCases.test_wrong_exchange_and_out_of_horizon_contracts_rejected",
+        "Dev51ExecutionAndProbeInvariantsTests.test_exhausted_and_sync_missing_cancels_do_not_mask_cancellable_excess",
+        "Dev51ExecutionAndProbeInvariantsTests.test_trade_first_cross_day_fill_supersedes_and_disarms_all_contracts",
+        "Dev51Fake30MinFullMarketUiE2ETests.test_30min_6exchange_fake_market_drives_real_workbench_ui_end_to_end",
+        "Dev51WorkbenchUiAndUserHabitsTests.test_attention_surfaces_timed_out_probe_and_cross_day_review",
+        "Dev51WorkbenchUiAndUserHabitsTests.test_symbol_editor_three_state_catalog_never_fabricates_offline_months",
+        "Dev51WorkbenchUiAndUserHabitsTests.test_workbench_merged_monitor_tab_candle_toggle_and_related_orders"
+      ],
+      "case_overrides": {}
+    },
     "test_diagnostics_and_log_freeze": {
       "tier": "T2",
       "domains": [
@@ -5338,6 +5371,7 @@
         "StartupMetadataTests.test_midnight_and_friday_night_preserve_exact_next_trading_day",
         "StartupMetadataTests.test_no_night_contract_has_only_confirmed_day_periods",
         "StartupMetadataTests.test_quote_reference_uses_selected_and_main_quotes_and_closes",
+        "StartupMetadataTests.test_read_metadata_rejects_mismatched_exchange_and_uses_now_for_contract_parsing",
         "StartupMetadataTests.test_reader_closes_on_bad_quote_and_sanitizes_sdk_failure",
         "StartupMetadataTests.test_reader_uses_only_market_auth_and_closes_before_return",
         "StartupMetadataTests.test_real_factory_shape_uses_local_account_and_disables_order_methods",
@@ -5611,6 +5645,7 @@
       "cases": [
         "SymbolCsvTests.test_all_144_static_dsv_aliases_resolve_without_fuzzy_matching",
         "SymbolCsvTests.test_baseline_csv_roundtrip_includes_candidate_zero_and_dormant_values",
+        "SymbolCsvTests.test_csv_and_xlsx_import_enforce_contract_expiry_and_horizon",
         "SymbolCsvTests.test_csv_batch_and_merge_capacity",
         "SymbolCsvTests.test_csv_formula_and_apostrophe_names_roundtrip_safely",
         "SymbolCsvTests.test_dsv_eight_column_excel_round_trip_preserves_symbols",
@@ -5636,6 +5671,7 @@
         "SymbolCsvTests.test_missing_optional_column_differs_from_empty_cell",
         "SymbolCsvTests.test_negative_nan_infinity_scientific_empty_and_signed_zero_refused",
         "SymbolCsvTests.test_original_eight_chinese_columns_keep_existing_rollover_candidate",
+        "SymbolCsvTests.test_unified_contract_parser_rules_and_cross_module_consistency",
         "SymbolCsvTests.test_utf8_size_and_broken_quoting_limits",
         "SymbolCsvTests.test_volume_requires_bounded_integer_or_chinese_auto"
       ],
@@ -5667,9 +5703,10 @@
         "SymbolEditorTests.test_complete_contract_input_does_not_keep_popup_open",
         "SymbolEditorTests.test_contract_dropdown_item_activation_selects_and_closes",
         "SymbolEditorTests.test_contract_dropdown_single_click_selects_and_closes",
-        "SymbolEditorTests.test_contract_dropdown_suggests_up_to_six_months_offline_and_from_catalog",
+        "SymbolEditorTests.test_contract_dropdown_uses_real_catalog_without_offline_months",
         "SymbolEditorTests.test_duplicate_and_invalid_values_stay_open_with_inline_errors",
         "SymbolEditorTests.test_edit_retains_unedited_values_and_custom_name",
+        "SymbolEditorTests.test_empty_catalog_and_failed_catalog_preserve_three_state_across_reopen",
         "SymbolEditorTests.test_fixed_quantity_needs_positive_integer_and_auto_preserves_zero",
         "SymbolEditorTests.test_footer_is_inside_small_dialog_with_advanced_fields_and_error",
         "SymbolEditorTests.test_main_entry_add_edit_cancel_and_saved_file_round_trip",

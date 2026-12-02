@@ -76,12 +76,12 @@ class ControlTests(unittest.TestCase):
         value = {'orders': {'a': {'tag': 'active'}, 'b': {'tag': 'done'}},
                  'symbols': {'X': {'position': {'fills': [1]}, 'tick': {'last': '1'}}}}
         self.session.snapshot.side_effect = lambda: copy.deepcopy(value)
-        module = ModuleType('online_trader.dsv_runtime.controller')
-        module.terminal = Mock(side_effect=lambda order: order['tag'] == 'done')
+        module = ModuleType('online_trader.dsv_runtime.order_risk')
+        module.execution_resolved = Mock(side_effect=lambda order: order['tag'] == 'done')
         with patch.dict(sys.modules, {module.__name__: module}):
             result = self.dispatch('snapshot')
         self.assertEqual(set(result['orders']), {'a'})
-        self.assertEqual(module.terminal.call_count, 2)
+        self.assertEqual(module.execution_resolved.call_count, 2)
         self.assertNotIn('tick', result['symbols']['X'])
         self.assertNotIn('fills', result['symbols']['X']['position'])
         self.assertIn('fills', value['symbols']['X']['position'])

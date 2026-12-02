@@ -28,6 +28,22 @@ class NoOrderController:
         if facts:
             raise AssertionError('This fixture must not consume broker facts')
 
+    def plan_maintenance(self, state, row, market, *, wall_time=None, mono_time=None):
+        return []
+
+    def plan_protective(self, state, item):
+        if item.row.get('position') is not None:
+            raise AssertionError('This fixture has no executable market')
+        return []
+
+    def plan_opening(self, state, item):
+        if item.row.get('position') is not None:
+            raise AssertionError('This fixture has no executable market')
+        return []
+
+    def _observe_algo_market_pause(self, state, position, market):
+        pass
+
     def settle(self, state, row):
         pass
 

@@ -542,8 +542,9 @@ class UnfilledOrderStallTests(unittest.TestCase):
 
         # Retry at t=106s hits local CancelNotAttempted -> MUST preserve UNKNOWN and NOT reset to None!
         with journal.transaction():
-            effects = controller._retry_stale_cancellations(
-                state, 'DCE.p2701', allow_cancel=True, wall_time=106.0)
+            row = {'position': None, 'detached_positions': [], 'native_conflicts': []}
+            effects = controller.plan_maintenance(
+                state, row, {'contract_id': 'DCE.p2701', 'allow_cancel': True}, wall_time=106.0)
             journal.save(state)
         self.assertEqual(len(effects), 1)
         controller.dispatch(state, effects)

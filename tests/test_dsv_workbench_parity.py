@@ -110,9 +110,9 @@ class DsvWorkbenchParityTests(unittest.TestCase):
         self.assertIn('SHFE.bu2701',pending)
         self.assertNotIn('DCE.p2701',pending)
         fields = window.dashboard.fund_metrics
-        self.assertIn('-2,377.46',fields['today_pnl'][0].text())
-        self.assertIn('1.20%',fields['risk_ratio'][0].text())
-        self.assertIn('0.00%',fields['margin_ratio'][0].text())
+        self.assertEqual(window.dashboard.connection_monitor.fund_values.get('today_pnl'), '-2,377.46')
+        self.assertIn('1.20%', fields['risk_ratio'][0].text())
+        self.assertIn('0.00%', fields['margin_ratio'][0].text())
 
     def test_strategy_log_filters_export_and_clear_preserve_dsv_record_order(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -395,12 +395,12 @@ class DsvWorkbenchParityTests(unittest.TestCase):
         window.view = workbench_view(case.kernel)
         window.render_view()
         dashboard = window.dashboard
-        self.assertEqual(dashboard.home_positions.item(0, 4).text(), '价格保护中')
+        self.assertEqual(dashboard.home_position_rows(window.view, window.view['cycles'], available=True)[1][0][4], '价格保护中')
         case.clock.advance(6000)
         case.session.step()
         window.view = workbench_view(case.kernel)
         window.render_view()
-        self.assertEqual(dashboard.home_positions.item(0, 4).text(), '本地自动保护待恢复')
+        self.assertEqual(dashboard.home_position_rows(window.view, window.view['cycles'], available=True)[1][0][4], '本地自动保护待恢复')
         self.assertIn('等待同盘次有效的原生报价', dashboard.home_pending.toolTip())
 
     def test_exit_rejection_retries_then_projects_manual_intervention(self):

@@ -245,7 +245,8 @@ class ConvergenceCancelRecoveryAndPhaseTests(unittest.TestCase):
                 effs_r, _st, evs_r = controller.plan_convergence(state, {}, um, [], wt)
                 journal.save(state)
             self.assertEqual(len(effs_r), 1)
-            self.assertEqual(evs_r[0]['action'], 'RETRY_STALE_CONVERGENCE_CANCEL')
+            self.assertEqual(evs_r[0]['action'], 'CANCEL_EXCESS_CONVERGENCE_CLOSE')
+            self.assertEqual(evs_r[0]['cancel_attempt'], idx)
             controller.dispatch(state, effs_r)
             self.assertEqual(order['cancel_attempt'], idx)
 

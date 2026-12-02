@@ -271,7 +271,8 @@ class DispatchBoundaryTests(unittest.TestCase):
         self.assertTrue(terminal(rejected))
         market = {'contract_id': CODE, 'tick': tick(), 'long_qty': 2, 'short_qty': 0}
         with patch.object(self.controller, 'proves_position', return_value=True), patch.object(
-                self.controller, '_reduction_routes', return_value=[{'quantity': 2, 'native_offset': 'CLOSE'}]):
+                self.controller, '_reduction_routes_with_reason',
+                return_value=([{'quantity': 2, 'native_offset': 'CLOSE'}], None)):
             with self.journal.transaction():
                 self.assertEqual(self.controller.plan(self.state, row, market, 0), [])
                 market['tick'].update(native_time=DAY + 'T01:10:01Z', bid1='NaN', last='NaN')
