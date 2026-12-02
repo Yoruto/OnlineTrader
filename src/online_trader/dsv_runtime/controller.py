@@ -97,13 +97,23 @@ def terminal(order):
     if isinstance(resolution, dict):
         order_day = order.get('native_trading_day')
         resolved_day = resolution.get('resolved_on_day')
+        # Restricted cross-day manual resolution NEVER overrides real broker facts,
+        # native identity, observed broker presence, fills, or terminal conflicts.
         if (
             resolution.get('operator_confirmed') is True
+            and not resolution.get('superseded_by_native')
+            and not resolution.get('superseded_by_broker_presence')
             and isinstance(order_day, str)
             and resolution.get('original_trading_day') == order_day
             and isinstance(resolved_day, str)
             and resolved_day > order_day
             and bool(resolution.get('command_id'))
+            and order.get('send_state') in {'UNKNOWN', 'CALL_RETURNED'}
+            and order.get('native_id') is None
+            and order.get('broker_state') in {None, 'NOT_SEEN'}
+            and int(order.get('filled_qty') or 0) == 0
+            and not bool(order.get('broker_presence_observed'))
+            and not bool(order.get('terminal_conflict'))
         ):
             return True
     if order['send_state'] == 'DEFINITELY_NOT_SENT':
@@ -279,6 +289,21 @@ class ExplicitOrderController:
                 'sequence': frame['sequence'],
             }
             order['broker_presence_observed'] = record
+            resolution = order.get('cross_day_manual_resolution')
+            if isinstance(resolution, dict) and not resolution.get('superseded_by_broker_presence'):
+                resolution['superseded_by_broker_presence'] = True
+                state['running'] = False
+                row = state['symbols'].get(order['contract_id'])
+                if row is not None and row.get('position') is not None:
+                    row['position'].update(entry_stopped=True, preserve_open_on_stop=False)
+                self.journal.event('CROSS_DAY_MANUAL_RESOLUTION_SUPERSEDED', {
+                    'child_order_id': child_id,
+                    'contract_id': order['contract_id'],
+                    'native_order_id': native_id,
+                    'fact_kind': 'BROKER_PRESENCE',
+                    'source': source,
+                    'command_id': resolution.get('command_id'),
+                })
             self.journal.event('ORDER_BROKER_PRESENCE_OBSERVED', {
                 'child_order_id': child_id,
                 'contract_id': order['contract_id'],
@@ -366,10 +391,13 @@ class ExplicitOrderController:
         resolution_note: str | None = None,
         broker_positions_by_contract: dict[str, dict] | None = None,
     ) -> list[dict]:
-        """Close out cross-day unresolved children after explicit operator broker verification.
+        """Restricted cross-day closeout for prior-day unconfirmed children without mutating ledger lots.
 
-        Never fabricates broker fills or ``DEFINITELY_NOT_SENT``; always keeps entries
-        ``DISARMED`` and records durable audit events in the current boot Journal.
+        Allowed ONLY when:
+        - The child has no broker identity, no observed broker presence, no broker state, and 0 fills;
+        - Current broker actual position for every affected contract is known and strictly matches
+          internal ledger ``owned`` (and lot replay); never rewrites ``position['owned']``;
+        - Entries remain ``DISARMED`` and late real broker facts supersede the manual resolution.
         """
         if operator_confirmed is not True:
             raise TraderError('E_DSV_COMMAND', 'Cross-day manual resolution requires explicit operator confirmation')
@@ -382,9 +410,15 @@ class ExplicitOrderController:
             raise TraderError('E_DSV_SCOPE', 'Current trading day is unavailable for cross-day resolution')
         if resolution_note is not None and (type(resolution_note) is not str or len(resolution_note) > 256):
             raise TraderError('E_DSV_COMMAND', 'Cross-day resolution note must be a string up to 256 characters')
+        if not isinstance(broker_positions_by_contract, dict):
+            raise TraderError(
+                'E_DSV_SYNC',
+                'Cross-day manual resolution requires current broker position facts for every affected contract',
+            )
 
-        # Validate every target before mutating any state (atomic fail-closed).
+        # Validate every target and contract ledger consistency BEFORE mutating any state (atomic fail-closed).
         targets = []
+        affected_contracts: set[str] = set()
         for child_id in child_order_ids:
             order = state['orders'].get(child_id)
             if order is None:
@@ -402,16 +436,62 @@ class ExplicitOrderController:
                     'E_DSV_SCOPE',
                     f'Expected trading day mismatch for cross-day child {child_id}',
                 )
+            if order.get('broker_presence_observed'):
+                raise TraderError(
+                    'E_DSV_SYNC',
+                    f'Order {child_id} has observed broker presence; manual cross-day resolution is forbidden',
+                )
+            if (
+                order.get('send_state') not in {'UNKNOWN', 'CALL_RETURNED'}
+                or order.get('native_id') is not None
+                or order.get('broker_state') not in {None, 'NOT_SEEN'}
+                or int(order.get('filled_qty') or 0) > 0
+            ):
+                raise TraderError(
+                    'E_DSV_NATIVE_FACT',
+                    f'Order {child_id} already has broker state, identity, or fills; resolve via broker facts instead',
+                )
+            contract_id = order['contract_id']
+            affected_contracts.add(contract_id)
+            broker_pos = broker_positions_by_contract.get(contract_id)
+            if not isinstance(broker_pos, dict) or broker_pos.get('position_known') is False:
+                raise TraderError('E_DSV_SYNC', f'Broker position for {contract_id} is currently unknown')
+            row = state['symbols'].get(contract_id)
+            position = None if row is None else row.get('position')
+            if position is not None:
+                own_key = 'long_qty' if position['direction'] == 'LONG' else 'short_qty'
+                actual_qty = quantity(broker_pos.get(own_key, 0))
+                internal_owned = int(position.get('owned') or 0)
+                buckets = self.position_buckets(state, position, contract_id)
+                if sum(buckets.values()) != internal_owned:
+                    raise TraderError(
+                        'E_DSV_OWNERSHIP',
+                        f'Contract {contract_id} internal lot ledger ({sum(buckets.values())}) disagrees with owned ({internal_owned})',
+                    )
+                if actual_qty != internal_owned:
+                    raise TraderError(
+                        'E_DSV_OWNERSHIP',
+                        f'Contract {contract_id} broker position ({actual_qty}) disagrees with internal ledger ({internal_owned}); '
+                        'manual cross-day resolution forbids rewriting owned quantity',
+                    )
+            else:
+                order_is_long = (order['direction'] == 'BUY') == (order['effect'] == 'OPEN')
+                side_key = 'long_qty' if order_is_long else 'short_qty'
+                actual_qty = quantity(broker_pos.get(side_key, 0))
+                if actual_qty != 0:
+                    raise TraderError(
+                        'E_DSV_OWNERSHIP',
+                        f'Contract {contract_id} broker position ({actual_qty}) disagrees with flat internal ledger (0); '
+                        'manual cross-day resolution forbids hiding unbooked broker positions',
+                    )
             targets.append((child_id, order))
 
         state['running'] = False
         pending_map = state.get('sync_pending_by_contract') or {}
-        affected_contracts: set[str] = set()
         resolved_records: list[dict] = []
         for child_id, order in targets:
             order_day = order['native_trading_day']
             contract_id = order['contract_id']
-            affected_contracts.add(contract_id)
             record = {
                 'resolved_on_day': current_day,
                 'original_trading_day': order_day,
@@ -421,7 +501,7 @@ class ExplicitOrderController:
                 'prior_send_state': order.get('send_state'),
                 'prior_broker_state': order.get('broker_state'),
                 'prior_filled_qty': int(order.get('filled_qty') or 0),
-                'broker_presence_observed': bool(order.get('broker_presence_observed')),
+                'broker_presence_observed': False,
             }
             order['cross_day_manual_resolution'] = record
             order.pop('local_order_id', None)
@@ -462,45 +542,21 @@ class ExplicitOrderController:
         if not pending_map:
             state.pop('sync_pending_by_contract', None)
 
-        if isinstance(broker_positions_by_contract, dict):
-            for contract_id in sorted(affected_contracts):
-                broker_pos = broker_positions_by_contract.get(contract_id)
-                row = state['symbols'].get(contract_id)
-                position = None if row is None else row.get('position')
-                if not isinstance(broker_pos, dict) or position is None:
-                    continue
-                if broker_pos.get('position_known') is False:
-                    raise TraderError('E_DSV_SYNC', f'Broker position for {contract_id} is currently unknown')
-                own_key = 'long_qty' if position['direction'] == 'LONG' else 'short_qty'
-                actual_qty = quantity(broker_pos.get(own_key, 0))
-                prior_owned = int(position.get('owned') or 0)
-                if actual_qty < prior_owned:
-                    position['owned'] = actual_qty
-                    if position.get('exit_target') is not None:
-                        position['exit_target'] = min(int(position['exit_target']), actual_qty)
-                    position['target_revision'] = int(position.get('target_revision', 1)) + 1
-                    row.pop('ownership_conflict', None)
-                    self.journal.event('CROSS_DAY_POSITION_RECONCILED_TO_BROKER', {
-                        'contract_id': contract_id,
-                        'position_id': position['id'],
-                        'direction': position['direction'],
-                        'prior_owned': prior_owned,
-                        'broker_actual_qty': actual_qty,
-                        'command_id': command_id,
-                        'trading_day': current_day,
-                    })
-                elif row.get('ownership_conflict') == 'POSITION_UNDERCOVERED':
-                    row.pop('ownership_conflict', None)
-                if position['owned'] == 0 and all(terminal(o) for o in self.child_orders(state, position)):
-                    position.pop('close_request_at', None)
-                    position.pop('protection_request_quote', None)
-                    if isinstance(position.get('timers'), dict):
-                        prot_timer = position['timers'].get('protection_sync')
-                        if isinstance(prot_timer, dict):
-                            prot_timer['phase'] = 'INVALIDATED'
-                    position['today'] = 0
-                    position['historical'] = 0
-                    self.settle(state, row)
+        for contract_id in sorted(affected_contracts):
+            row = state['symbols'].get(contract_id)
+            position = None if row is None else row.get('position')
+            if position is None:
+                continue
+            if position['owned'] == 0 and all(terminal(o) for o in self.child_orders(state, position)):
+                position.pop('close_request_at', None)
+                position.pop('protection_request_quote', None)
+                if isinstance(position.get('timers'), dict):
+                    prot_timer = position['timers'].get('protection_sync')
+                    if isinstance(prot_timer, dict):
+                        prot_timer['phase'] = 'INVALIDATED'
+                position['today'] = 0
+                position['historical'] = 0
+                self.settle(state, row)
 
         return resolved_records
 
@@ -534,6 +590,22 @@ class ExplicitOrderController:
                 continue
             native_id = _bind_native(order, fact['native_order_id'])
             order.pop('local_order_id', None)
+            resolution = order.get('cross_day_manual_resolution')
+            if isinstance(resolution, dict) and not resolution.get('superseded_by_native'):
+                resolution['superseded_by_native'] = True
+                resolution['superseded_by_kind'] = fact['kind']
+                resolution['superseded_native_order_id'] = native_id
+                state['running'] = False
+                row = state['symbols'].get(order['contract_id'])
+                if row is not None and row.get('position') is not None:
+                    row['position'].update(entry_stopped=True, preserve_open_on_stop=False)
+                self.journal.event('CROSS_DAY_MANUAL_RESOLUTION_SUPERSEDED', {
+                    'child_order_id': child_id,
+                    'contract_id': order['contract_id'],
+                    'native_order_id': native_id,
+                    'fact_kind': fact['kind'],
+                    'command_id': resolution.get('command_id'),
+                })
             if fact['kind'] == 'ORDER':
                 if stamp := fact.get('source_time_ns'):
                     prior_stamp = order.get('native_order_time_ns')
@@ -861,7 +933,10 @@ class ExplicitOrderController:
 
     def _recover_late_trade(self, state, row, order, qty):
         position = row['position']
-        if not order['terminal_confirmed'] or position is not None and position['id'] != order['position_id']:
+        had_manual_resolution = isinstance(order.get('cross_day_manual_resolution'), dict)
+        if (not order['terminal_confirmed'] and not had_manual_resolution) or (
+            position is not None and position['id'] != order['position_id']
+        ):
             raise TraderError('E_DSV_NATIVE_FACT', 'Trade would exceed its bound order or position')
         if position is None:
             if order['effect'] != 'OPEN':

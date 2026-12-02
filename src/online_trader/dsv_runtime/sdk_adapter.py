@@ -787,12 +787,36 @@ class DsvSdkAdapter:
             if isinstance(step_res, dict) and step_res.get('type') == 'DISCONNECTED':
                 raise TraderError('E_DSV_SYNC', '跨日人工处置需要当前已连接的完整柜台持仓快照。')
             state = session.snapshot()
+            live_orders = self.api.get_order(account=self.account) or {}
+            live_trades = self.api.get_trade(account=self.account) or {}
+            live_trade_orders = {
+                str(getattr(t, 'order_id', '')) for t in live_trades.values() if getattr(t, 'order_id', None)
+            }
+            live_real_orders = {
+                str(oid): obj for oid, obj in live_orders.items() if not self._is_synthetic_local_order(obj)
+            }
             broker_positions = {}
             for child_id in (command.get('child_order_ids') or ()):
                 order = state.get('orders', {}).get(child_id)
                 if order is None:
                     continue
                 cid = order['contract_id']
+                if self._is_broker_presence_known(child_id, order):
+                    raise TraderError('E_DSV_SYNC', f'委托 {child_id} 已观测到柜台存在证据，禁止跨日人工结案。')
+                native_id = self.order_id(child_id)
+                if native_id in live_trade_orders or native_id in live_real_orders:
+                    src = 'MAIN_TRADE' if native_id in live_trade_orders else 'MAIN_ORDER'
+                    self._record_pending_presence(
+                        child_id, native_id, source=src, trading_day=order.get('native_trading_day'),
+                    )
+                    raise TraderError('E_DSV_SYNC', f'柜台存在委托 {child_id} 的实时委托或成交记录，禁止跨日人工结案。')
+                for obj in live_real_orders.values():
+                    if (
+                        self._contract(obj) == cid
+                        and getattr(obj, 'status', None) == 'ALIVE'
+                        and getattr(obj, 'volume_left', 0)
+                    ):
+                        raise TraderError('E_DSV_SYNC', f'合约 {cid} 在柜台仍有活动委托，禁止跨日人工结案。')
                 mkt = self.dispatch_market.get(cid)
                 if mkt is not None:
                     broker_positions[cid] = {
