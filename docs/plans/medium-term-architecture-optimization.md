@@ -1,6 +1,6 @@
 # 中期优化方案：核心架构与复杂度治理
 
-> **状态**：`IN_PROGRESS`（1 / 8 项已完成：M01 已拆分为 5 个职责子模块并通过 `Runtime` 922/922 与 `Trading` 1278/1278 回归验证；M05 差分保护网已落地）
+> **状态**：`IN_PROGRESS`（2 / 8 项已完成：M01 与 M03 均已完成职责拆分并通过 `Runtime` 922/922、`Trading` 1278/1278 及 pre-M03 黄金差分基线验证；M02 调整为随重构边界按需渐进类型化；M05 差分保护网已升级至 `ONLINE_TRADER_DIFF_BASELINE/2`）
 > **基线**：`0.1.0.dev51`（`4b397a0`，`main` 分支）
 > **前置阶段**：建议在 [short-term-stabilization.md](short-term-stabilization.md) 完成并产出稳定候选版本后启动
 > **默认执行路径**：Standalone Trading Runtime（红线与约束见 [AGENTS.md](../../AGENTS.md)、[architecture.md](../architecture.md)、[runtime.md](../runtime.md)）
@@ -25,10 +25,10 @@
 | 编号 | 任务 | 优先级 | 参考工作量 | 关键前置依赖 | 状态 |
 | --- | --- | --- | --- | --- | --- |
 | M01 | SDK Adapter 职责拆分 | P0 | 3～5 天 | 短期验收 + M05 差分基线 | `[x]` 已完成（`40f2452`，`Runtime` 922/922 + `Trading` 1278/1278 PASS） |
-| M02 | 核心交易数据渐进式类型化 | P0 | 3～5 天 | 短期验收（可与 M01 协同） | `[~]` 进行中（Batch 1：`dsv_runtime/types.py` 及 `order_risk`/`target_execution`/`sdk_native_facts` 已接入） |
-| M03 | Controller 与 Runner 职责拆分 | P0 | 5～8 天 | M01、M02、M05 差分基线 | `[ ]` 待开始 |
+| M02 | 核心交易数据渐进式类型化 | P0 | 3～5 天 | 短期验收（可与 M01 协同） | `[~]` 进行中（已完成 `acc4e95` 净减法止损与 `PreparedEffectRecord` 真实边界接入，改为随重构边界按需演进） |
+| M03 | Controller 与 Runner 职责拆分 | P0 | 5～8 天 | M01、M02、M05 差分基线 | `[x]` 已完成（`a0bf55d`，`Controller` 3,166→1,264 行 / `Runner` 2,700→1,447 行；`Runtime` 922/922 + `Trading` 1278/1278 + `DIFF_PASS`） |
 | M04 | 历史执行路径及无效代码清理 | P1 | 2～4 天 | 核对旧路径依赖并取得删除授权 | `[ ]` 待开始 |
-| M05 | 深化测试自动化与故障注入 | P1 | 3～5 天 | S03（差分测试须早于 M01/M03） | `[~]` 进行中（差分基线 `qa/diff_harness.py` 已就绪） |
+| M05 | 深化测试自动化与故障注入 | P1 | 3～5 天 | S03（差分测试须早于 M01/M03） | `[~]` 进行中（`qa/diff_harness.py` 已补齐 `schema_version`/`digest_sha256` fail-closed 校验及 5 条 `Controller` 生命周期场景） |
 | M06 | 性能与资源治理 | P1 | 2～4 天 | S04 性能基线 | `[ ]` 待开始 |
 | M07 | 产品体验与交易可解释性 | P1 | 3～5 天 | S06（复用只读投影与诊断） | `[ ]` 待开始 |
 | M08 | 软件更新与交付安全深化 | P1 | 1～3 天 | S05 构建清单与版本治理 | `[ ]` 待开始 |
