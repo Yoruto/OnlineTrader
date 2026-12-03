@@ -5714,7 +5714,7 @@
         "SymbolEditorTests.test_open_edit_preview_cancel_reopen_and_duplicate_click_guard",
         "SymbolEditorTests.test_open_edit_preview_cleans_up_and_notifies_when_apply_callback_raises",
         "SymbolEditorTests.test_open_edit_preview_reports_config_conflict_to_caller",
-        "SymbolEditorTests.test_runtime_symbol_limit_enforces_eleven_contracts",
+        "SymbolEditorTests.test_runtime_symbol_limit_enforces_max_symbols",
         "SymbolEditorTests.test_two_level_parameter_editor_async_transactions_and_cancel_isolation"
       ],
       "case_overrides": {}

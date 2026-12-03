@@ -386,6 +386,7 @@ class ParameterWorkspace:
             self._runtime_synced_raw = raw
             return
         old_active_hash = self.profile.content_hash
+        first_runtime_sync = self._runtime_synced_hash is None
         remote_changed = remote.content_hash != old_active_hash
         self._runtime_synced_hash = remote.content_hash
         self._runtime_synced_raw = raw
@@ -402,7 +403,8 @@ class ParameterWorkspace:
         if self._saved_next_boot_hash == remote.content_hash:
             self._saved_next_boot_hash = None
             self._saved_next_boot_profile = None
-        self._sync_saved_next_boot_from_disk(remote)
+        if first_runtime_sync:
+            self._sync_saved_next_boot_from_disk(remote)
         if dialog is not None:
             prev_preserve = self._preserving_trade_panel_widgets
             if panel_dirty:
@@ -445,7 +447,8 @@ class ParameterWorkspace:
         if runtime_root is None:
             return
         repo = ParameterConfigRepository(runtime_root)
-        if not repo.defaults_path().is_file():
+        overrides_path = repo.directory / 'OnlineTrader-overrides.json'
+        if not repo.defaults_path().is_file() or not overrides_path.is_file():
             return
         try:
             disk_profile = repo.load_effective()

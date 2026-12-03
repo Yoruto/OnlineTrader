@@ -262,7 +262,11 @@ def run_cell(
     tracemalloc.start()
     mem_before, _ = tracemalloc.get_traced_memory()
     with tempfile.TemporaryDirectory(prefix='ot-perf-') as tmp_dir:
-        journal = Journal(Path(tmp_dir) / 'perf-journal.sqlite3')
+        journal = Journal(
+            Path(tmp_dir) / 'perf-journal.sqlite3',
+            {'provider': 'OFFLINE_PERF', 'trading_day': trading_day, 'profile_hash': profile.content_hash},
+            {'round': 0, 'scenario': scenario, 'symbols': symbol_count},
+        )
         try:
             for round_idx in range(rounds):
                 t_sdk_start = time.perf_counter()
@@ -303,7 +307,8 @@ def run_cell(
 
                 t_journal_start = time.perf_counter()
                 with journal.transaction():
-                    journal.record_event(
+                    journal.save({'round': round_idx, 'scenario': scenario, 'symbols': symbol_count})
+                    journal.event(
                         'PERF_ROUND',
                         {'round': round_idx, 'scenario': scenario, 'symbols': symbol_count},
                     )

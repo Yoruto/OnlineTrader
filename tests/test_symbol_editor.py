@@ -327,20 +327,26 @@ class SymbolEditorTests(unittest.TestCase):
         self.assertEqual(dialog.fields['name'].text(), '白银')
         self.assertFalse(dialog.suggestion_list.isVisible())
 
-    def test_runtime_symbol_limit_enforces_eleven_contracts(self):
+    def test_runtime_symbol_limit_enforces_max_symbols(self):
+        from online_trader.configuration.dsv import DsvProfile, MAX_SYMBOLS
         settings = self.profile.to_settings()
         base = settings['symbols'][0]
-        settings['symbols'] = [
-            dict(base, code=f'SHFE.cu27{month:02d}', name=f'铜{month:02d}')
-            for month in range(1, 12)
-        ]
-        from online_trader.configuration.dsv import DsvProfile
-        eleven_profile = DsvProfile.from_settings(settings)
-        dialog = SymbolEditorDialog(eleven_profile)
+        products = ('cu', 'al', 'zn', 'pb', 'ni', 'sn', 'au')
+        symbols = []
+        for product in products:
+            for month in range(1, 13):
+                if len(symbols) >= MAX_SYMBOLS:
+                    break
+                symbols.append(dict(base, code=f'SHFE.{product}27{month:02d}', name=f'{product}{month:02d}'))
+            if len(symbols) >= MAX_SYMBOLS:
+                break
+        settings['symbols'] = symbols
+        full_profile = DsvProfile.from_settings(settings)
+        dialog = SymbolEditorDialog(full_profile)
         self.windows.append(dialog)
         dialog.fields['code'].setText('ag2702')
         self.assertFalse(dialog.validate_symbol())
-        self.assertIn('11', dialog.error_label.text())
+        self.assertIn(str(MAX_SYMBOLS), dialog.error_label.text())
 
     def test_open_edit_preview_reports_config_conflict_to_caller(self):
         from online_trader.configuration.dsv import DsvProfile
