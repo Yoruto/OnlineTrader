@@ -13,6 +13,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
 from typing import Any
@@ -23,14 +24,21 @@ for _entry in (str(ROOT), str(SRC_ROOT)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
+from online_trader.dsv_runtime.controller import (
+    CancelNotAttempted,
+    ExplicitOrderController,
+    SendNotAttempted,
+)
 from online_trader.dsv_runtime.execution_planner import plan_excess_cancellations
 from online_trader.dsv_runtime.order_risk import order_risk
 from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter, _amount, _close_freezes
 from online_trader.dsv_runtime.target_execution import close_budget, contract_pending_summary
+from online_trader.dsv_storage.journal import Journal
 from online_trader.scheduling.calendar import TradingCalendar
 
-SCHEMA_VERSION = 'ONLINE_TRADER_DIFF_BASELINE/1'
+SCHEMA_VERSION = 'ONLINE_TRADER_DIFF_BASELINE/2'
 _BEIJING = timezone(timedelta(hours=8))
+_CHILD_UUID_RE = re.compile(r'child-[0-9a-f]{32}')
 
 
 def _canonical_json(value: Any) -> str:
@@ -319,10 +327,393 @@ def _collect_execution_core_snapshot() -> dict[str, Any]:
     }
 
 
+def _normalize_dynamic(value: Any, *, id_map: dict[str, str] | None = None) -> Any:
+    mapping = {} if id_map is None else id_map
+
+    def _replace_uuid(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if raw not in mapping:
+            mapping[raw] = f'child-{len(mapping) + 1:03d}'
+        return mapping[raw]
+
+    if isinstance(value, str):
+        return _CHILD_UUID_RE.sub(_replace_uuid, value)
+    if isinstance(value, list):
+        return [_normalize_dynamic(item, id_map=mapping) for item in value]
+    if isinstance(value, tuple):
+        return [_normalize_dynamic(item, id_map=mapping) for item in value]
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            norm_key = _normalize_dynamic(key, id_map=mapping) if isinstance(key, str) else key
+            if norm_key in {'dispatch_monotonic_ns', 'returned_monotonic_ns', 'at'}:
+                result[norm_key] = '<normalized>'
+            else:
+                result[norm_key] = _normalize_dynamic(item, id_map=mapping)
+        return result
+    return value
+
+
+def _make_lifecycle_env(trading_day: str = '2026-12-03') -> tuple[ExplicitOrderController, Journal, dict[str, Any]]:
+    scope = {
+        'account_key': 'DEV:diff-harness',
+        'provider': 'SIM_TEST',
+        'trading_day': trading_day,
+        'profile_hash': 'diff-profile-hash',
+    }
+    state: dict[str, Any] = {
+        'trading_day': trading_day,
+        'running': True,
+        'sequence': 1,
+        'orders': {},
+        'retired_positions': {},
+        'symbols': {
+            'SHFE.ag2702': {
+                'contract_id': 'SHFE.ag2702',
+                'detached_positions': [],
+                'pending_reduces': [],
+                'position': {
+                    'id': 'pos-ag-1',
+                    'contract_id': 'SHFE.ag2702',
+                    'direction': 'LONG',
+                    'quantity': 2,
+                    'owned': 0,
+                    'entry_filled': 0,
+                    'entry_notional': '0',
+                    'today': 0,
+                    'historical': 0,
+                    'exit_target': None,
+                    'entry_stopped': False,
+                    'preserve_open_on_stop': False,
+                    'children': [],
+                    'fills': [],
+                },
+            },
+        },
+    }
+    journal = Journal(':memory:', scope, state)
+    port = SimpleNamespace(send=lambda _e: None, cancel=lambda _e: None)
+    controller = ExplicitOrderController(scope, journal, port)
+    return controller, journal, state
+
+
+def _journal_event_kinds(journal: Journal) -> list[str]:
+    rows = journal._db.execute('SELECT kind FROM events ORDER BY seq').fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def _risk_dict(order: dict[str, Any], *, sync_missing: bool = False) -> dict[str, Any]:
+    r = order_risk(order, sync_missing=sync_missing)
+    return {
+        'child_order_id': r.child_order_id,
+        'confirmed_filled_qty': r.confirmed_filled_qty,
+        'remaining_exposure_qty': r.remaining_exposure_qty,
+        'execution_resolved': r.execution_resolved,
+        'send_uncertain': r.send_uncertain,
+        'cancel_pending': r.cancel_pending,
+        'cancel_capability': r.cancel_capability,
+        'cancel_retry_eligible': r.cancel_retry_eligible,
+        'cancel_coverage_qty': r.cancel_coverage_qty,
+    }
+
+
+def _collect_controller_lifecycle_snapshot() -> dict[str, Any]:
+    t_ord_ns = str(int(datetime.fromisoformat('2026-12-03T01:05:00+00:00').timestamp() * 1_000_000_000))
+    t_trd_ns = str(int(datetime.fromisoformat('2026-12-03T01:06:00+00:00').timestamp() * 1_000_000_000))
+    t_prev_ns = str(int(datetime.fromisoformat('2026-12-02T01:05:00+00:00').timestamp() * 1_000_000_000))
+    market_ag = {
+        'contract_id': 'SHFE.ag2702',
+        'tick': {
+            'native_time': '2026-12-03T01:05:00Z',
+            'last': '7810',
+            'bid1': '7809',
+            'ask1': '7810',
+            'tick_size': '1',
+            'lower_limit': '7332',
+            'upper_limit': '8268',
+        },
+    }
+
+    # 1. Unknown send followed by late native order + trade fill
+    ctrl1, j1, s1 = _make_lifecycle_env('2026-12-03')
+    try:
+        pos1 = s1['symbols']['SHFE.ag2702']['position']
+        with j1.transaction():
+            eff1 = ctrl1.new_order(s1, pos1, market_ag, 'OPEN', 2, '7810', 'OPEN')
+            j1.save(s1)
+        ctrl1.port.send = lambda _e: (_ for _ in ()).throw(RuntimeError('network timeout'))
+        ctrl1.dispatch(s1, [eff1])
+        child1 = eff1['child_order_id']
+        risk_while_unknown = _risk_dict(s1['orders'][child1])
+        with j1.transaction():
+            ctrl1.accept_native(
+                s1,
+                [
+                    {
+                        'kind': 'ORDER', 'contract_id': 'SHFE.ag2702', 'direction': 'BUY',
+                        'native_offset': 'OPEN', 'child_order_id': child1, 'native_order_id': 'nat-u1',
+                        'trading_day': '2026-12-03', 'status': 'ALIVE', 'filled_qty': 0,
+                        'source_time_ns': t_ord_ns,
+                    },
+                    {
+                        'kind': 'TRADE', 'contract_id': 'SHFE.ag2702', 'direction': 'BUY',
+                        'native_offset': 'OPEN', 'child_order_id': child1, 'native_order_id': 'nat-u1',
+                        'trading_day': '2026-12-03', 'native_trade_id': 'trd-u1', 'quantity': 2,
+                        'price': '7810', 'fill_day': '2026-12-03', 'source_time_ns': t_trd_ns,
+                    },
+                    {
+                        'kind': 'ORDER', 'contract_id': 'SHFE.ag2702', 'direction': 'BUY',
+                        'native_offset': 'OPEN', 'child_order_id': child1, 'native_order_id': 'nat-u1',
+                        'trading_day': '2026-12-03', 'status': 'FILLED', 'filled_qty': 2,
+                        'source_time_ns': t_ord_ns,
+                    },
+                ],
+            )
+            j1.save(s1)
+        scenario_unknown_fill = _normalize_dynamic({
+            'risk_while_unknown': risk_while_unknown,
+            'risk_after_fill': _risk_dict(s1['orders'][child1]),
+            'send_state': s1['orders'][child1]['send_state'],
+            'broker_state': s1['orders'][child1]['broker_state'],
+            'owned': pos1['owned'],
+            'entry_filled': pos1['entry_filled'],
+            'events': _journal_event_kinds(j1),
+        })
+    finally:
+        j1.close()
+
+    # 2. Cross-day manual resolution superseded by late native order
+    ctrl2, j2, s2 = _make_lifecycle_env('2026-12-02')
+    try:
+        pos2 = s2['symbols']['SHFE.ag2702']['position']
+        with j2.transaction():
+            eff2 = ctrl2.new_order(s2, pos2, market_ag, 'OPEN', 2, '7810', 'OPEN')
+            j2.save(s2)
+        ctrl2.port.send = lambda _e: (_ for _ in ()).throw(RuntimeError('disconnect'))
+        ctrl2.dispatch(s2, [eff2])
+        child2 = eff2['child_order_id']
+        s2['orders'][child2].update(cancel_status='UNKNOWN', cancel_attempt=1, cancel_seq=1)
+        s2['trading_day'] = '2026-12-03'
+        s2['running'] = True
+        with j2.transaction():
+            resolved = ctrl2.resolve_cross_day_manual(
+                s2,
+                child_order_ids=[child2],
+                expected_order_days={child2: '2026-12-02'},
+                operator_confirmed=True,
+                command_id='cmd-xday-1',
+                resolution_note='verified flat at broker',
+                broker_positions_by_contract={'SHFE.ag2702': {'position_known': True, 'long_qty': 0, 'short_qty': 0}},
+            )
+            j2.save(s2)
+        after_manual = {
+            'running': s2['running'],
+            'cancel_status': s2['orders'][child2]['cancel_status'],
+            'risk': _risk_dict(s2['orders'][child2]),
+            'resolved_count': len(resolved),
+        }
+        with j2.transaction():
+            ctrl2.accept_native(
+                s2,
+                [
+                    {
+                        'kind': 'ORDER', 'contract_id': 'SHFE.ag2702', 'direction': 'BUY',
+                        'native_offset': 'OPEN', 'child_order_id': child2, 'native_order_id': 'nat-xday-1',
+                        'trading_day': '2026-12-02', 'status': 'ALIVE', 'filled_qty': 0,
+                        'source_time_ns': t_prev_ns,
+                    },
+                ],
+            )
+            j2.save(s2)
+        scenario_cross_day = _normalize_dynamic({
+            'after_manual': after_manual,
+            'after_late_native': {
+                'running': s2['running'],
+                'send_state': s2['orders'][child2]['send_state'],
+                'broker_state': s2['orders'][child2]['broker_state'],
+                'cancel_status': s2['orders'][child2]['cancel_status'],
+                'superseded_by_native': s2['orders'][child2]['cross_day_manual_resolution'].get('superseded_by_native'),
+                'cancel_status_restored': s2['orders'][child2]['cross_day_manual_resolution'].get('cancel_status_restored'),
+                'risk': _risk_dict(s2['orders'][child2]),
+            },
+            'events': _journal_event_kinds(j2),
+        })
+    finally:
+        j2.close()
+
+    # 3. Commit-before-send crash window vs SendNotAttempted proof
+    ctrl3, j3, s3 = _make_lifecycle_env('2026-12-03')
+    try:
+        pos3 = s3['symbols']['SHFE.ag2702']['position']
+        with j3.transaction():
+            eff_crash = ctrl3.new_order(s3, pos3, market_ag, 'OPEN', 2, '7810', 'OPEN')
+            j3.save(s3)
+        prepared_before_crash = j3.effect_is_prepared(eff_crash)
+        risk_before_crash = _risk_dict(s3['orders'][eff_crash['child_order_id']])
+        with j3.transaction():
+            eff_unsent = ctrl3.new_order(s3, pos3, market_ag, 'OPEN', 1, '7810', 'OPEN')
+            j3.save(s3)
+        ctrl3.port.send = lambda e: SendNotAttempted(
+            e['id'], 'E_DSV_MARKET_PHASE', {'type': 'TraderError', 'message': 'halted'},
+            rejection_reason='MARKET_HALTED',
+        )
+        ctrl3.dispatch(s3, [eff_unsent])
+        child_unsent = eff_unsent['child_order_id']
+        scenario_commit_window = _normalize_dynamic({
+            'prepared_before_crash': prepared_before_crash,
+            'risk_before_crash': risk_before_crash,
+            'unsent_send_state': s3['orders'][child_unsent]['send_state'],
+            'unsent_risk': _risk_dict(s3['orders'][child_unsent]),
+            'entry_stopped': pos3['entry_stopped'],
+            'events': _journal_event_kinds(j3),
+        })
+    finally:
+        j3.close()
+
+    # 4. Cancel risk refusal followed by retry_risk_refusal
+    ctrl4, j4, s4 = _make_lifecycle_env('2026-12-03')
+    try:
+        pos4 = s4['symbols']['SHFE.ag2702']['position']
+        pos4.update(owned=2, entry_filled=2, today=2)
+        with j4.transaction():
+            eff_red = ctrl4.new_order(s4, pos4, market_ag, 'REDUCE', 2, '7809', 'CLOSETODAY')
+            j4.save(s4)
+        ctrl4.dispatch(s4, [eff_red])
+        child4 = eff_red['child_order_id']
+        with j4.transaction():
+            ctrl4.accept_native(
+                s4,
+                [
+                    {
+                        'kind': 'ORDER', 'contract_id': 'SHFE.ag2702', 'direction': 'SELL',
+                        'native_offset': 'CLOSETODAY', 'child_order_id': child4, 'native_order_id': 'nat-c4',
+                        'trading_day': '2026-12-03', 'status': 'ALIVE', 'filled_qty': 0,
+                        'source_time_ns': t_ord_ns,
+                    },
+                ],
+            )
+            eff_c1 = ctrl4.cancel(s4['orders'][child4], 'REPRICE', wall_time=1000.0, mono_time=100.0)
+            j4.save(s4)
+        ctrl4.port.cancel = lambda e: CancelNotAttempted(
+            e['id'], e['native_order_id'], 'E_DSV_SDK_CANCEL_RISK',
+            {'type': 'TraderError', 'message': 'cancel risk limit'},
+        )
+        ctrl4.dispatch(s4, [eff_c1])
+        after_refusal = {
+            'cancel_status': s4['orders'][child4].get('cancel_status'),
+            'cancel_risk_blocked': s4['orders'][child4].get('cancel_risk_blocked'),
+            'risk': _risk_dict(s4['orders'][child4]),
+        }
+        with j4.transaction():
+            eff_c2 = ctrl4.cancel(
+                s4['orders'][child4], 'REPRICE', retry_risk_refusal=True, wall_time=1010.0, mono_time=110.0,
+            )
+            j4.save(s4)
+        ctrl4.port.cancel = lambda _e: None
+        ctrl4.dispatch(s4, [eff_c2])
+        scenario_cancel_retry = _normalize_dynamic({
+            'after_refusal': after_refusal,
+            'after_retry': {
+                'cancel_status': s4['orders'][child4].get('cancel_status'),
+                'cancel_attempt': s4['orders'][child4].get('cancel_attempt'),
+                'cancel_seq': s4['orders'][child4].get('cancel_seq'),
+                'cancel_risk_blocked': s4['orders'][child4].get('cancel_risk_blocked'),
+                'risk': _risk_dict(s4['orders'][child4]),
+            },
+            'events': _journal_event_kinds(j4),
+        })
+    finally:
+        j4.close()
+
+    # 5. Convergence with external order cancel + close-budget competition
+    ctrl5, j5, s5 = _make_lifecycle_env('2026-12-03')
+    try:
+        pos5 = s5['symbols']['SHFE.ag2702']['position']
+        pos5.update(quantity=2, owned=2, entry_filled=2, today=2, historical=0)
+        conv_market = {
+            'contract_id': 'SHFE.ag2702',
+            'position_known': True,
+            'long_qty': 5,
+            'short_qty': 0,
+            'long_today': 3,
+            'long_historical': 2,
+            'short_today': 0,
+            'short_historical': 0,
+            'long_frozen_qty': 1,
+            'long_frozen_today': 1,
+            'long_frozen_historical': 0,
+            'short_frozen_qty': 0,
+            'short_frozen_today': 0,
+            'short_frozen_historical': 0,
+            'active_close_order_qty': {'ext-ord-1': 1},
+            'external_order_reservations': [
+                {
+                    'native_order_id': 'ext-ord-1',
+                    'contract_id': 'SHFE.ag2702',
+                    'direction': 'SELL',
+                    'native_offset': 'CLOSETODAY',
+                    'volume_left': 1,
+                    'trading_day': '2026-12-03',
+                },
+            ],
+            'market_session_active': True,
+            'market_permission': {
+                'contract_id': 'SHFE.ag2702',
+                'market_phase': 'CONTINUOUS',
+                'evidence_state': 'LIVE',
+                'status_source': 'LIVE',
+                'continuous_matching': True,
+                'can_open': True,
+                'can_close': True,
+                'can_cancel': True,
+                'wait_reason': None,
+            },
+            'ticks': [market_ag['tick']],
+            'tick': market_ag['tick'],
+        }
+        non_strategy = [
+            {
+                'native_order_id': 'ext-ord-1',
+                'contract_id': 'SHFE.ag2702',
+                'direction': 'SELL',
+                'native_offset': 'CLOSETODAY',
+                'volume_left': 1,
+            },
+        ]
+        with j5.transaction():
+            conv_effects, conv_statuses, conv_events = ctrl5.plan_convergence(
+                s5,
+                {'SHFE.ag2702': conv_market},
+                [],
+                non_strategy,
+                wall_time=1796261400.0,
+                wall_iso='2026-12-03T01:30:00Z',
+                mono_time=200.0,
+            )
+            j5.save(s5)
+        scenario_convergence = _normalize_dynamic({
+            'effects': conv_effects,
+            'statuses': conv_statuses,
+            'events': conv_events,
+            'pending_summary': contract_pending_summary(list(s5['orders'].values()), 'SHFE.ag2702'),
+        })
+    finally:
+        j5.close()
+
+    return {
+        'unknown_send_then_fill': scenario_unknown_fill,
+        'cross_day_manual_then_late_revival': scenario_cross_day,
+        'commit_before_send_crash_and_unsent_proof': scenario_commit_window,
+        'cancel_risk_refusal_and_retry': scenario_cancel_retry,
+        'convergence_external_cancel_and_close_budget': scenario_convergence,
+    }
+
+
 def collect_snapshot() -> dict[str, Any]:
     payload = {
         'sdk_native_facts': _collect_sdk_native_facts_snapshot(),
         'execution_core': _collect_execution_core_snapshot(),
+        'controller_lifecycle': _collect_controller_lifecycle_snapshot(),
     }
     digest = hashlib.sha256(_canonical_json(payload).encode('utf-8')).hexdigest()
     return {
