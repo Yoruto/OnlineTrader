@@ -42,3 +42,4 @@ Locate artifacts under `<runtime-root>/diagnostics/` (dev-launcher logs live sep
    - **Working Hypotheses** (plausible explanations not yet proven);
    - **Missing Evidence Needed** (specific logs, timestamps, or snapshots required to close uncertainty).
 4. If the evidence reveals a doc-vs-code contradiction, report `CONFLICT / NEEDS_REVIEW`. If proposing a code fix afterward, switch to `standalone-runtime-dev`, `workbench-ui-dev`, or `trading-change-review` as appropriate.
+5. When a confirmed incident required manual file/DB edits, CLI commands, or process termination to recover, explicitly flag the missing in-UI recovery path as a follow-up usability/safety gap.

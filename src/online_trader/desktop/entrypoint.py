@@ -46,7 +46,7 @@ def bundled_defaults():
     return profile if profile.is_file() else None, accounts, notification
 
 
-def main(argv=None):
+def main(argv=None, *, _recovered_ui_hang=False):
     parser = argparse.ArgumentParser(description='OnlineTrader 交易工作台')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--simnow-packet', type=Path)
@@ -171,8 +171,10 @@ def main(argv=None):
                 bootstrap.failed.connect(runtime_failed)
                 bootstrap.cancelled.connect(lambda: app.exit(1))
                 app.aboutToQuit.connect(bootstrap.shutdown)
+                app.aboutToQuit.connect(activation.close)
                 bootstrap.start()
                 result = app.exec()
+                activation.close()
                 bootstrap.shutdown()
                 if restart_for_update:
                     from online_trader.update_install import RESTART_FOR_UPDATE
@@ -223,10 +225,36 @@ def main(argv=None):
                        autostart=args.autostart, notification=notification)
     except (TraderError, OSError) as error:
         if isinstance(error, TraderError) and error.code == 'E_INSTANCE_EXISTS':
-            from online_trader.desktop.workbench_instance import request_existing_workbench
+            from online_trader.desktop.workbench_instance import (
+                request_existing_workbench,
+                terminate_unresponsive_workbench,
+            )
             if request_existing_workbench():
                 return 0
-        if isinstance(error, TraderError) and error.code == 'E_INSTANCE_EXISTS' and args.autostart:
-            return 0
+            if args.autostart:
+                return 0
+            if not _recovered_ui_hang:
+                box = QMessageBox(None)
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setWindowTitle('工作台界面无响应')
+                box.setText(
+                    '检测到已有 OnlineTrader 工作台进程正在运行，但界面当前无响应（疑似卡死）。\n\n'
+                    '是否仅安全重启工作台界面并重新连接后台服务？\n'
+                    '（后台交易运行时与既有持仓保护不会受到影响。）'
+                )
+                restart_btn = box.addButton('仅重启工作台界面', QMessageBox.ButtonRole.AcceptRole)
+                box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
+                box.exec()
+                if box.clickedButton() is restart_btn:
+                    if terminate_unresponsive_workbench():
+                        return main(argv, _recovered_ui_hang=True)
+                    QMessageBox.critical(
+                        None,
+                        '无法安全重启工作台界面',
+                        '未能安全确认或结束无响应的工作台界面进程。为避免误伤后台交易运行时，已停止自动操作；'
+                        '请稍候重试，或确认无持仓风险后再排查。',
+                    )
+                    return 2
+                return 0
         QMessageBox.critical(None, 'OnlineTrader 启动失败', str(error))
         return 2

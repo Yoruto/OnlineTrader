@@ -15,6 +15,7 @@ from online_trader.errors import TraderError
 
 _MAX_CONFIG_BYTES = 262_144
 _OVERRIDES_FILE = 'OnlineTrader-overrides.json'
+_OVERRIDES_BACKUP_FILE = 'OnlineTrader-overrides.bak.json'
 _OVERRIDES_SCHEMA = 'ONLINE_TRADER_PARAMETER_OVERRIDES/1'
 _APPLY_MARKER_FILE = 'OnlineTrader-parameters-pending.json'
 _APPLY_MARKER_SCHEMA = 'ONLINE_TRADER_CONFIG_APPLY_MARKER/1'
@@ -81,18 +82,20 @@ class ParameterConfigRepository:
             raise TraderError('E_RUNTIME_CONFIG', 'The parameter file must resolve inside the runtime directory')
         return path
 
-    def load_effective(self, defaults_path: Path | None = None) -> DsvProfile:
-        path = self.defaults_path() if defaults_path is None else Path(defaults_path).resolve()
-        baseline = load_profile(path, dsv=True)
-        overrides = self.directory / _OVERRIDES_FILE
-        if not overrides.exists():
-            return baseline
-        value = _read_bounded_json(self.directory, _OVERRIDES_FILE)
+    def overrides_path(self) -> Path:
+        return self.directory / _OVERRIDES_FILE
+
+    def backup_overrides_path(self) -> Path:
+        return self.directory / _OVERRIDES_BACKUP_FILE
+
+    def _validate_overrides_file(self, name: str, *, baseline: DsvProfile | None = None) -> DsvProfile:
+        base = load_profile(self.defaults_path(), dsv=True) if baseline is None else baseline
+        value = _read_bounded_json(self.directory, name)
         if (type(value) is not dict or value.keys() != {'schema_version', 'overrides'}
                 or value['schema_version'] != _OVERRIDES_SCHEMA or type(value['overrides']) is not dict):
             raise TraderError('E_RUNTIME_CONFIG', 'The Runtime parameter overrides are invalid')
         try:
-            settings = merge_settings(baseline.to_record()['settings'], value['overrides'])
+            settings = merge_settings(base.to_record()['settings'], value['overrides'])
             return DsvProfile.from_record({'schema_version': 'DSV_SETTINGS/1', 'settings': settings})
         except (KeyError, TypeError, ValueError, TraderError):
             raise TraderError(
@@ -100,12 +103,74 @@ class ParameterConfigRepository:
                 'The saved parameter overrides do not apply to this version defaults',
             ) from None
 
+    def _backup_current_overrides_if_valid(self, baseline: DsvProfile) -> None:
+        current = self.overrides_path()
+        if not current.is_file():
+            return
+        try:
+            self._validate_overrides_file(_OVERRIDES_FILE, baseline=baseline)
+            raw = current.read_bytes()
+        except (OSError, TraderError):
+            return
+        try:
+            publish_replace_bytes(raw, self.backup_overrides_path())
+        except (OSError, TraderError):
+            return
+
+    def _quarantine_overrides(self) -> Path | None:
+        current = self.overrides_path()
+        if not current.exists():
+            return None
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+        dest = current.with_name(f'{_OVERRIDES_FILE}.corrupt-{stamp}')
+        try:
+            current.replace(dest)
+        except OSError as error:
+            raise TraderError('E_CONFIG_FILE', 'Cannot quarantine the corrupted parameter overrides') from error
+        return dest
+
+    def has_valid_backup(self) -> bool:
+        if not self.backup_overrides_path().is_file() or not self.defaults_path().is_file():
+            return False
+        try:
+            self._validate_overrides_file(_OVERRIDES_BACKUP_FILE)
+            return True
+        except TraderError:
+            return False
+
+    def restore_overrides_from_backup(self) -> DsvProfile:
+        backup = self.backup_overrides_path()
+        if not backup.is_file():
+            raise TraderError('E_CONFIG_FILE', '未找到可用的本地配置备份（OnlineTrader-overrides.bak.json）。')
+        profile = self._validate_overrides_file(_OVERRIDES_BACKUP_FILE)
+        try:
+            raw = backup.read_bytes()
+        except OSError as error:
+            raise TraderError('E_CONFIG_FILE', '无法读取本地配置备份。') from error
+        self._quarantine_overrides()
+        publish_replace_bytes(raw, self.overrides_path())
+        return profile
+
+    def reset_overrides_to_defaults(self) -> DsvProfile:
+        baseline = load_profile(self.defaults_path(), dsv=True)
+        self._quarantine_overrides()
+        return baseline
+
+    def load_effective(self, defaults_path: Path | None = None) -> DsvProfile:
+        path = self.defaults_path() if defaults_path is None else Path(defaults_path).resolve()
+        baseline = load_profile(path, dsv=True)
+        overrides = self.directory / _OVERRIDES_FILE
+        if not overrides.exists():
+            return baseline
+        return self._validate_overrides_file(_OVERRIDES_FILE, baseline=baseline)
+
     def save_overrides(self, profile: DsvProfile) -> dict:
         if not isinstance(profile, DsvProfile):
             raise TraderError('E_RUNTIME_CONFIG', 'Expected validated Runtime parameters')
         baseline = load_profile(self.defaults_path(), dsv=True)
         overrides = settings_diff(baseline.to_record()['settings'], profile.to_record()['settings'])
         value = {'schema_version': _OVERRIDES_SCHEMA, 'overrides': overrides}
+        self._backup_current_overrides_if_valid(baseline)
         publish_replace_bytes(canonical_bytes(value), self.directory / _OVERRIDES_FILE)
         return value
 

@@ -6056,6 +6056,37 @@
       ],
       "case_overrides": {}
     },
+    "test_user_recovery": {
+      "tier": "T1",
+      "domains": [
+        "recovery"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline",
+        "Trading"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "AccountHistoryCacheRecoveryTests.test_broker_history_writer_notifies_on_corrupt_rebuild",
+        "AccountHistoryCacheRecoveryTests.test_corrupt_sqlite_quarantined_and_rebuilt_on_initialize",
+        "AccountHistoryCacheRecoveryTests.test_scope_mismatch_still_fails_closed_without_quarantine",
+        "ConfigOverridesRecoveryTests.test_corrupt_current_overrides_never_overwrites_good_backup",
+        "ConfigOverridesRecoveryTests.test_reset_overrides_to_defaults_quarantines_corrupt_file",
+        "ConfigOverridesRecoveryTests.test_save_overrides_creates_backup_and_restores_after_corruption",
+        "WorkbenchHangRecoveryGuardTests.test_terminate_unresponsive_workbench_refuses_cli_executable",
+        "WorkbenchHangRecoveryGuardTests.test_terminate_unresponsive_workbench_refuses_owner_pid",
+        "WorkbenchHangRecoveryGuardTests.test_terminate_unresponsive_workbench_refuses_self_pid_and_wrong_role"
+      ],
+      "case_overrides": {}
+    },
     "test_values": {
       "tier": "T1",
       "domains": [

@@ -35,6 +35,10 @@ Start with [AGENTS.md](../../../AGENTS.md), [workbench.md](../../../docs/workben
    - Closing the window (`X`) minimizes to tray by default while Owner maintains protection. `MONITORING` cold account switching uses `SAFE_STOP_FOR_MAINTENANCE` (never flattens). Explicit exit waits for Owner and `runtime-view-process` teardown (requiring `FLATTEN_THEN_STOP` confirmation if positions/working orders exist).
    - `StandaloneReportsWindow` / `runtime/account_cache.py` / `runtime/export.py` open `account-history.db` strictly read-only (`?mode=ro` + `PRAGMA query_only=ON`) with unified WAL checkpoint consistency and CSV formula-injection escaping.
    - `UiHangMonitor` (`desktop/ui_hang_monitor.py`) writes stall diagnostics asynchronously without blocking the UI or Owner.
+7. **User-Recoverable Error UX (No Dead Ends)**:
+   - Distinguish expected strategy/rule blocks and external uncontrollable states (limit-up/down, exchange halt, broker outage) from actionable software/config faults.
+   - Any actionable fault shown in the UI (expired symbol, corrupted config/cache, save conflict, startup/reconnect failure) must explain the impact and provide a working in-UI recovery path or safe next step—never require users to edit JSON/SQLite, run CLI commands, or kill processes manually.
+   - Recovery actions must honor trading safety boundaries (never clear `UNKNOWN` reservations, bypass `DISARMED`, or force-kill an Owner holding positions/working orders).
 
 ## Verification workflow
 

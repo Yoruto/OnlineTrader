@@ -28,6 +28,7 @@ Check every modified path against OnlineTrader's non-negotiable safety boundarie
 5. **Channel, Account & Revision Isolation**: Trading commands enter only via same-user Named Pipe / `CommandBus`; `MANUAL_CLOSE*` requires `target_revision`; account switches and boot restarts cannot leak prior events or pending command responsibility.
 6. **Module & Preview Isolation**: `optional/algo_execution/` has zero static imports from core, fails closed, and applies only to `ORDINARY_OPEN`. Optional CTP dual-feed fails closed to `TQ_ONLY`. Templates, CSV/XLSX imports, and `offset_calc` remain preview-only.
 7. **Concurrency & Exception Hygiene**: No unbounded waits or network I/O on GUI threads or while holding business locks; no fixed `sleep()` masking races; no silent `except` swallowing trading-critical errors.
+8. **User-Recoverable Error Handling**: When a diff adds or modifies a user-facing error/warning for an actionable fault, verify the UI offers a real, safe recovery path (no dead ends requiring manual JSON/SQLite edits, CLI commands, or Task Manager) without weakening Owner authority, `UNKNOWN` reservations, or `DISARMED` safety.
 
 ## Phase 3: Writing & receiving review feedback (anti-churn discipline)
 

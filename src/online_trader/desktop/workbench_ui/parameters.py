@@ -10,6 +10,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -437,6 +438,7 @@ class ParameterWorkspace:
             self.set_parameter_feedback(
                 '检测到已保存的下次启动配置（OnlineTrader-overrides.json），重启后台服务后生效。'
             )
+        self._refresh_disk_config_recovery_banner()
         self.update_runtime_capabilities()
 
     def _sync_saved_next_boot_from_disk(self, remote: DsvProfile) -> None:
@@ -454,12 +456,108 @@ class ParameterWorkspace:
             disk_profile = repo.load_effective()
         except TraderError:
             self._disk_config_error = (
-                '本地启动配置（OnlineTrader-overrides.json）无效或已损坏，未自动覆盖，请核对后再保存。'
+                '本地启动配置（OnlineTrader-overrides.json）无效或已损坏，未自动覆盖；可点击上方按钮恢复备份或重置为默认配置。'
             )
             return
         if disk_profile.content_hash != remote.content_hash:
             self._saved_next_boot_hash = disk_profile.content_hash
             self._saved_next_boot_profile = disk_profile
+
+    def _inspect_disk_overrides_health(self) -> None:
+        if not self._runtime_mode:
+            return
+        runtime_root = self._resolve_runtime_root()
+        if runtime_root is None:
+            return
+        repo = ParameterConfigRepository(runtime_root)
+        if not repo.defaults_path().is_file() or not repo.overrides_path().is_file():
+            return
+        try:
+            repo.load_effective()
+        except TraderError:
+            self._disk_config_error = (
+                '本地启动配置（OnlineTrader-overrides.json）无效或已损坏，未自动覆盖；可点击上方按钮恢复备份或重置为默认配置。'
+            )
+
+    def _refresh_disk_config_recovery_banner(self) -> None:
+        banner = getattr(self, '_disk_config_recovery_frame', None)
+        if banner is None:
+            return
+        if self._disk_config_error is None:
+            banner.setVisible(False)
+            return
+        runtime_root = self._resolve_runtime_root()
+        has_backup = False
+        has_defaults = False
+        if runtime_root is not None:
+            repo = ParameterConfigRepository(runtime_root)
+            has_backup = repo.has_valid_backup()
+            has_defaults = repo.defaults_path().is_file()
+        self._disk_config_recovery_label.setText(self._disk_config_error)
+        self._restore_backup_button.setVisible(has_backup)
+        self._restore_backup_button.setEnabled(has_backup)
+        self._reset_defaults_button.setEnabled(has_defaults)
+        banner.setVisible(True)
+
+    def _restore_overrides_backup(self) -> None:
+        runtime_root = self._resolve_runtime_root()
+        if runtime_root is None:
+            return
+        answer = QMessageBox.question(
+            self._parent,
+            '恢复上次有效配置备份',
+            '将把当前损坏的 OnlineTrader-overrides.json 另存隔离，并恢复为上一次保存的有效备份。\n\n'
+            '此操作仅修复本地启动配置文件，不会修改当前运行中的持仓、委托或保护计划。是否继续？',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        repo = ParameterConfigRepository(runtime_root)
+        try:
+            restored = repo.restore_overrides_from_backup()
+        except (TraderError, OSError) as error:
+            QMessageBox.critical(self._parent, '恢复配置备份失败', str(error))
+            return
+        self._apply_recovered_disk_profile(restored, '已从上次有效备份恢复本地启动配置；如需立即生效请在安全状态下重启后台服务。')
+
+    def _reset_overrides_defaults(self) -> None:
+        runtime_root = self._resolve_runtime_root()
+        if runtime_root is None:
+            return
+        answer = QMessageBox.question(
+            self._parent,
+            '重置为默认基线配置',
+            '将把当前损坏的 OnlineTrader-overrides.json 另存隔离，并恢复为版本默认配置（OnlineTrader-parameters.json）。\n\n'
+            '此操作仅修复本地启动配置文件，不会修改当前运行中的持仓、委托或保护计划。是否继续？',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        repo = ParameterConfigRepository(runtime_root)
+        try:
+            restored = repo.reset_overrides_to_defaults()
+        except (TraderError, OSError) as error:
+            QMessageBox.critical(self._parent, '重置默认配置失败', str(error))
+            return
+        self._apply_recovered_disk_profile(restored, '已重置本地启动配置为版本默认配置；如需立即生效请在安全状态下重启后台服务。')
+
+    def _apply_recovered_disk_profile(self, restored: DsvProfile, message: str) -> None:
+        self._disk_config_error = None
+        if self._get_view() is None:
+            self.profile = restored
+            self.symbols = restored.to_record()['settings']['symbols']
+            self.names = {item['code']: item['name'] for item in self.symbols}
+            self.clear_next_boot_saved(restored)
+            self.render_parameters(restored)
+        elif restored.content_hash != self.profile.content_hash:
+            self.mark_next_boot_saved(restored)
+            self.render_parameters(restored)
+        else:
+            self.clear_next_boot_saved(self.profile)
+        self._refresh_disk_config_recovery_banner()
+        self.set_parameter_feedback(message)
 
     def update_runtime_capabilities(self) -> None:
         view = self._get_view() or {}
@@ -502,8 +600,30 @@ class ParameterWorkspace:
         panel.timed_start_requested.connect(arrange_timed_start)
         panel.draft_committed.connect(lambda: self.sync_draft(update_calculator=True, create_dialog=False))
 
+        recovery_frame = QFrame()
+        recovery_frame.setObjectName('diskConfigRecoveryBanner')
+        recovery_frame.setFrameShape(QFrame.Shape.StyledPanel)
+        recovery_layout = QHBoxLayout(recovery_frame)
+        recovery_layout.setContentsMargins(10, 6, 10, 6)
+        recovery_label = QLabel()
+        recovery_label.setWordWrap(True)
+        recovery_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        restore_btn = button('恢复上次备份', self._restore_overrides_backup)
+        reset_btn = button('重置为默认配置', self._reset_overrides_defaults)
+        recovery_layout.addWidget(recovery_label, 1)
+        recovery_layout.addWidget(restore_btn)
+        recovery_layout.addWidget(reset_btn)
+        recovery_frame.setVisible(False)
+        self._disk_config_recovery_frame = recovery_frame
+        self._disk_config_recovery_label = recovery_label
+        self._restore_backup_button = restore_btn
+        self._reset_defaults_button = reset_btn
+        layout.addWidget(recovery_frame)
+
         panel.load_profile(self.profile, active_profile=self.profile, profile_source=self.profile_source)
         layout.addWidget(panel, 1)
+        self._inspect_disk_overrides_health()
+        self._refresh_disk_config_recovery_banner()
 
     def revert_trade_parameters(self):
         dialog = self.dialog

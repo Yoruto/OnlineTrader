@@ -48,8 +48,35 @@ def _open(path):
     return connection
 
 
-def initialize_cache(path, account_key, provider):
+_CORRUPT_SQLITE_MARKERS = ('malformed', 'not a database', 'corrupt', 'file is encrypted')
+
+
+def _is_sqlite_corruption(error: BaseException) -> bool:
+    if not isinstance(error, sqlite3.DatabaseError):
+        return False
+    if not isinstance(error, sqlite3.OperationalError):
+        return True
+    detail = str(error).casefold()
+    return any(marker in detail for marker in _CORRUPT_SQLITE_MARKERS)
+
+
+def quarantine_corrupt_cache(path: Path | str) -> Path | None:
+    """Move a corrupted rebuildable cache file (and WAL/SHM sidecars) aside without deleting evidence."""
     target = Path(path).resolve()
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    quarantined: Path | None = None
+    for suffix in ('', '-wal', '-shm'):
+        candidate = target.with_name(target.name + suffix)
+        if not candidate.exists():
+            continue
+        dest = target.with_name(f'{target.name}.corrupt-{stamp}{suffix}')
+        candidate.replace(dest)
+        if suffix == '':
+            quarantined = dest
+    return quarantined
+
+
+def _initialize_cache_once(target: Path, account_key: str, provider: str) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     with closing(_open(target)) as db:
         db.execute('PRAGMA journal_mode=WAL')
@@ -95,6 +122,26 @@ def initialize_cache(path, account_key, provider):
     return target
 
 
+def initialize_cache(
+    path: Path | str,
+    account_key: str,
+    provider: str,
+    *,
+    rebuild_on_corrupt: bool = True,
+    quarantine_record: list[Path] | None = None,
+) -> Path:
+    target = Path(path).resolve()
+    try:
+        return _initialize_cache_once(target, account_key, provider)
+    except sqlite3.DatabaseError as error:
+        if not rebuild_on_corrupt or not _is_sqlite_corruption(error):
+            raise
+        quarantined = quarantine_corrupt_cache(target)
+        if quarantined is not None and quarantine_record is not None:
+            quarantine_record.append(quarantined)
+        return _initialize_cache_once(target, account_key, provider)
+
+
 def _validate_snapshot(snapshot, account_key):
     if (type(snapshot) is not dict or snapshot.get('account_key') != account_key
             or type(snapshot.get('snapshot_id')) is not str or not snapshot['snapshot_id']
@@ -133,9 +180,22 @@ class BrokerHistoryWriter:
     """Bounded asynchronous snapshot writer; trading never waits on cache I/O."""
 
     def __init__(self, path, account_key, provider, *, on_error=None):
-        self.path = initialize_cache(path, account_key, provider)
+        quarantined: list[Path] = []
+        self.path = initialize_cache(path, account_key, provider, quarantine_record=quarantined)
         self.account_key = account_key
+        self.provider = provider
         self.on_error = on_error
+        self.rebuilt_from_corrupt: Path | None = quarantined[0] if quarantined else None
+        if self.rebuilt_from_corrupt is not None and on_error is not None:
+            try:
+                on_error(
+                    TraderError(
+                        'E_STORAGE',
+                        f'检测到历史缓存损坏，已隔离至 {self.rebuilt_from_corrupt.name} 并自动重建。',
+                    )
+                )
+            except Exception:
+                pass
         self._last_business_hash = self._load_latest_business_hash()
         self._closed = Event()
         self.close_completed = None
@@ -209,6 +269,14 @@ class BrokerHistoryWriter:
                     db.commit()
                 self._last_business_hash = business_hash
             except Exception as error:
+                if _is_sqlite_corruption(error):
+                    try:
+                        quarantined = quarantine_corrupt_cache(self.path)
+                        initialize_cache(self.path, self.account_key, self.provider, rebuild_on_corrupt=False)
+                        self._last_business_hash = None
+                        self.rebuilt_from_corrupt = quarantined
+                    except Exception:
+                        pass
                 if self.on_error is not None:
                     try:self.on_error(error)
                     except Exception:pass
