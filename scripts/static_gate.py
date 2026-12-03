@@ -48,6 +48,7 @@ STANDALONE_CORE_CHAIN = (
     "src/online_trader/dsv_runtime/sdk_adapter.py",
     "src/online_trader/dsv_runtime/controller.py",
     "src/online_trader/dsv_runtime/controller_convergence.py",
+    "src/online_trader/dsv_runtime/controller_reconciliation.py",
     "src/online_trader/dsv_runtime/runner.py",
     "src/online_trader/runtime/owner_tick.py",
     "src/online_trader/dsv_runtime/standalone_owner.py",
