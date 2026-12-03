@@ -1,6 +1,6 @@
 # 中期优化方案：核心架构与复杂度治理
 
-> **状态**：`IN_PROGRESS`（M05 差分保护网已落地 `qa/diff_harness.py`；M01 全部 4 批拆分已完成，`sdk_adapter.py` 从 4,152 行降至 1,984 行，待获准运行 Wave 4 回归验证）
+> **状态**：`IN_PROGRESS`（1 / 8 项已完成：M01 已拆分为 5 个职责子模块并通过 `Runtime` 922/922 与 `Trading` 1278/1278 回归验证；M05 差分保护网已落地）
 > **基线**：`0.1.0.dev51`（`4b397a0`，`main` 分支）
 > **前置阶段**：建议在 [short-term-stabilization.md](short-term-stabilization.md) 完成并产出稳定候选版本后启动
 > **默认执行路径**：Standalone Trading Runtime（红线与约束见 [AGENTS.md](../../AGENTS.md)、[architecture.md](../architecture.md)、[runtime.md](../runtime.md)）
@@ -24,7 +24,7 @@
 
 | 编号 | 任务 | 优先级 | 参考工作量 | 关键前置依赖 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| M01 | SDK Adapter 职责拆分 | P0 | 3～5 天 | 短期验收 + M05 差分基线 | `[~]` 全部 4 批代码拆分完成（待获准回归验证） |
+| M01 | SDK Adapter 职责拆分 | P0 | 3～5 天 | 短期验收 + M05 差分基线 | `[x]` 已完成（`40f2452`，`Runtime` 922/922 + `Trading` 1278/1278 PASS） |
 | M02 | 核心交易数据渐进式类型化 | P0 | 3～5 天 | 短期验收（可与 M01 协同） | `[ ]` 待开始 |
 | M03 | Controller 与 Runner 职责拆分 | P0 | 5～8 天 | M01、M02、M05 差分基线 | `[ ]` 待开始 |
 | M04 | 历史执行路径及无效代码清理 | P1 | 2～4 天 | 核对旧路径依赖并取得删除授权 | `[ ]` 待开始 |
