@@ -28,6 +28,18 @@ from online_trader.dsv_runtime.sdk_calendar_refresh import (
     record_calendar_refresh_failure as _record_calendar_refresh_failure_impl,
     resolve_calendar_trading_day as _resolve_calendar_trading_day_impl,
 )
+from online_trader.dsv_runtime.sdk_market_snapshot import (
+    build_market as _build_market_impl,
+    display_market_details as _display_market_details_impl,
+    minute_chart_bars as _minute_chart_bars_impl,
+    minute_chart_raw_snapshot as _minute_chart_raw_snapshot_impl,
+    observe_auxiliary_market_feed as _observe_auxiliary_market_feed_impl,
+    observe_quote as _observe_quote_impl,
+    projection_market_snapshot as _projection_market_snapshot_impl,
+    pump_auxiliary_market_feed as _pump_auxiliary_market_feed_impl,
+    safe_market_feed_summary as _safe_market_feed_summary_impl,
+    today_open_volume as _today_open_volume_impl,
+)
 from online_trader.dsv_runtime.sdk_native_facts import (
     BEIJING as _BEIJING,
     CLOSE_FROZEN_FIELDS as _CLOSE_FROZEN,
@@ -2753,200 +2765,19 @@ class DsvSdkAdapter:
         return _contract_code(item)
 
     def _observe_quote(self, code, sample, current_window, day, *, cal=None):
-        cal_obj = cal if cal is not None else self.calendar
-        quote = self.quotes[code]
-        previous = self.quote_observations.get(code)
-        last_change = None if previous is None else previous[2]
-        raw = getattr(quote, 'datetime', None)
-        malformed = False
-        try:
-            source = self._quote_time(quote)
-        except (TypeError, ValueError, OverflowError):
-            source, malformed = None, True
-        session = None
-        source_phase = None
-        if source is not None:
-            source_phase = _phase_query(cal_obj, code, utc(source))
-            session = source_phase['session']
-        raw_age = None if source is None else source_age_ns(sample.utc, source, raw)
-        quality, reason = 'UNKNOWN', 'QUOTE_UNAVAILABLE'
-        if not self._protection_clock_ready():
-            quality, reason = 'CLOCK_UNVERIFIED', 'CLOCK_PROTECTION_WINDOW_EXPIRED'
-            source = None
-        elif malformed:
-            quality, reason = 'SOURCE_ANOMALY', 'QUOTE_TIMESTAMP_INVALID'
-        elif source is not None:
-            precise_time = source, source_fraction_tail(raw)
-            active = current_window['session']
-            if session is None:
-                if source_phase and source_phase.get('market_phase') in {'AUCTION_ORDERING', 'AUCTION_MATCH'}:
-                    quality, age_reason = quote_age_quality(raw_age, self._health)
-                    reason = 'AUCTION_QUOTE' if quality == 'VALID' else age_reason
-                    if quality != 'SOURCE_ANOMALY' and (previous is None or raw != previous[1]):
-                        last_change = sample.monotonic
-                        self.quote_observations[code] = precise_time, raw, last_change
-                else:
-                    quality, reason = 'SOURCE_ANOMALY', 'QUOTE_SESSION_UNKNOWN'
-            elif active is None:
-                reason = 'QUOTE_OUTSIDE_CURRENT_SESSION'
-            elif (session['session_id'], session['trading_day']) != (active['session_id'], day):
-                quality, reason = 'SOURCE_ANOMALY', 'QUOTE_SESSION_MISMATCH'
-            elif previous is not None and precise_time < previous[0]:
-                quality, reason = 'SOURCE_ANOMALY', 'QUOTE_TIME_REGRESSION'
-            else:
-                quality, reason = quote_age_quality(raw_age, self._health)
-                if quality != 'SOURCE_ANOMALY' and (previous is None or raw != previous[1]):
-                    last_change = sample.monotonic
-                    self.quote_observations[code] = precise_time, raw, last_change
-        observation = {'source_time_raw': raw if source is not None else None,
-                       'source_time_utc': None if source is None else utc(source),
-                       'observed_at_utc': sample.now_utc, 'observed_mono_ns': sample.monotonic_ns,
-                       'source_epoch': self.epoch, 'quote_identity': raw if source is not None else None,
-                       'last_distinct_quote_mono_ns': None if last_change is None else str(last_change),
-                       'source_age_raw_ns': None if raw_age is None else str(raw_age),
-                       'silence_ns': None if last_change is None else str(max(0, sample.monotonic - last_change)),
-                       'age_quality': quality, 'reason': reason,
-                       'quote_session': None if session is None else session['session_id']}
-        return (source if quality in {'VALID', 'CLOCK_UNVERIFIED'} else None), observation
+        return _observe_quote_impl(self, code, sample, current_window, day, cal=cal)
 
     def _market(self, code, day, now, funds, previous, external, orders, *, quote_time=None, window=None,
                 observation=None, external_active=None, sample=None, trades=None):
-        if window is None:
-            window = _phase_query(self.calendar, code, utc(now))
-        active = bool(window['is_trading'] and window['trading_day'] == day)
-        periods = [period for period in self.periods[code] if period['trading_day'] == day]
-        session = window['session'] if active else next(
-            (period for period in periods if datetime.fromisoformat(period['open_utc']) > now), periods[-1])
-        position = self.api.get_position(code, account=self.account)
-        quote = self.quotes[code]
-        tick = self._tick(code, quote, session, quote_time) if active else None
-        standalone_model = getattr(self, 'owner_mode', None) == 'STANDALONE'
-        active_ext = bool(external if external_active is None else external_active)
-        result = {'contract_id': code, 'session_open': session['open_utc'], 'session_close': session['close_utc'],
-                  'opening_session': session['is_opening_session'], 'ticks': [] if tick is None else [tick],
-                  'external_orders': active_ext if standalone_model else bool(external),
-                  ' native_coverage': window['complete']}
-        result.pop(' native_coverage', None)
-        result['native_coverage'] = window['complete']
-        result['market_session_active'] = active
-        if standalone_model:
-            result['standalone_external_model'] = True
-            result['external_active_orders'] = active_ext
-            sample_for_perm = sample if sample is not None else ClockSample(
-                utc(now), str(time.monotonic_ns()), getattr(self, '_clock_epoch', None))
-            has_valid_quote = bool(
-                tick is not None and (observation is None or observation.get('age_quality') == 'VALID')
-            )
-            result['market_permission'] = self._current_permission(
-                code, sample_for_perm, quote_time=quote_time, calendar_phase=window,
-                has_valid_quote=has_valid_quote,
-            )
-        prof = getattr(self, 'profile', None)
-        if prof is not None:
-            result['limit_fallback_ratio'] = str(
-                prof.to_record()['settings']['trade'].get('limit_fallback_ratio', '0.01'))
-        if observation is not None:
-            prior_liquidation = next((period for period in reversed(periods) if period['force_close_at_end']
-                                      and datetime.fromisoformat(period['close_utc']) <= now), None)
-            result.update(calendar_session_id=session['session_id'] if active else None,
-                          calendar_reason=('CALENDAR_COVERAGE_UNKNOWN' if not window['complete'] else
-                                           'CABINET_DAY_UNPROVED' if window['is_trading'] and not active else None),
-                          prior_liquidation=prior_liquidation,
-                          quote_observation=observation | {
-                              'native_candle_id': None if tick is None else tick['candle_id'],
-                              'native_candle_ns': None if tick is None else tick['native_candle_ns']})
-        for field, native in _POSITION.items():
-            result[field] = native_integer(getattr(position, native))
-        result.update(_close_freezes(position))
-        if active:
-            if self.grant is not None and previous.get('position'):
-                result['max_order_qty'] = self.grant.value['max_order_quantity']
-            end_hour = datetime.fromisoformat(session['close_utc']).astimezone(_BEIJING).hour
-            if end_hour == 15 or end_hour >= 21 or end_hour < 3:
-                result['entry_close'] = session['close_utc']
-            if session['force_close_at_end']:
-                result['liquidation_at'] = session['close_utc']
-            if self._is_morning_opening_session(session):
-                result['morning_open_price'] = self._morning_open_price(code, quote, periods, session)
-        if (tick and (night := previous.get('night_reference')) and not night['complete']
-                and not is_night_session(datetime.fromisoformat(session['open_utc']))
-                and self.calendar.query(code, night['native_time'])['trading_day'] == day):
-            result['night_boundary'] = night['native_time']
-        raw_quote_margin = _amount(getattr(quote, 'margin', None), rounding=ROUND_CEILING)
-        quote_margin = raw_quote_margin if price_value(raw_quote_margin) is not None else None
-        result.update(available=_amount(funds.available, rounding=ROUND_FLOOR), equity=_amount(funds.balance, rounding=ROUND_FLOOR),
-                      margin=_amount(funds.margin, rounding=ROUND_CEILING), frozen_margin=_amount(funds.frozen_margin, rounding=ROUND_CEILING),
-                      margin_per_lot=quote_margin,
-                      margin_per_lot_source='QUOTE_INTERNAL' if quote_margin is not None else 'ESTIMATED_15PCT',
-                      multiplier=_amount(getattr(quote, 'volume_multiple', None)),
-                      symbol_margin=_amount(getattr(position, 'margin', None), rounding=ROUND_CEILING))
-        if result['symbol_margin'] is None and not (result['long_qty'] or result['short_qty']):
-            result['symbol_margin'] = '0'
-        risk = number(funds.risk_ratio)
-        if risk is not None and -1 < Decimal(risk) < 10**16:
-            result['risk_ratio'] = decimal_text(Decimal(risk).quantize(Decimal('0.000000000001'), rounding=ROUND_FLOOR))
-        # SDK frozen margin covers native-acknowledged children; calls still
-        # invisible to the SDK reserve local margin until they are reconciled.
-        pending = '0'
-        for order in orders.values():
-            if (order['effect'] == 'OPEN' and order['send_state'] != 'NATIVE_SEEN'
-                    and order_risk(order).reservation_qty):
-                pending = None
-                break
-        result['pending_margin'] = pending
-        expiry = expiry_date(getattr(quote, 'expire_datetime', None))
-        if expiry is not None and now is not None:
-            # DSV subtracts the full Beijing timestamp from expiry-day midnight,
-            # then floors through timedelta.days; a date-only subtraction is one
-            # day too large after midnight. Keep the decision independent of host TZ.
-            midnight = datetime.combine(expiry, datetime.min.time(), tzinfo=_BEIJING)
-            result['days_to_expiry'] = str((midnight - (quote_time or now).astimezone(_BEIJING)).days)
-        for field, native in (('min_order_qty', 'min_limit_order_volume'), ('max_order_qty', 'max_limit_order_volume')):
-            value = getattr(quote, native, None)
-            if value is not None and active and not (type(value) is int and value == 0):
-                actual = native_integer(value, minimum=1)
-                result[field] = min(actual, result.get(field, actual))
-        if active:
-            open_min_raw = getattr(quote, 'open_min_limit_order_volume', None)
-            if open_min_raw is not None and not (type(open_min_raw) is int and open_min_raw == 0):
-                open_min = native_integer(open_min_raw, minimum=1)
-                result['open_min_order_qty'] = max(open_min, result.get('min_order_qty', open_min))
-            open_max_raw = getattr(quote, 'open_max_limit_order_volume', None)
-            if open_max_raw is not None and not (type(open_max_raw) is int and open_max_raw == 0):
-                open_max = native_integer(open_max_raw, minimum=1)
-                result['open_max_order_qty'] = min(open_max, result.get('max_order_qty', open_max))
-            open_limit_raw = getattr(quote, 'open_limit', None)
-            if open_limit_raw is not None and not (type(open_limit_raw) is int and open_limit_raw == 0):
-                open_limit_val = native_integer(open_limit_raw, minimum=0)
-                if open_limit_val > 0:
-                    result['open_limit'] = open_limit_val
-                    result['today_open_volume'] = self._today_open_volume(code, day, orders, trades)
-        return result
+        return _build_market_impl(
+            self, code, day, now, funds, previous, external, orders,
+            quote_time=quote_time, window=window, observation=observation,
+            external_active=external_active, sample=sample, trades=trades,
+        )
 
     def _today_open_volume(self, code, day, orders, trades):
         """Count today's broker-confirmed open fills plus pending local open order remainder."""
-        opened = 0
-        for tr in (trades or {}).values():
-            if self._contract(tr) != code or getattr(tr, 'offset', '') != 'OPEN':
-                continue
-            stamp = getattr(tr, 'trade_date_time', None)
-            if type(stamp) is int and stamp > 0:
-                try:
-                    if native_day(self.calendar, code, str(stamp))['trading_day'] != day:
-                        continue
-                except TraderError:
-                    pass
-            try:
-                opened += native_integer(getattr(tr, 'volume', 0), minimum=1)
-            except TraderError:
-                continue
-        for order in (orders or {}).values():
-            if (order.get('contract_id') == code
-                    and order.get('effect') == 'OPEN'
-                    and not execution_resolved(order)
-                    and order.get('native_trading_day', day) == day):
-                opened += max(0, int(order.get('original_qty', 0)) - int(order.get('filled_qty', 0)))
-        return opened
+        return _today_open_volume_impl(self, code, day, orders, trades)
 
     @staticmethod
     def _quote_time(quote):
@@ -2972,221 +2803,30 @@ class DsvSdkAdapter:
 
     def minute_chart_raw_snapshot(self):
         """Extract raw minute OHLC tuples on the Owner thread with signature + 2s cache."""
-        now = time.monotonic()
-        raw_cache = getattr(self, '_minute_chart_raw_cache', None)
-        if raw_cache is None:
-            raw_cache = {}
-            self._minute_chart_raw_cache = raw_cache
-        sig_cache = getattr(self, '_minute_chart_signature', None)
-        if sig_cache is None:
-            sig_cache = {}
-            self._minute_chart_signature = sig_cache
-        if self._minute_chart_sample_at is None:
-            raw_cache.clear()
-            sig_cache.clear()
-        elif now - self._minute_chart_sample_at < 2:
-            return raw_cache
-        ready = getattr(self.api, 'is_serial_ready', None)
-        raw_result = {}
-        changed = False
-        for code, serial in self.minutes.items():
-            try:
-                if callable(ready) and not ready(serial):
-                    continue
-                tail = serial.tail(48)
-                rows = self._extract_raw_bar_rows(tail)
-                sig = (len(rows), rows[-1] if rows else None)
-                if sig_cache.get(code) == sig and code in raw_cache:
-                    raw_result[code] = raw_cache[code]
-                else:
-                    raw_result[code] = rows
-                    sig_cache[code] = sig
-                    changed = True
-            except (AttributeError, TypeError, ValueError, ArithmeticError):
-                continue
-        if set(raw_result) != set(raw_cache):
-            changed = True
-        self._minute_chart_sample_at = now
-        if changed or not raw_cache:
-            self._minute_chart_raw_cache = raw_result
-            self._minute_chart_cache = {}
-        return self._minute_chart_raw_cache
+        return _minute_chart_raw_snapshot_impl(self)
 
     def minute_chart_bars(self):
         """Return a bounded display-only copy of the owner's native minute serials."""
-        raw = self.minute_chart_raw_snapshot()
-        if self._minute_chart_cache:
-            return self._minute_chart_cache
-        from online_trader.dsv_runtime.standalone_projection import format_minute_chart_bars
-        self._minute_chart_cache = format_minute_chart_bars(raw)
-        return self._minute_chart_cache
+        return _minute_chart_bars_impl(self)
 
     def _observe_auxiliary_market_feed(self, market, sample, trading_day):
         """P1 shadow-only observation: never alters strategy ticks or entry gates."""
-        manager = getattr(self, '_market_feed_manager', None)
-        if manager is None or not manager.observe_active:
-            return
-        try:
-            all_codes = tuple(self.dispatch_market.keys()) or self.contracts
-            manager.update_subscriptions(all_codes)
-            source_epoch = self._current_source_epoch() or 1
-            try:
-                epoch_int = int(source_epoch)
-            except (TypeError, ValueError):
-                epoch_int = 1
-            for code, entry in (market or {}).items():
-                ticks = entry.get('ticks') or ()
-                if not ticks:
-                    continue
-                obs = entry.get('quote_observation') or {}
-                raw_first = obs.get('last_distinct_quote_mono_ns')
-                try:
-                    first_obs_ns = int(raw_first) if raw_first is not None else int(sample.monotonic)
-                except (TypeError, ValueError):
-                    first_obs_ns = int(sample.monotonic)
-                manager.observe_tq_tick(
-                    code,
-                    ticks[-1],
-                    observation=obs,
-                    source_epoch=epoch_int,
-                    received_mono_ns=first_obs_ns,
-                    owner_consumed_mono_ns=int(sample.monotonic),
-                    trading_day=trading_day,
-                    session_id=entry.get('calendar_session_id'),
-                    quote_obj=self.quotes.get(code),
-                )
-            manager.drain_auxiliary()
-            if isinstance(self.market_health, dict):
-                from online_trader.dsv_runtime.market_health import attach_auxiliary_feed_health
-                self.market_health = attach_auxiliary_feed_health(self.market_health, manager.projection_summary())
-        except Exception as error:
-            self._emit_throttled_diag(
-                ('aux_market_feed', 'observe'),
-                'MD_AUX_OBSERVE_FAILED',
-                reason=type(error).__name__,
-            )
+        _observe_auxiliary_market_feed_impl(self, market, sample, trading_day)
 
     def pump_auxiliary_market_feed(self):
         """Drain auxiliary CTP quotes independently of TQ round commits or disconnects."""
-        manager = getattr(self, '_market_feed_manager', None)
-        if manager is None or not manager.observe_active:
-            return 0
-        try:
-            all_codes = tuple(self.dispatch_market.keys()) or self.contracts
-            manager.update_subscriptions(all_codes)
-            processed = manager.drain_auxiliary()
-            if isinstance(self.market_health, dict):
-                from online_trader.dsv_runtime.market_health import attach_auxiliary_feed_health
-                self.market_health = attach_auxiliary_feed_health(self.market_health, manager.projection_summary())
-            return processed
-        except Exception as error:
-            self._emit_throttled_diag(
-                ('aux_market_feed', 'pump'),
-                'MD_AUX_PUMP_FAILED',
-                reason=type(error).__name__,
-            )
-            return 0
+        return _pump_auxiliary_market_feed_impl(self)
 
     def _safe_market_feed_summary(self):
-        manager = getattr(self, '_market_feed_manager', None)
-        if manager is None:
-            return None
-        try:
-            return manager.projection_summary()
-        except Exception as error:
-            self._emit_throttled_diag(
-                ('aux_market_feed', 'projection'),
-                'MD_AUX_PROJECTION_FAILED',
-                reason=type(error).__name__,
-            )
-            return None
+        return _safe_market_feed_summary_impl(self)
 
     def projection_market_snapshot(self, contracts, trading_day, symbols_state):
         """Capture pure-data projection inputs on the Owner thread for off-thread rendering."""
-        import copy as _copy
-        dispatch_copy = {}
-        details_copy = {}
-        for contract in contracts:
-            market = self.dispatch_market.get(contract) or {}
-            mtick = (market.get('ticks') or [None])[-1]
-            dispatch_copy[contract] = {
-                key: market.get(key)
-                for key in ('long_qty', 'short_qty', 'margin_per_lot', 'multiplier', 'market_session_active', 'market_permission')
-            }
-            if mtick is not None and mtick.get('last') is not None:
-                dispatch_copy[contract]['last_price'] = mtick.get('last')
-            sym = (symbols_state or {}).get(contract) or {}
-            tick = sym.get('tick') or {}
-            quote_obs = sym.get('quote_observation') or {}
-            fresh = bool(tick and quote_obs.get('age_quality') == 'VALID'
-                         and sym.get('market_session_active') is not False)
-            details = self.display_market_details(contract, trading_day, fresh=fresh)
-            if details:
-                details_copy[contract] = details
-        unconfigured_dispatch = {}
-        configured_set = set(contracts)
-        for contract, market in self.dispatch_market.items():
-            if contract in configured_set:
-                continue
-            utick = (market.get('ticks') or [None])[-1]
-            unconfigured_dispatch[contract] = {
-                'long_qty': market.get('long_qty', 0),
-                'short_qty': market.get('short_qty', 0),
-                'long_today': market.get('long_today', 0),
-                'long_historical': market.get('long_historical', 0),
-                'short_today': market.get('short_today', 0),
-                'short_historical': market.get('short_historical', 0),
-                'market_session_active': market.get('market_session_active', True),
-                'last_price': None if utick is None else utick.get('last'),
-                'calendar_reason': market.get('calendar_reason'),
-            }
-        sched_cache = getattr(self, '_schedule_display_cache', None)
-        if sched_cache is None:
-            sched_cache = {}
-            self._schedule_display_cache = sched_cache
-        sched_key = (trading_day, tuple(contracts))
-        if sched_key not in sched_cache:
-            from online_trader.dsv_runtime.standalone_projection import _schedule_display
-            sched_cache[sched_key] = _schedule_display(self, trading_day, list(contracts))
-        return {
-            'profile_hash': self.profile.content_hash,
-            'calendar_hash': self.grant.value['calendar_hash'] if self.grant is not None else None,
-            'broker_connected': bool(self.connection and self.connection.broker_connected),
-            'adapter_synchronized': bool(self.synchronized),
-            'clock_health': _copy.deepcopy(self._health) if isinstance(self._health, dict) else None,
-            'market_health': _copy.deepcopy(getattr(self, 'market_health', None)),
-            'schedule_display': sched_cache[sched_key],
-            'dispatch_market': dispatch_copy,
-            'unconfigured_dispatch_market': unconfigured_dispatch,
-            'market_details': details_copy,
-            'minute_raw': self.minute_chart_raw_snapshot(),
-            'market_feed': self._safe_market_feed_summary(),
-        }
+        return _projection_market_snapshot_impl(self, contracts, trading_day, symbols_state)
 
     def display_market_details(self, code, trading_day=None, *, fresh=False):
         """Return bounded display-only quote and rollover metadata for Workbench views."""
-        details = {}
-        quote = self.quotes.get(code)
-        if fresh and quote is not None:
-            for field in (
-                'open', 'pre_settlement', 'settlement', 'volume', 'open_interest',
-                'bid_volume1', 'ask_volume1', 'commission',
-            ):
-                try:
-                    value = number(getattr(quote, field, None))
-                except (AttributeError, TypeError, ValueError, ArithmeticError, TraderError):
-                    value = None
-                if value is not None:
-                    details[field] = value
-        reader = getattr(self.connection, 'rollover_market_facts', None)
-        if callable(reader) and trading_day:
-            try:
-                facts = reader(code, trading_day)
-            except (AttributeError, TypeError, ValueError, OSError, TraderError):
-                facts = None
-            if facts:
-                details['rollover'] = facts
-        return details
+        return _display_market_details_impl(self, code, trading_day=trading_day, fresh=fresh)
 
     def _authorized(self, effect, kind, *, require_enabled=True):
         if (get_ident() != self.owner or (require_enabled and not self.enabled)

@@ -1,6 +1,6 @@
 # 中期优化方案：核心架构与复杂度治理
 
-> **状态**：`IN_PROGRESS`（M05 差分保护网已落地 `qa/diff_harness.py`；M01 Wave 1/2 `sdk_native_facts.py`、`sdk_subscriptions.py`、`sdk_calendar_refresh.py` 已拆出并通过差分比对）
+> **状态**：`IN_PROGRESS`（M05 差分保护网已落地 `qa/diff_harness.py`；M01 Wave 1–3 `sdk_native_facts.py`、`sdk_subscriptions.py`、`sdk_calendar_refresh.py`、`sdk_market_snapshot.py` 已拆出并通过差分比对，`sdk_adapter.py` 已从 4,152 行降至 3,131 行）
 > **基线**：`0.1.0.dev51`（`4b397a0`，`main` 分支）
 > **前置阶段**：建议在 [short-term-stabilization.md](short-term-stabilization.md) 完成并产出稳定候选版本后启动
 > **默认执行路径**：Standalone Trading Runtime（红线与约束见 [AGENTS.md](../../AGENTS.md)、[architecture.md](../architecture.md)、[runtime.md](../runtime.md)）
@@ -24,7 +24,7 @@
 
 | 编号 | 任务 | 优先级 | 参考工作量 | 关键前置依赖 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| M01 | SDK Adapter 职责拆分 | P0 | 3～5 天 | 短期验收 + M05 差分基线 | `[~]` 进行中（Wave 1/2：`sdk_native_facts`、`sdk_subscriptions`、`sdk_calendar_refresh` 已拆出） |
+| M01 | SDK Adapter 职责拆分 | P0 | 3～5 天 | 短期验收 + M05 差分基线 | `[~]` 进行中（Wave 1–3 已拆出 4 个子模块，剩余异常核对探测待拆） |
 | M02 | 核心交易数据渐进式类型化 | P0 | 3～5 天 | 短期验收（可与 M01 协同） | `[ ]` 待开始 |
 | M03 | Controller 与 Runner 职责拆分 | P0 | 5～8 天 | M01、M02、M05 差分基线 | `[ ]` 待开始 |
 | M04 | 历史执行路径及无效代码清理 | P1 | 2～4 天 | 核对旧路径依赖并取得删除授权 | `[ ]` 待开始 |
