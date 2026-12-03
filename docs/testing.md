@@ -39,6 +39,12 @@ $env:PYTHONPATH = 'src'
 ## 3. 录盘行情回放与场景引擎（Scenario Engine）
 
 - **录盘只读 Fixture（`MARKET_REPLAY_FIXTURE/1`）**：位于 `qa/fixtures/market/recorded/<YYYY-MM-DD>/`（不含凭据、委托或账本），使用 [qa/market_data/import_recording.py](../qa/market_data/import_recording.py) 从录盘 JSONL 导入生成 `market_fixture.sqlite3` 与 `manifest.json`，并通过 [qa/market_data/validate.py](../qa/market_data/validate.py) 校验完整性。
+- **30 分钟 6 交易所确定性模拟行情**：[qa/market_data/generate_fake_30min.py](../qa/market_data/generate_fake_30min.py) 生成覆盖上期、大商、郑商、中金、能源中心、广期 6 家交易所及涨跌停、断流、宽点差等特殊行情的确定性 Fixture（所有 `qa/` 随机源均使用显式局部 `random.Random(seed)`）。
+- **离线性能基线采集（`ONLINE_TRADER_PERF_BASELINE/1`）**：[qa/perf_baseline.py](../qa/perf_baseline.py) 按 `1 / 11 / 32 / 64` 合约规模 × `steady / volatile / dense_fills / market_gap / reconnect_sync / long_run` 场景矩阵采集核心热路径延迟、临时 Journal 提交、投影构建、队列积压与内存变化基线。
+- **核心交易安全不变量与测试映射**：
+  - 报单未知占量 / 撤单无回报 / 部分成交后撤单 / `sync_missing` 隔离 / 今昨仓预算 / 外部挂单对敲：`tests/test_order_execution_invariants.py`、`tests/test_dev51_special_cases.py`、`tests/test_account_convergence.py`、`tests/test_audit_round2_reconciliation_recovery.py`、`tests/test_unfilled_order_stalls.py`；
+  - 集合竞价 / 停盘恢复 / 涨跌停与柜台拒单退避：`tests/test_market_permissions_and_auction.py`、`tests/test_account_convergence.py`；
+  - 手工干预 / 外部持仓与重启 `DISARMED` 恢复：`tests/test_external_position_recovery.py`、`tests/test_dev51_special_cases.py`、`tests/test_audit_round2_reconciliation_recovery.py`。
 - **场景引擎（`qa/scenario_engine/`）**：采用三层真值分离（市场真值 / 通道观测 / 模拟撮合），提供确定性录盘回放（`runner.py`、`replay_source.py`）、离线生产 `DsvSdkAdapter` 桥接（`sdk_bridge.py`）、通道故障与撮合故障注入（`channel.py`、`matcher.py`）、分段体制识别与合成行情（`segment_index.py`、`synthesizer.py`、`random_gen.py`）、最小失败用例缩减（`shrinker.py`）、实墙钟压力与 UI 交互压测（`stress_runner.py`、`monitor.py`、`ui_stress.py`）及跨多日耐久回放（`multiday.py`）。对应回放脚本位于 `qa/scenarios/replay/`。
 
 ---
