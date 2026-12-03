@@ -1,6 +1,6 @@
 # OnlineTrader 开发规范
 
-OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.json](file:///e:/online-trader/docs/spec-source.json)。
+OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.json](docs/spec-source.json)。
 开发时必须保留既有工作成果；严禁直接导入 V7、vnpy、DSV 原版程序及其凭据、数据库或运行环境。
 
 ---
@@ -11,7 +11,7 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 - 普通用户入口：`online-trader-desktop --runtime-root <目录>`，或配置便携版直接双击 `OnlineTrader.exe`。
 - 统一入口先附着已有 Runtime，缺失时以 `DISARMED` 启动 Owner，再打开同一个 `WorkbenchWindow` / `WorkbenchLayout`。
 - `runtime run` 和 `--runtime-pipe` 仅保留为运维及高级附着入口；CLI 不提供交易命令或无人值守调度，禁止另建第二套界面。
-- 仅当用户明确要求 **Legacy 维护**、**Replacement candidate** 或 **Isolated QA** 时，才切换对应路径并在报告中标明（各路径入口与边界见 [architecture.md](file:///e:/online-trader/docs/architecture.md)）。
+- 仅当用户明确要求 **Legacy 维护**、**Replacement candidate** 或 **Isolated QA** 时，才切换对应路径并在报告中标明（各路径入口与边界见 [architecture.md](docs/architecture.md)）。
 
 ---
 
@@ -19,15 +19,15 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 
 | 任务类型 | 必读文档 | 说明 |
 | --- | --- | --- |
-| 项目交接与全局上手 | [HANDOVER.md](file:///e:/online-trader/docs/HANDOVER.md) | 版本基线、模块地图、环境/发版清单、演进路线与排障速查 |
-| 架构与模块定位 | [architecture.md](file:///e:/online-trader/docs/architecture.md) | 确认执行路径、模块入口与禁止越权边界 |
-| 执行、订单、持仓收敛、权限、时钟 | [runtime.md](file:///e:/online-trader/docs/runtime.md) | 单 Owner/Sender、临时 Journal、收敛与市场门禁 |
-| DSV 策略规则与参数 | [strategy.md](file:///e:/online-trader/docs/strategy.md) | B01–B20 基准、慢部分成交差异、纯逻辑边界 |
-| Qt 界面与工作台交互 | [workbench.md](file:///e:/online-trader/docs/workbench.md) | CommandBus、过期快照放行、柜台核对提示、托盘退出 |
-| 配置、缓存与持久化 | [storage.md](file:///e:/online-trader/docs/storage.md) | 柜台权威、临时执行库、可重建历史缓存、对账单边界 |
-| 测试与验收 | [testing.md](file:///e:/online-trader/docs/testing.md) | 编译命令、离线 Profile、独立验收记录要求 |
-| 打包与更新 | [delivery.md](file:///e:/online-trader/docs/delivery.md) | 随包配置清单、白银规则、更新载荷与交付核对 |
-| 诊断与排障 | [diagnostics.md](file:///e:/online-trader/docs/diagnostics.md) | 诊断旁路、事件模型与脱敏边界 |
+| 项目交接与全局上手 | [HANDOVER.md](docs/HANDOVER.md) | 版本基线、模块地图、环境/发版清单、演进路线与排障速查 |
+| 架构与模块定位 | [architecture.md](docs/architecture.md) | 确认执行路径、模块入口与禁止越权边界 |
+| 执行、订单、持仓收敛、权限、时钟 | [runtime.md](docs/runtime.md) | 单 Owner/Sender、临时 Journal、收敛与市场门禁 |
+| DSV 策略规则与参数 | [strategy.md](docs/strategy.md) | B01–B20 基准、慢部分成交差异、纯逻辑边界 |
+| Qt 界面与工作台交互 | [workbench.md](docs/workbench.md) | CommandBus、过期快照放行、柜台核对提示、托盘退出 |
+| 配置、缓存与持久化 | [storage.md](docs/storage.md) | 柜台权威、临时执行库、可重建历史缓存、对账单边界 |
+| 测试与验收 | [testing.md](docs/testing.md) | 编译命令、离线 Profile、独立验收记录要求 |
+| 打包与更新 | [delivery.md](docs/delivery.md) | 随包配置清单、白银规则、更新载荷与交付核对 |
+| 诊断与排障 | [diagnostics.md](docs/diagnostics.md) | 诊断旁路、事件模型与脱敏边界 |
 
 > [!IMPORTANT]
 > 若发现文档合同与当前源码冲突，立即报告 `CONFLICT / NEEDS_REVIEW`，不得静默采用旧结论或通过改文档掩盖源码缺陷。
@@ -72,7 +72,7 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 ### 5.2 随包配置与完整制品交付
 - **本机私有账号与令牌优先从 `.local/` 查找**：极狐发布令牌、自动更新只读令牌、模拟期货账号等本地私有凭据统一放在仓库根目录被 `.gitignore` 忽略的 `.local/` 下（如 `.local/jihulab-release.json`、`.local/jihulab-release.token`、`.local/jihulab-read.token`、`.local/jihulab-owner.token`、`.local/sim-futures-accounts.txt`）；需要相关凭据时优先从 `.local/` 读取，严禁提交到 Git、严禁打印明文、严禁将 `.local/` 整体打入制品。
 - **完整交付制品必须随包带齐配置**（首次/全量安装器、便携包 `RuntimeConfigured`、客户包、测试包均适用）。禁止交付缺配置、空配置或占位配置包；含账户口令的制品只通过获准私有渠道交付。
-- **受管程序更新载荷（`ONLINE_TRADER_UPDATE_PAYLOAD/1`）例外**：仅含程序本体与 `update-payload.json`（`standalone: false, requires_managed_root: true`），严禁包含 `runtime/`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`algo-execution.json`、`update-source.json`、`active.json`、`OnlineTrader.ini`，以免覆盖用户既有配置；单独解压直接启动须 fail-closed 拒绝运行（详见 [delivery.md](file:///e:/online-trader/docs/delivery.md)）。
+- **受管程序更新载荷（`ONLINE_TRADER_UPDATE_PAYLOAD/1`）例外**：仅含程序本体与 `update-payload.json`（`standalone: false, requires_managed_root: true`），严禁包含 `runtime/`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`algo-execution.json`、`update-source.json`、`active.json`、`OnlineTrader.ini`，以免覆盖用户既有配置；单独解压直接启动须 fail-closed 拒绝运行（详见 [delivery.md](docs/delivery.md)）。
 - **可选算法默认不随包打包**：`build-portable.ps1`、`build-test-portable.ps1`、`build-update-payload.ps1` 与 `freeze-portable.ps1` 默认排除 `optional/algo_execution/`，仅在显式传入 `-IncludeAlgoExecution` 时打入。
 - 独立 Trading Runtime 新交付必须显式带入 `runtime.json` 及已确认的 `OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`（不得依赖已废弃的 `runtime-control.json` / `private/operators.json`）。
 - **白银合约规则**：正式交付物允许随包配置白银（含白银主连及上期所 `ag` 具体合约月），适用与其它品种相同的配置校验要求；不得仅因存在白银配置而停止交付，也不得未经确认擅自增删或替换白银合约。
@@ -84,10 +84,10 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 
 四层优先级：`L4 交易业务与安全合同 > L3 架构与异常/并发约束 > L2 Ruff 静态检查 > L1 代码格式`。低层规则不得凌驾于高层业务合同之上。
 
-1. **格式与变更边界**：新建 Python 文件须符合 [pyproject.toml](file:///e:/online-trader/pyproject.toml) 中的 Ruff 格式规范（120 列、4 空格、单引号）；存量历史文件仅保证本次新增/修改代码遵循规范，**格式化、重构与业务修复不得混杂**（核心交易文件必须独立提交），不得擅自扩大修改范围或自动批量修复无关历史代码。
+1. **格式与变更边界**：新建 Python 文件须符合 [pyproject.toml](pyproject.toml) 中的 Ruff 格式规范（120 列、4 空格、单引号）；存量历史文件仅保证本次新增/修改代码遵循规范，**格式化、重构与业务修复不得混杂**（核心交易文件必须独立提交），不得擅自扩大修改范围或自动批量修复无关历史代码。
 2. **接口合同与命名**：新增跨模块公共接口（行情、SDK 适配、订单执行、Runtime 命令、策略决策、可选算法、GUI/Runtime 数据交换）须带明确的参数与返回值类型注解；交易关键参数优先使用关键字参数；时间、价格、数量、偏移量变量名须体现单位。
 3. **语义明确与复用**：优先复用现有领域模型、错误码与业务判断函数；**禁止混淆 `None`、`0`、`False`、`NaN` 与 `UNKNOWN` 交易状态**（严禁 `quote.get('price') or 0` 类模糊回退）；禁止为满足格式、复杂度或类型检查而改变既有业务行为。
-4. **异常处理**：禁止无依据地吞掉影响交易正确性的异常（核心链静默 `except` 受 [scripts/static_gate.py](file:///e:/online-trader/scripts/static_gate.py) 约束）；超时、断线和 SDK 异常按第 3.3 节处理，不得直接视为报撤单失败。
+4. **异常处理**：禁止无依据地吞掉影响交易正确性的异常（核心链静默 `except` 受 [scripts/static_gate.py](scripts/static_gate.py) 约束）；超时、断线和 SDK 异常按第 3.3 节处理，不得直接视为报撤单失败。
 5. **并发与线程所有权**：
    - GUI 线程禁止无界等待、阻塞网络 I/O 或长耗时查询；Qt 控件仅在所属 GUI 线程中操作。
    - Runtime 热路径不得同步等待非关键日志、历史缓存或诊断上传；禁止持有业务锁执行网络 I/O 或等待外部回报。

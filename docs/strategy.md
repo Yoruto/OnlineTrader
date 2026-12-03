@@ -6,7 +6,7 @@
 
 ## 1. 权威基准与边界
 
-- **业务确认原件**：B01–B20 业务规则以用户确认记录 [dsv-confirmation-20261109.json](file:///e:/online-trader/docs/specs/dsv-confirmation-20261109.json) 及已验证的 `docs/references/` 参数基准为准。保存配置或草稿本身为 `NON_TRADING`，不授予交易权。
+- **业务确认原件**：B01–B20 业务规则以用户确认记录 [dsv-confirmation-20261109.json](specs/dsv-confirmation-20261109.json) 及已验证的 `docs/references/` 参数基准为准。保存配置或草稿本身为 `NON_TRADING`，不授予交易权。
 - **纯逻辑隔离**：`online_trader.dsv_core` 必须保持纯确定性逻辑，**严禁依赖** Legacy Owner、TqSdk、Qt UI、磁盘 I/O 或系统墙钟。
 - **未决语义处理**：若遇到未在确认记录中覆盖的 DSV 细节，必须从冻结原版代码或受控观测证据确认并标注 `NEEDS_REVIEW`，严禁凭 Legacy 或经验猜测。
 
@@ -50,7 +50,7 @@
 
 ## 4. DSV 对照与回放准则
 
-进行 Replacement candidate 或策略一致性核对时（参见 [.agents/skills/dsv-parity-review/SKILL.md](file:///e:/online-trader/.agents/skills/dsv-parity-review/SKILL.md)）：
+进行 Replacement candidate 或策略一致性核对时（参见 [.agents/skills/dsv-parity-review/SKILL.md](../.agents/skills/dsv-parity-review/SKILL.md)）：
 1. 向原版与 OnlineTrader 注入完全相同的配置、Tick、持仓快照与有序柜台事实；
 2. 沿 `wait_update` → 策略目标 → SDK API 调用 → 出站报文链路定位**第一个出现差异的轮次**；
 3. 严禁将 QA 注入输入用作在线生产环境端口。

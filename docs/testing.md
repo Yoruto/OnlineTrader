@@ -13,7 +13,7 @@
 
 ## 2. 离线仿真与回归 Profile
 
-在获得明确测试授权后，可通过 [scripts/test.ps1](file:///e:/online-trader/scripts/test.ps1) 或 [qa/test_runner.py](file:///e:/online-trader/qa/test_runner.py) 按风险选择离线验证集（每次运行在 `output/tests/<run_id>/evidence-index.json` 生成 `ONLINE_TRADER_EVIDENCE_BUNDLE/1` 证据索引）：
+在获得明确测试授权后，可通过 [scripts/test.ps1](../scripts/test.ps1) 或 [qa/test_runner.py](../qa/test_runner.py) 按风险选择离线验证集（每次运行在 `output/tests/<run_id>/evidence-index.json` 生成 `ONLINE_TRADER_EVIDENCE_BUNDLE/1` 证据索引）：
 
 | Profile | 覆盖范围 | 说明 |
 | --- | --- | --- |
@@ -38,16 +38,16 @@ $env:PYTHONPATH = 'src'
 
 ## 3. 录盘行情回放与场景引擎（Scenario Engine）
 
-- **录盘只读 Fixture（`MARKET_REPLAY_FIXTURE/1`）**：位于 `qa/fixtures/market/recorded/<YYYY-MM-DD>/`（不含凭据、委托或账本），使用 [qa/market_data/import_recording.py](file:///e:/online-trader/qa/market_data/import_recording.py) 从录盘 JSONL 导入生成 `market_fixture.sqlite3` 与 `manifest.json`，并通过 [qa/market_data/validate.py](file:///e:/online-trader/qa/market_data/validate.py) 校验完整性。
+- **录盘只读 Fixture（`MARKET_REPLAY_FIXTURE/1`）**：位于 `qa/fixtures/market/recorded/<YYYY-MM-DD>/`（不含凭据、委托或账本），使用 [qa/market_data/import_recording.py](../qa/market_data/import_recording.py) 从录盘 JSONL 导入生成 `market_fixture.sqlite3` 与 `manifest.json`，并通过 [qa/market_data/validate.py](../qa/market_data/validate.py) 校验完整性。
 - **场景引擎（`qa/scenario_engine/`）**：采用三层真值分离（市场真值 / 通道观测 / 模拟撮合），提供确定性录盘回放（`runner.py`、`replay_source.py`）、离线生产 `DsvSdkAdapter` 桥接（`sdk_bridge.py`）、通道故障与撮合故障注入（`channel.py`、`matcher.py`）、分段体制识别与合成行情（`segment_index.py`、`synthesizer.py`、`random_gen.py`）、最小失败用例缩减（`shrinker.py`）、实墙钟压力与 UI 交互压测（`stress_runner.py`、`monitor.py`、`ui_stress.py`）及跨多日耐久回放（`multiday.py`）。对应回放脚本位于 `qa/scenarios/replay/`。
 
 ---
 
 ## 4. 测试注册表与静态架构守卫
 
-- 新增、重命名或删除 `unittest` 用例时，必须同步更新 [qa/test_manifest.json](file:///e:/online-trader/qa/test_manifest.json)（可运行 `.\.venv\Scripts\python.exe -X utf8 qa\test_registry.py --refresh` 增量同步用例与新增模块），并运行 `.\.venv\Scripts\python.exe -X utf8 qa\test_registry.py` 校验一致性。
-- [scripts/static_gate.py](file:///e:/online-trader/scripts/static_gate.py) 为只读静态检查唯一规则来源，涵盖字节码编译、禁止导入边界（禁用 `v7_trader`/`vnpy`/`wt9_v7`/`pickle`/`qa`/`tests`、受控白名单外的 `tqsdk` 及核心对 `optional`/`online_trader_algo_execution` 的静态导入）、`dsv_core` 纯净性、Standalone 核心链异常吞噬检查及只读 `ruff check --no-fix`（规则见 [pyproject.toml](file:///e:/online-trader/pyproject.toml)，开发工具版本锁定在 [requirements-dev.lock](file:///e:/online-trader/requirements-dev.lock)）；传入 `--require-ruff` 时缺失 `ruff` 将 fail-closed 失败。
-- [qa/check.py](file:///e:/online-trader/qa/check.py) 复用 [scripts/static_gate.py](file:///e:/online-trader/scripts/static_gate.py) 的全部静态检查并强制要求 `ruff` 可用，同时负责核验 [spec-source.json](file:///e:/online-trader/docs/spec-source.json) / `docs/spec-extension-*.json` 与 `src/online_trader/resources/` 之间的 SHA-256 一致性及完整离线 `unittest` 证据。注：[docs/dependencies.json](file:///e:/online-trader/docs/dependencies.json) 为第三方 Python 包版本与许可证清单，不参与 `qa/check.py` 架构规则校验。
+- 新增、重命名或删除 `unittest` 用例时，必须同步更新 [qa/test_manifest.json](../qa/test_manifest.json)（可运行 `.\.venv\Scripts\python.exe -X utf8 qa\test_registry.py --refresh` 增量同步用例与新增模块），并运行 `.\.venv\Scripts\python.exe -X utf8 qa\test_registry.py` 校验一致性。
+- [scripts/static_gate.py](../scripts/static_gate.py) 为只读静态检查唯一规则来源，涵盖字节码编译、禁止导入边界（禁用 `v7_trader`/`vnpy`/`wt9_v7`/`pickle`/`qa`/`tests`、受控白名单外的 `tqsdk` 及核心对 `optional`/`online_trader_algo_execution` 的静态导入）、`dsv_core` 纯净性、Standalone 核心链异常吞噬检查及只读 `ruff check --no-fix`（规则见 [pyproject.toml](../pyproject.toml)，开发工具版本锁定在 [requirements-dev.lock](../requirements-dev.lock)）；传入 `--require-ruff` 时缺失 `ruff` 将 fail-closed 失败。
+- [qa/check.py](../qa/check.py) 复用 [scripts/static_gate.py](../scripts/static_gate.py) 的全部静态检查并强制要求 `ruff` 可用，同时负责核验 [spec-source.json](spec-source.json) / `docs/spec-extension-*.json` 与 `src/online_trader/resources/` 之间的 SHA-256 一致性及完整离线 `unittest` 证据。注：[docs/dependencies.json](dependencies.json) 为第三方 Python 包版本与许可证清单，不参与 `qa/check.py` 架构规则校验。
 
 ---
 

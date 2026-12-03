@@ -1,5 +1,7 @@
 # Trading Workbench 组件化方案
 
+> **状态**：`IMPLEMENTED`（组件化拆分已落地至 `src/online_trader/desktop/workbench_ui/`，现行交互与维护合同以 [workbench.md](../workbench.md) 为准；本文档保留为设计背景记录）。
+
 依据 [系统架构](../architecture.md)、[工作台合同](../workbench.md)、[Runtime 合同](../runtime.md)及 [数据权威](../storage.md)。本轮从展示基础与交易时间组件开始。后续里程碑按功能分别落地。
 
 ## 入口、问题与范围

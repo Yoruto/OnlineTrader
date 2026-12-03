@@ -8,15 +8,8 @@
 ## 1. 项目概况与当前基线
 
 - **产品定位**：独立 Windows 期货交易桌面软件，默认以 **Standalone Trading Runtime** 作为运行与交付路径（执行器与界面进程解耦，期货账户为唯一持仓/资金/委托/成交权威）。
-- **当前版本**：`0.1.0.dev50`（见 [pyproject.toml](../pyproject.toml) 与 [\_\_init\_\_.py](../src/online_trader/__init__.py)）
-- **Git 分支与基线**：
-  - 主分支：`main`
-  - 最近提交：`546ba67`（`test(runtime): add order execution invariants and update unified execution tests`）
-  - **工作区未提交变更提醒**（截至 2026-12-02）：当前工作区包含待提交的执行与测试加固改动（`controller.py`、`execution_planner.py`、`order_risk.py`、`standalone_projection.py`、`offline_workbench.py`、`qa/test_manifest.json` 及 5 个测试文件），主要涉及：
-    1. 反向外部挂单与保护/分离减仓价格对敲时阻断发单并上抛 `EXTERNAL_ORDER_PRICE_CONFLICT` 提示人工撤单；
-    2. 精细化 `OrderRisk` 的 `cancel_retry_eligible` / `cancel_coverage_qty`（仅 `ALIVE`、非 `sync_missing`、非 `SEND_POSSIBLE` 的在途撤单计入超额撤单覆盖）；
-    3. 补强 `tests/test_order_execution_invariants.py` 等不变量回归测试。
-    接手后请先执行 `git status` / `git diff` 决定是否评审后提交。
+- **版本与源码身份**：统一以 [pyproject.toml](../pyproject.toml)、[\_\_init\_\_.py](../src/online_trader/__init__.py)、`git rev-parse HEAD` 及制品构建清单（`base-build-manifest.json` / `update-payload.json`）为准，不在本文档维护临时工作区状态或单次未提交快照；运行期可通过 Workbench「关于 OnlineTrader」弹窗及诊断报告查看当前构建身份。
+- **Git 主分支**：`main`
 - **技术栈与锁定依赖**：
   - Python `>=3.13,<3.14`（见 `.python-version`）
   - 桌面端：`PySide6==6.8.2.1`
@@ -171,9 +164,10 @@ $env:PYTHONPATH = 'src'
 - 录盘行情回放与场景引擎（`qa/scenario_engine/`、`MARKET_REPLAY_FIXTURE/1`）
 
 ### 待实施 / 未开放项
-1. **双行情源 P3 主源切换（`DUAL_SELECTED`）**：当前配置解析已预留字段，但运行时仍强制天勤权威；需先基于 P2 实盘/模拟对照数据完成独立验收后，再开放主源选择与受控故障转移（参见 [dual-market-feed-ctp-tq-20261129.md](proposals/dual-market-feed-ctp-tq-20261129.md)）。
-2. **可选算法 `VWAP` / `POV`**：当前仅 `DIRECT` / `TWAP` 生效，`VWAP` / `POV` 被校验拒绝（参见 [optional-algorithmic-execution.md](plans/optional-algorithmic-execution.md)）。
-3. **多合约上限差异（已知现状）**：UI 手动新增弹窗 `SymbolEditorDialog.MAX_RUNTIME_SYMBOLS = 11`，而批量导入（`symbol_xlsx.py` / `symbol_csv.py`）、`DsvProfile` 与 `startup_metadata.py` 支持最多 `64` 个合约（详见 [workbench.md](workbench.md) §5）。
+1. **两阶段优化路线**：短期稳定化与工程收尾见 [short-term-stabilization.md](plans/short-term-stabilization.md)（S01–S06），中期核心架构与复杂度治理见 [medium-term-architecture-optimization.md](plans/medium-term-architecture-optimization.md)（M01–M08）。
+2. **双行情源 P3 主源切换（`DUAL_SELECTED`）**：当前配置解析已预留字段，但运行时仍强制天勤权威；需先基于 P2 实盘/模拟对照数据完成独立验收后，再开放主源选择与受控故障转移（参见 [dual-market-feed-ctp-tq-20261129.md](proposals/dual-market-feed-ctp-tq-20261129.md)）。
+3. **可选算法 `VWAP` / `POV`**：当前仅 `DIRECT` / `TWAP` 生效，`VWAP` / `POV` 被校验拒绝（参见 [optional-algorithmic-execution.md](plans/optional-algorithmic-execution.md)）。
+4. **多合约上限差异（待 S01 统一）**：配置/导入/启动元数据层允许最多 `64` 个合约，而保存与运行时多处校验为 `<= 11`（详见 [short-term-stabilization.md](plans/short-term-stabilization.md) S01 与 [workbench.md](workbench.md)）。
 
 ---
 

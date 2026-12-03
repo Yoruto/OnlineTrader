@@ -1,5 +1,7 @@
 # 统一订单风险核算与执行规划
 
+> **状态**：`IMPLEMENTED`（核心实现已落地至 `order_risk.py`、`target_execution.py`、`execution_planner.py` 与 `controller.py`，现行契约以 [runtime.md](../runtime.md) 为准；本文档保留为设计背景记录）。
+
 基线为 `6a994ea`。`DsvSession.apply_round()` 已在同一事务接收原生事实、推进策略目标和准备效果，提交后再由 Owner 调用 SDK。现有 `plan_maintenance()` 把历史子单、跨日和冲突混为一个定价门禁，收敛超额循环也会把无法提交的撤单计入已安排的量。策略和收敛各自扣减对方的委托，无法统一审计同一份平仓额度。
 
 ```mermaid

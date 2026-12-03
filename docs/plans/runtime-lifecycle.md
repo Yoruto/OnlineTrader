@@ -1,6 +1,6 @@
 # 计划：Runtime 生命周期解耦与维护停机
 
-> **状态**：`PARTIALLY_IMPLEMENTED`（PR1、PR2A–C、PR3 与 PR4A 已落地源码，稳定合同已合入 [architecture.md](file:///e:/online-trader/docs/architecture.md)、[runtime.md](file:///e:/online-trader/docs/runtime.md) 与 [workbench.md](file:///e:/online-trader/docs/workbench.md)；余下 PR5/PR6 历史兼容清理与独立验收待完成）。
+> **状态**：`PARTIALLY_IMPLEMENTED`（PR1、PR2A–C、PR3 与 PR4A 已落地源码，稳定合同已合入 [architecture.md](../architecture.md)、[runtime.md](../runtime.md) 与 [workbench.md](../workbench.md)；余下 PR5/PR6 历史兼容清理与独立验收待完成）。
 
 ---
 

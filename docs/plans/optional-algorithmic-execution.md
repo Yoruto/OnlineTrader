@@ -1,6 +1,6 @@
 # 计划：可选算法执行模块（Adaptive + TWAP / VWAP / POV）
 
-> **状态**：`PARTIALLY_IMPLEMENTED`（Phase 0 端口/懒加载、Phase 1 Adaptive 定价、Phase 2 DIRECT/TWAP 调度，以及 Phase 5 的 Workbench 配置/指标面板与 `-IncludeAlgoExecution` 可选出包开关均已落地源码，核心边界与运行合同已合入 [architecture.md](file:///e:/online-trader/docs/architecture.md)、[runtime.md](file:///e:/online-trader/docs/runtime.md)、[workbench.md](file:///e:/online-trader/docs/workbench.md) 与 [delivery.md](file:///e:/online-trader/docs/delivery.md)；Phase 3 VWAP、Phase 4 POV 与模拟账户端到端签收仍待实施）。
+> **状态**：`PARTIALLY_IMPLEMENTED`（Phase 0 端口/懒加载、Phase 1 Adaptive 定价、Phase 2 DIRECT/TWAP 调度，以及 Phase 5 的 Workbench 配置/指标面板与 `-IncludeAlgoExecution` 可选出包开关均已落地源码，核心边界与运行合同已合入 [architecture.md](../architecture.md)、[runtime.md](../runtime.md)、[workbench.md](../workbench.md) 与 [delivery.md](../delivery.md)；Phase 3 VWAP、Phase 4 POV 与模拟账户端到端签收仍待实施）。
 
 ## 1. 背景与目标
 

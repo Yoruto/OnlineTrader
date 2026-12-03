@@ -16,7 +16,7 @@ OnlineTrader 内置 **Runtime & Workbench Diagnostics** 旁路观测系统，用
 
 - **触发时机**：
   1. 当前 boot 内每 10 秒检查一次：当绑定日历中所有 scope 合约均有 `force_close_at_end` 时，取最晚收盘时间为截止点，当前 UTC 时间不早于截止点即触发一次盘后切片（盘后启动且日历仍为当日时补报一次）；
-  2. Runtime 正常退出时由短生命周期独立 `Detached Reporter` 打包并尽力上报（若 `private/diagnostics-upload.json`（`ONLINE_TRADER_DIAGNOSTIC_UPLOAD/2`，可通过 [configure_diagnostics_upload.py](file:///e:/online-trader/scripts/configure_diagnostics_upload.py) 配置）已启用，优先使用项目级 Deploy Token `write_package_registry`）。
+  2. Runtime 正常退出时由短生命周期独立 `Detached Reporter` 打包并尽力上报（若 `private/diagnostics-upload.json`（`ONLINE_TRADER_DIAGNOSTIC_UPLOAD/2`，可通过 [configure_diagnostics_upload.py](../scripts/configure_diagnostics_upload.py) 配置）已启用，优先使用项目级 Deploy Token `write_package_registry`）。
 - **诚实的覆盖语义**：Reporter 读取活跃文件时截取已观测完整 JSON 行；若存在任何必需活跃流或缺失预期 Workbench 事件，包状态标为 `PARTIAL` 而非完整。Analyzer 结论严格区分 `OBSERVED_OK`、`VIOLATION`、`DEGRADED`、`INCONCLUSIVE`、`NOT_EXERCISED`、`NOT_APPLICABLE`。
 
 ---
