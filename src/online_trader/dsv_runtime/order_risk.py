@@ -3,8 +3,16 @@
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-UNCERTAIN_SEND = frozenset({'SEND_POSSIBLE', 'UNKNOWN'})
-PENDING_CANCEL = frozenset({'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'})
+from online_trader.dsv_runtime.types import (
+    BrokerOrderState,
+    CancelCapability,
+    CancelStatus,
+    ChildOrderRecord,
+    SendState,
+)
+
+UNCERTAIN_SEND = frozenset({SendState.SEND_POSSIBLE, SendState.UNKNOWN})
+PENDING_CANCEL = frozenset({CancelStatus.SEND_POSSIBLE, CancelStatus.CALL_RETURNED, CancelStatus.UNKNOWN})
 CANCEL_RETRY_INTERVAL_SECONDS = 5.0
 CANCEL_RECOVERY_PROBE_INTERVAL_SECONDS = 120.0
 MAX_CANCEL_ATTEMPTS = 4
@@ -75,7 +83,7 @@ class OrderRisk:
     send_uncertain: bool
     cancel_pending: bool
     cancel_identity: str | None
-    cancel_capability: str
+    cancel_capability: CancelCapability | str
     cancel_retry_eligible: bool
     cancel_coverage_qty: int
 
@@ -88,7 +96,7 @@ class OrderRisk:
         return self.cancel_coverage_qty > 0
 
 
-def order_risk(order: Mapping[str, Any], *, sync_missing: bool = False) -> OrderRisk:
+def order_risk(order: ChildOrderRecord | Mapping[str, Any], *, sync_missing: bool = False) -> OrderRisk:
     resolved = execution_resolved(order)
     original = int(order['original_qty'])
     filled = int(order['filled_qty'])
@@ -100,25 +108,25 @@ def order_risk(order: Mapping[str, Any], *, sync_missing: bool = False) -> Order
     cancel_state = order.get('cancel_status')
     cancel_pending = cancel_state in PENDING_CANCEL
     identity = None
-    if send_state == 'NATIVE_SEEN':
+    if send_state == SendState.NATIVE_SEEN:
         identity = order.get('native_id')
-    elif send_state == 'CALL_RETURNED':
+    elif send_state == SendState.CALL_RETURNED:
         identity = order.get('local_order_id')
     if conflict:
-        capability = 'FACT_CONFLICT'
+        capability = CancelCapability.FACT_CONFLICT
     elif not remaining or order.get('terminal_confirmed'):
-        capability = 'NO_REMAINING_ORDER'
+        capability = CancelCapability.NO_REMAINING_ORDER
     elif cancel_risk_blocked(order):
-        capability = 'RISK_REFUSED'
-    elif cancel_pending and (cancel_state != 'SEND_POSSIBLE'
+        capability = CancelCapability.RISK_REFUSED
+    elif cancel_pending and (cancel_state != CancelStatus.SEND_POSSIBLE
                              and int(order.get('cancel_attempt') or 0) >= MAX_CANCEL_TOTAL_ATTEMPTS):
-        capability = 'RETRIES_EXHAUSTED'
+        capability = CancelCapability.RETRIES_EXHAUSTED
     elif cancel_pending and identity is not None:
-        capability = 'IN_FLIGHT'
+        capability = CancelCapability.IN_FLIGHT
     elif cancel_state or identity is None:
-        capability = 'IDENTITY_UNAVAILABLE'
+        capability = CancelCapability.IDENTITY_UNAVAILABLE
     else:
-        capability = 'READY'
+        capability = CancelCapability.READY
     resolution = order.get('cross_day_manual_resolution')
     restored_cancel = (
         isinstance(resolution, dict) and resolution.get('cancel_status_restored')
@@ -126,15 +134,15 @@ def order_risk(order: Mapping[str, Any], *, sync_missing: bool = False) -> Order
              or order.get('cancel_seq', order.get('cancel_attempt', 0)) <= resolution['restored_cancel_seq'])
     )
     retry_eligible = (
-        capability == 'IN_FLIGHT'
+        capability == CancelCapability.IN_FLIGHT
         and not sync_missing
-        and order.get('broker_state') == 'ALIVE'
-        and cancel_state != 'SEND_POSSIBLE'
+        and order.get('broker_state') == BrokerOrderState.ALIVE
+        and cancel_state != CancelStatus.SEND_POSSIBLE
     )
     coverage_qty = remaining if (retry_eligible and not restored_cancel) else 0
     return OrderRisk(
         order['child_order_id'], filled, remaining, native_terminal(order), resolved,
         bool(order.get('native_id') or order.get('broker_presence_observed')), conflict,
-        send_state in UNCERTAIN_SEND, cancel_pending, identity, capability,
+        send_state in UNCERTAIN_SEND, cancel_pending, identity, capability.value,
         retry_eligible, coverage_qty,
     )

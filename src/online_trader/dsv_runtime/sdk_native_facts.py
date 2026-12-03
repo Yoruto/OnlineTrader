@@ -13,6 +13,7 @@ from typing import Any
 from online_trader.domain.values import decimal_text, decimal_value
 from online_trader.dsv_core.transition import price_value
 from online_trader.dsv_runtime.order_diagnostics import classify_broker_rejection
+from online_trader.dsv_runtime.types import BrokerOrderFactRecord, BrokerTradeFactRecord, ChildOrderRecord
 from online_trader.errors import TraderError
 from online_trader.gateway.dsv_facts import native_integer, utc
 from online_trader.gateway.native_days import native_day
@@ -273,9 +274,9 @@ def check_legacy_orders(
 
 def collect_order_facts(
     orders: Mapping[str, Any],
-    bindings: Mapping[str, Mapping[str, Any]],
+    bindings: Mapping[str, ChildOrderRecord | Mapping[str, Any]],
     *,
-    cache: MutableMapping[str, tuple[tuple[Any, ...], dict[str, Any]]],
+    cache: MutableMapping[str, tuple[tuple[Any, ...], BrokerOrderFactRecord]],
     local_returns: set[str],
     contracts: Sequence[str],
     owner_mode: str | None,
@@ -284,7 +285,7 @@ def collect_order_facts(
     account_key: str,
     provider: str,
     record_phase_rejection: Callable[[str, Any], None],
-) -> list[dict[str, Any]]:
+) -> list[BrokerOrderFactRecord]:
     result: list[dict[str, Any]] = []
     for native_id, binding in bindings.items():
         order = orders.get(native_id)
@@ -416,13 +417,13 @@ def collect_order_facts(
 
 def collect_trade_facts(
     trades: Mapping[str, Any],
-    bindings: Mapping[str, Mapping[str, Any]],
+    bindings: Mapping[str, ChildOrderRecord | Mapping[str, Any]],
     day: str,
     accepted: Mapping[str, Any],
     *,
     needs_recovery: bool,
     day_held: bool,
-    cache: MutableMapping[str, tuple[tuple[Any, ...], dict[str, Any]]],
+    cache: MutableMapping[str, tuple[tuple[Any, ...], BrokerTradeFactRecord]],
     legacy_native_orders: Mapping[str, Any],
     contracts: Sequence[str],
     owner_mode: str | None,
@@ -432,7 +433,7 @@ def collect_trade_facts(
     provider: str,
     grant: Any,
     foreign_trades: set[str] | None,
-) -> tuple[list[dict[str, Any]], set[str], set[str], set[str]]:
+) -> tuple[list[BrokerTradeFactRecord], set[str], set[str], set[str]]:
     facts: list[tuple[Any, dict[str, Any]]] = []
     foreign: dict[str, tuple[str, Any]] = {}
     deferred: set[str] = set()

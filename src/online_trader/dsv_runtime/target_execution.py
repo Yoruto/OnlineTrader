@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
 from online_trader.dsv_runtime.order_risk import order_risk
+from online_trader.dsv_runtime.types import CloseBucket, PositionBuckets
 
 SPLIT_CLOSE_EXCHANGES = frozenset({'SHFE', 'INE'})
 
@@ -171,6 +172,16 @@ class CloseBudget:
     frozen_total: int = 0
     buckets_incomplete: bool = False
 
+    @property
+    def buckets(self) -> PositionBuckets:
+        return PositionBuckets(
+            today=self.today,
+            historical=self.historical,
+            total=self.total,
+            separated=self.separated,
+            buckets_incomplete=self.buckets_incomplete,
+        )
+
     def _used(self, bucket: str, position_id: str | None = None) -> int:
         return sum(item.quantity for item in self.reservations
                    if (bucket == 'combined' or item.bucket in {bucket, 'unknown'})
@@ -224,18 +235,18 @@ class CloseBudget:
 
 def _close_bucket(offset: str | None, separated: bool) -> str:
     if not separated:
-        return 'combined'
+        return CloseBucket.COMBINED.value
     if offset in {'CLOSETODAY', 'CLOSE_TODAY'}:
-        return 'today'
+        return CloseBucket.TODAY.value
     if offset in {'CLOSE', 'CLOSE_YESTERDAY', 'CLOSEYESTERDAY'}:
-        return 'historical'
-    return 'unknown'
+        return CloseBucket.HISTORICAL.value
+    return CloseBucket.UNKNOWN.value
 
 
 def _reservation_bucket(offset: str | None, separated: bool, original_day: str | None, trading_day: str) -> str:
     bucket = _close_bucket(offset, separated)
-    if bucket == 'today' and original_day != trading_day:
-        return 'historical' if original_day and original_day < trading_day else 'unknown'
+    if bucket == CloseBucket.TODAY and original_day != trading_day:
+        return CloseBucket.HISTORICAL.value if original_day and original_day < trading_day else CloseBucket.UNKNOWN.value
     return bucket
 
 
