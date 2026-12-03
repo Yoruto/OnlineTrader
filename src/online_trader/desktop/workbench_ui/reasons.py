@@ -164,6 +164,17 @@ ENTRY_MESSAGES = {
     'SOURCE_ANOMALY': '行情源时间异常',
     'RUNTIME_OWNER_CLOSED': '后台执行器已关闭',
     'MAINTENANCE_STOP_REQUESTED': '维护停止流程进行中',
+    'EXTERNAL_ORDER_PRICE_CONFLICT': '存在反向外部挂单阻塞保护平仓，需人工撤单',
+    'CROSS_DAY_MANUAL_REVIEW_REQUIRED': '存在跨交易日异常委托，需人工核对并处置',
+    'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT': '后台异常委托核对超时，等待旧核对线程退出（正常合约不受影响）',
+    'BROKER_FACTS_INCOMPLETE': '柜台事实同步不完整，暂缓发单等待同步恢复',
+    'DEFERRED_LIMIT_LOCKED': '涨跌停封板暂无成交盘口，保留目标等待流动性',
+    'E_ENTRY_PRICE_CAP': '委托价超出开仓价格上限，暂缓发单',
+    'E_SYMBOL_EXPIRED': '合约已过期或超出有效交割窗口',
+    'E_SYMBOL_CODE': '合约代码无效或交易所归属不符',
+    'E_RUNTIME_CONFIG': '运行时配置文件无效或已损坏，请检查配置目录',
+    'E_STARTUP_METADATA': '启动合约元数据校验失败，请检查合约是否有效',
+    'E_SCOPE': '操作或合约数量超出允许范围',
 }
 ACTIVATION_MESSAGES = {
     'LONG:NO_CHASE_AFTER_ACT': '当日行情已越过多头不追价线',

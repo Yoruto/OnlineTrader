@@ -73,10 +73,14 @@ def order_cells(item: OrderRow) -> list[str]:
     }
     native_offset = offset.get(item.get('native_offset'), '开仓' if item['effect'] == 'OPEN' else '平仓')
     status = state.get(item.get('broker_state'), item.get('broker_state'))
-    if item.get('send_state') == 'UNKNOWN':
-        status = '待核对'
+    if item.get('terminal_conflict'):
+        status = '事实冲突（需人工核对）'
+    elif item.get('send_state') in {'UNKNOWN', 'SEND_POSSIBLE'}:
+        status = '待核对（勿重复手动下单）'
     elif item.get('send_state') == 'DEFINITELY_NOT_SENT' and item.get('broker_state') in {None, 'NOT_SEEN'}:
         status = '确认未发单'
+    elif item.get('cancel_status') in {'UNKNOWN', 'SEND_POSSIBLE'} and status:
+        status = f'{status}（撤单待核对）'
     quantity, filled = item.get('original_qty'), item.get('filled_qty')
     return [
         display_value(value)

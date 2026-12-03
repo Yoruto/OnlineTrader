@@ -122,7 +122,11 @@ class ConnectionMonitorPanel:
         execution_layout.addStretch()
         self._details.addTab(execution, '执行参数')
         self._details.addTab(markets, '实时行情')
-        self._details.addTab(protection, '保护明细')
+        protection_index = self._details.addTab(protection, '保护明细')
+        self._details.setTabToolTip(
+            protection_index,
+            '区分本地策略保护计划（触发前不在柜台挂单）与实际柜台活动委托；实际挂单请在「当前委托」页查看。',
+        )
         self._details.addTab(external, '柜台持仓差异')
         self._details.addTab(blocks, '阻挡详情')
         if market_feed is not None:

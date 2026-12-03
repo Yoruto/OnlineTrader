@@ -926,6 +926,13 @@ class WorkbenchLayout:
             market_health = '等待行情'
         else:
             market_health = '已更新'
+        sync_label = (
+            '已同步'
+            if available and connection.get('synchronized')
+            else '同步中'
+            if available and connection.get('broker_connected')
+            else '未同步'
+        )
         for (dot, label), (title, value, good, alert) in zip(self.toolbar_status, (
             ('行情', market_health, market_health == '已更新', market_health.endswith('个合约滞后') or owner_state in {'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'}),
             ('交易', health, health == '已连接', health in {'重连中', '待核对', '状态未知'}),
@@ -933,7 +940,12 @@ class WorkbenchLayout:
             ('校时', clock, clock == '无已知异常', clock == '异常'),
         )):
             label.setText(f'{title} {value}')
-            label.setToolTip(description if title == '策略' else label.text())
+            if title == '策略':
+                label.setToolTip(description)
+            elif title == '交易':
+                label.setToolTip(f'交易连接：{value} · 柜台同步：{sync_label}')
+            else:
+                label.setToolTip(label.text())
             critical = (
                 owner_state == 'OWNER_CRASHED'
                 and title in {'行情', '交易', '策略'}

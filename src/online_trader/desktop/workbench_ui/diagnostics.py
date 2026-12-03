@@ -282,9 +282,9 @@ class DiagnosticsPanel:
     def _on_log_view_tab_changed(self, _index):
         if self.log_view_tabs.currentWidget() is self.log_text:
             if getattr(self, '_log_text_dirty', False) or self.last_log_text is None:
-                self._render_log_text()
+                QTimer.singleShot(0, self._render_log_text)
         elif getattr(self, '_log_records_dirty', False):
-            self._render_log_records()
+            QTimer.singleShot(0, self._render_log_records)
 
     def update_logs(self, *_: object) -> None:
         if not self._is_active():
