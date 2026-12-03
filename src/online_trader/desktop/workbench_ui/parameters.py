@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from online_trader.configuration.baseline import default_preview_profile
 from online_trader.configuration.dsv import DsvProfile
 from online_trader.configuration.files import load_profile
+from online_trader.configuration.repository import ParameterConfigRepository
 from online_trader.configuration.instrument_rules import ProductRule, product_code
 from online_trader.configuration.rollover import expiry_date, expiry_warning, preview_rollover
 from online_trader.contracts.codec import strict_loads
@@ -146,6 +147,7 @@ class ParameterWorkspace:
         self._runtime_synced_raw = None
         self._saved_next_boot_hash = None
         self._saved_next_boot_profile = None
+        self._disk_config_error = None
         self._preserving_trade_panel_widgets = False
         self.symbol_feedback_label = None
         self._offset_requested_input = None
@@ -400,16 +402,21 @@ class ParameterWorkspace:
         if self._saved_next_boot_hash == remote.content_hash:
             self._saved_next_boot_hash = None
             self._saved_next_boot_profile = None
+        self._sync_saved_next_boot_from_disk(remote)
         if dialog is not None:
             prev_preserve = self._preserving_trade_panel_widgets
             if panel_dirty:
                 self._preserving_trade_panel_widgets = True
             try:
                 dialog.set_runtime_baseline(remote, self.profile_source, preserve_draft=True)
+                if not dirty and self._saved_next_boot_profile is not None:
+                    dialog.set_preview_profile(self._saved_next_boot_profile, emit_signal=False)
             finally:
                 self._preserving_trade_panel_widgets = prev_preserve
+            if not dirty and self._saved_next_boot_profile is not None:
+                self.render_parameters(self._saved_next_boot_profile)
         elif not dirty:
-            self.render_parameters(remote)
+            self.render_parameters(self._saved_next_boot_profile or remote)
         elif panel is not None:
             panel.update_active_baseline(
                 remote,
@@ -417,12 +424,39 @@ class ParameterWorkspace:
                 saved_next_boot_hash=self._saved_next_boot_hash,
                 saved_next_boot_profile=self._saved_next_boot_profile,
             )
-        if remote_changed and dirty:
+        if self._disk_config_error is not None:
+            self.set_parameter_feedback(self._disk_config_error, error=True)
+        elif remote_changed and dirty:
             self.set_parameter_feedback(
                 '当前 Runtime 运行配置已更新，本地仍有未保存草稿；若直接保存将覆盖新运行配置。',
                 error=True,
             )
+        elif not dirty and self._saved_next_boot_profile is not None:
+            self.set_parameter_feedback(
+                '检测到已保存的下次启动配置（OnlineTrader-overrides.json），重启后台服务后生效。'
+            )
         self.update_runtime_capabilities()
+
+    def _sync_saved_next_boot_from_disk(self, remote: DsvProfile) -> None:
+        self._disk_config_error = None
+        if not self._runtime_mode or self._saved_next_boot_hash is not None:
+            return
+        runtime_root = self._resolve_runtime_root()
+        if runtime_root is None:
+            return
+        repo = ParameterConfigRepository(runtime_root)
+        if not repo.defaults_path().is_file():
+            return
+        try:
+            disk_profile = repo.load_effective()
+        except TraderError:
+            self._disk_config_error = (
+                '本地启动配置（OnlineTrader-overrides.json）无效或已损坏，未自动覆盖，请核对后再保存。'
+            )
+            return
+        if disk_profile.content_hash != remote.content_hash:
+            self._saved_next_boot_hash = disk_profile.content_hash
+            self._saved_next_boot_profile = disk_profile
 
     def update_runtime_capabilities(self) -> None:
         view = self._get_view() or {}

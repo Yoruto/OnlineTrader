@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
+from online_trader.configuration.dsv import MAX_SYMBOLS
 from online_trader.configuration.editor import EditError, form_values, integer_text, number_text, profile_from_form
 from online_trader.configuration.instrument_identity import validate_configured_contract
 from online_trader.configuration.rollover import filter_active_contracts
@@ -15,7 +16,7 @@ from online_trader.errors import TraderError
 
 
 MAX_CONTRACT_SUGGESTIONS = 6
-MAX_RUNTIME_SYMBOLS = 11
+MAX_RUNTIME_SYMBOLS = MAX_SYMBOLS
 
 
 def fit_dialog(dialog, width, height):

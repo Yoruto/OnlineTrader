@@ -4,7 +4,7 @@ This is an in-process adapter.  It does not create a second pipe or expose the
 Replacement/offline protocol to the product UI.
 """
 
-from online_trader.configuration.dsv import DsvProfile
+from online_trader.configuration.dsv import DsvProfile, MAX_SYMBOLS
 from online_trader.configuration.offsets import dsv_startup_profile
 from online_trader.domain.values import identifier, sequence
 from online_trader.dsv_runtime.order_risk import execution_resolved
@@ -168,8 +168,8 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
         symbols = candidate.to_record()['settings']['symbols']
         old_codes = set(snapshot['symbols'])
         new_codes = {row['code'] for row in symbols}
-        if not 1 <= len(symbols) <= 11:
-            raise TraderError('E_SCOPE', '监控合约数量必须在 1 到 11 个之间。')
+        if not 1 <= len(symbols) <= MAX_SYMBOLS:
+            raise TraderError('E_SCOPE', f'监控合约数量必须在 1 到 {MAX_SYMBOLS} 个之间。')
         if not old_codes <= new_codes:
             raise TraderError('E_SCOPE', '运行中只能保留或新增合约，不能移除已有合约。')
         added_contracts = [row['code'] for row in symbols if row['code'] not in old_codes]

@@ -10,7 +10,7 @@ from threading import get_ident
 import time
 from uuid import uuid4
 
-from online_trader.configuration.dsv import DsvProfile
+from online_trader.configuration.dsv import DsvProfile, MAX_SYMBOLS
 from online_trader.contracts.codec import canonical_bytes, content_hash
 from online_trader.domain.values import decimal_text, decimal_value, identifier, quantity
 from online_trader.dsv_core.business_statistics import reduce_stops
@@ -555,8 +555,8 @@ class DsvSession:
         previous = self._profile.to_record()['settings']
         old_codes = set(self._symbols)
         new_codes = {item['code'] for item in settings['symbols']}
-        if not 1 <= len(settings['symbols']) <= 11:
-            raise TraderError('E_DSV_SCOPE', '监控合约数量必须在 1 到 11 个之间。')
+        if not 1 <= len(settings['symbols']) <= MAX_SYMBOLS:
+            raise TraderError('E_DSV_SCOPE', f'监控合约数量必须在 1 到 {MAX_SYMBOLS} 个之间。')
         if not old_codes <= new_codes:
             raise TraderError('E_DSV_SCOPE', '运行中只能保留或新增合约，不能移除已有合约。')
         if settings['schedule'] != previous['schedule'] or any(

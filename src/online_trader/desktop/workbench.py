@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (QApplication,QCheckBox,QLabel,QLineEdit,QPushButt
     QTableWidgetItem,QInputDialog,QFileDialog,QMessageBox,QProgressDialog)
 
 from online_trader.accounts import AccountStore
-from online_trader.configuration.dsv import DsvProfile
+from online_trader.configuration.dsv import DsvProfile, MAX_SYMBOLS
+from online_trader.configuration.instrument_identity import validate_configured_contract
 from online_trader.contracts.codec import strict_loads
 from online_trader.desktop.app import StatusWindow
 from online_trader.desktop.dingtalk import WorkbenchDingTalk
@@ -2677,8 +2678,8 @@ class WorkbenchWindow(StatusWindow):
             return False
         settings = candidate_profile.to_record()['settings']
         symbols = settings['symbols']
-        if not 1 <= len(symbols) <= 11:
-            message = '监控合约数量必须在 1 到 11 个之间，请调整后再保存。'
+        if not 1 <= len(symbols) <= MAX_SYMBOLS:
+            message = f'监控合约数量必须在 1 到 {MAX_SYMBOLS} 个之间，请调整后再保存。'
             self.dashboard.parameters.set_parameter_feedback(message, error=True)
             QMessageBox.warning(self, '保存策略参数', message)
             return False
@@ -2687,10 +2688,19 @@ class WorkbenchWindow(StatusWindow):
             self.dashboard.parameters.set_parameter_feedback(message, error=True)
             QMessageBox.warning(self, '保存策略参数', message)
             return False
-        from online_trader.configuration.rollover import is_contract_expired
-        expired_codes = [row['code'] for row in symbols if is_contract_expired(row['code'])]
-        if expired_codes:
-            message = f'以下合约已过期或到期月份不合法：{"、".join(expired_codes)}。请修改或移除后再保存。'
+        today = datetime.now(timezone(timedelta(hours=8))).date()
+        invalid_codes = []
+        for row in symbols:
+            for key in ('code', 'code_new'):
+                code_value = row.get(key)
+                if not code_value:
+                    continue
+                try:
+                    validate_configured_contract(code_value, today=today)
+                except TraderError:
+                    invalid_codes.append(code_value)
+        if invalid_codes:
+            message = f'以下合约代码无效、交易所归属不符或已过期：{"、".join(dict.fromkeys(invalid_codes))}。请修改或移除后再保存。'
             self.dashboard.parameters.set_parameter_feedback(message, error=True)
             QMessageBox.warning(self, '保存策略参数', message)
             return False

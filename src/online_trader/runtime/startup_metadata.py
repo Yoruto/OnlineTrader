@@ -14,6 +14,7 @@ import time
 
 from online_trader.domain.values import decimal_text, identifier
 from online_trader.errors import TraderError
+from online_trader.configuration.dsv import MAX_SYMBOLS
 from online_trader.configuration.instrument_identity import parse_contract
 from online_trader.configuration.rollover import expiry_date, filter_active_contracts, future_product
 from online_trader.gateway.tqkq import number
@@ -216,7 +217,7 @@ def read_metadata(credential_reference, contracts, *, now=None, timeout_seconds=
     metadata. No result obtained after the budget is accepted.
     A caller requiring a hard process deadline must supervise this child process.
     """
-    if not isinstance(contracts, (list, tuple)) or not 1 <= len(contracts) <= 64 or len(set(contracts)) != len(contracts):
+    if not isinstance(contracts, (list, tuple)) or not 1 <= len(contracts) <= MAX_SYMBOLS or len(set(contracts)) != len(contracts):
         _error('启动品种列表无效。')
     instant = now or datetime.now(timezone.utc)
     if instant.tzinfo is None:

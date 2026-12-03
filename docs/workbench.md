@@ -65,12 +65,12 @@ Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Tradi
 
 - **交易参数面板（`TradeParametersPanel`）与草稿保护**：
   - 将交易参数组织为 5 张语义卡片（资金与风控、开仓与时间窗口、止盈/止损与利润保护、滑点与执行偏好、可折叠高级参数），支持开关联动禁用、`需重启` 标记及底部吸顶保存/撤销栏；
-  - `SymbolEditorDialog`（单次手动添加上限 `MAX_RUNTIME_SYMBOLS = 11`，支持异步合约目录联想与过期合约校验）与 `ParameterEditorDialog` 均采用非阻塞 `open()` 打开并实施单实例保护；
-  - **多合约上限差异与排障备忘（如监控 >11 个合约）**：
-    - 各层上限并不一致：界面手动「添加品种」受 `SymbolEditorDialog.MAX_RUNTIME_SYMBOLS = 11` 限制（超过会报错“最多监控 11 个品种”），但 `DsvProfile`、`symbol_xlsx.py`/`symbol_csv.py` 批量导入及 `startup_metadata.py` 均允许最多 `64` 个合约，`ctp_market.py` 默认行情槽位上限为 `256`。因此通过导入文件可载入如 20 个合约并运行，但无法再通过弹窗手动新增，只能继续通过导入/编辑已有行维护；
+  - `SymbolEditorDialog`（与配置、导入及 Runtime 统一复用 `MAX_SYMBOLS = 64`，支持异步合约目录联想与统一合约有效期/交易所归属校验）与 `ParameterEditorDialog` 均采用非阻塞 `open()` 打开并实施单实例保护；
+  - **多合约上限与运行排障备忘**：
+    - 全链路上限已统一复用 `configuration/dsv.py` 中的 `MAX_SYMBOLS = 64`（覆盖 `DsvProfile`、CSV/XLSX 导入、`SymbolEditorDialog`、保存校验、`startup_metadata.py`、`desktop_bootstrap.py`、`standalone_commands.py` 与 `runner.py`；`ctp_market.py` 默认行情槽位上限为 `256`）；
     - 运行侧影响：CTP 行情可承载 20+ 合约，但若使用天勤（TqSdk）免费账号需留意上游并发订阅/K 线配额；策略开启 `aggressive_mode` 时，界面「建议手数」按监控品种总数均分保证金上限，品种增加会导致单品种建议手数按比例下降；
     - 布局稳定性约束：`监控合约` 与 `交易参数与模板` 不套外层 `QScrollArea`（表格及参数面板各自内部滚动），`symbol_grid` 禁止在高频快照更新列混用 `ResizeToContents` 与 `Stretch`，动态状态 `QLabel` 使用 `QSizePolicy.Ignored`，表单弹窗 `QScrollArea` 禁用横向滚动条并固定纵向滚动条占位，防止动态显隐或快照刷新引发布局左右抖动；
-  - 远端 Runtime 配置变化时保留本地未保存草稿并提示同步冲突警告，阻止静默覆盖未保存编辑或带非法输入应用偏移计算结果。
+  - 远端 Runtime 配置变化时保留本地未保存草稿并提示同步冲突警告，阻止静默覆盖未保存编辑或带非法输入应用偏移计算结果；Workbench 重启附着运行中 Runtime 时自动检测磁盘已保存的下次启动配置（`OnlineTrader-overrides.json`）并保留“已保存待下次重启生效”提示，若本地启动配置损坏则显式告警且不静默覆盖。
 - **33 项模板与批量 `.xlsx` / `.csv`**：模板应用与整批合约 Excel（`symbol_xlsx.py`，8 列 `品种列表` 工作表，内置大小/公式/实体安全限额）或 CSV（含第 9 列换月候选）导入/导出仅生成界面预览值，不直接授予交易权、修改生效配置或覆盖保护计划；模板编辑要求显式预期 revision，并在账本外追加不可变局部历史。
 - **DSV 偏移计算器**：基于显式离线日线序列标识与截止交易日计算，严禁推断实盘行情完整性或以今日未完结 K 线作回退；计算与参数应用均绑定数据哈希与预览哈希。
 - **可选算法执行面板（`AlgoExecutionPanel`）**：展示当前运行态加载状态与回退原因，编辑全局与合约级覆盖参数并保存至 `<runtime-root>/algo-execution.json`（仅作用于普通开仓，默认关闭），并在底部只读展示计划成交率、定向滑点（Tick）与改价/子单统计。

@@ -167,7 +167,6 @@ $env:PYTHONPATH = 'src'
 1. **两阶段优化路线**：短期稳定化与工程收尾见 [short-term-stabilization.md](plans/short-term-stabilization.md)（S01–S06），中期核心架构与复杂度治理见 [medium-term-architecture-optimization.md](plans/medium-term-architecture-optimization.md)（M01–M08）。
 2. **双行情源 P3 主源切换（`DUAL_SELECTED`）**：当前配置解析已预留字段，但运行时仍强制天勤权威；需先基于 P2 实盘/模拟对照数据完成独立验收后，再开放主源选择与受控故障转移（参见 [dual-market-feed-ctp-tq-20261129.md](proposals/dual-market-feed-ctp-tq-20261129.md)）。
 3. **可选算法 `VWAP` / `POV`**：当前仅 `DIRECT` / `TWAP` 生效，`VWAP` / `POV` 被校验拒绝（参见 [optional-algorithmic-execution.md](plans/optional-algorithmic-execution.md)）。
-4. **多合约上限差异（待 S01 统一）**：配置/导入/启动元数据层允许最多 `64` 个合约，而保存与运行时多处校验为 `<= 11`（详见 [short-term-stabilization.md](plans/short-term-stabilization.md) S01 与 [workbench.md](workbench.md)）。
 
 ---
 

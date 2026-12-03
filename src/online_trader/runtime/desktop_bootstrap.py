@@ -13,7 +13,7 @@ import sqlite3
 import uuid
 
 from online_trader.accounts import AccountStore
-from online_trader.configuration.dsv import DsvProfile
+from online_trader.configuration.dsv import DsvProfile, MAX_SYMBOLS
 from online_trader.configuration.files import publish_new_bytes
 from online_trader.configuration.offsets import dsv_startup_profile
 from online_trader.contracts.codec import canonical_bytes, content_hash, strict_loads
@@ -126,7 +126,7 @@ def _limits(profile):
     maximum = settings['trade']['max_volume']
     per_contract = settings['trade']['max_daily_orders']
     count = len(settings['symbols'])
-    if not 1 <= count <= 11 or maximum <= 0 or per_contract <= 0 or per_contract > 2147483647:
+    if not 1 <= count <= MAX_SYMBOLS or maximum <= 0 or per_contract <= 0 or per_contract > 2147483647:
         raise TraderError('E_DESKTOP_START_LIMITS', ERROR_MESSAGES['E_DESKTOP_START_LIMITS'])
     return maximum, per_contract
 
