@@ -1,0 +1,43 @@
+---
+name: workbench-ui-dev
+description: Develop, refactor, or review the OnlineTrader PySide6 Trading Workbench UI (desktop/workbench.py, workbench_layout.py, desktop/workbench_ui/*, TradeParametersPanel, SymbolEditorDialog, MarketFeedMonitorPanel, AlgoExecutionPanel, StandaloneReportsWindow, UiHangMonitor).
+---
+
+# PySide6 Trading Workbench UI Development
+
+Start with [AGENTS.md](../../../AGENTS.md), [workbench.md](../../../docs/workbench.md), [workbench-componentization.md](../../../docs/plans/workbench-componentization.md), and [storage.md](../../../docs/storage.md). For Owner/execution/risk logic, use `standalone-runtime-dev`; for incident log triage, use `live-trading-diagnostics`.
+
+## Core UI & concurrency invariants
+
+1. **Single Control Surface & Thread Ownership**:
+   - `WorkbenchWindow` / `WorkbenchLayout` is the sole GUI control surface (read-only projection + local command client); never create a second GUI or bypass `WorkbenchWindow` for trading commands.
+   - Mutate Qt widgets strictly on the GUI thread. Never execute unbounded waits, blocking network/SDK I/O, or heavy SQLite/export queries on the GUI thread.
+   - Offload slow reads/exports to worker threads (`MarketReads`, `StandaloneReportsWindow` `QThread` exporters) and invalidate in-flight results immediately on account reset/switch.
+2. **Componentized Panel Boundaries (`desktop/workbench_ui/`)**:
+   - Feature panels (`MarketOverview`, `StrategyPositionsPanel`, `OrdersPanel`, `AccountHistoryPanel`, `ManualTradingPanel`, `ParameterWorkspace`, `AccountSettingsPanel`, `ConnectionMonitorPanel`, `EquityPanel`, `DiagnosticsPanel`, `SessionHoursPanel`, `HomeAttentionPanel`, `MarketFeedMonitorPanel`) own their widgets, local display state, and timer/worker teardown.
+   - Panels exchange data via explicit parameters, signals, or callbacks; `WorkbenchWindow` / `WorkbenchLayout` coordinate accepted snapshots, identity checks, navigation, and `CommandBus` submission. Stop all component timers/workers cleanly on confirmed exit.
+3. **Layout Stability (Anti-Jitter Rules)**:
+   - Do **not** wrap `监控合约` or `交易参数与模板` in an outer `QScrollArea` (tables and parameter panels scroll internally).
+   - In `symbol_grid`, never mix `ResizeToContents` and `Stretch` on columns updated by high-frequency snapshots.
+   - Set `QSizePolicy.Ignored` on dynamically changing status `QLabel`s; disable horizontal scrollbars and reserve vertical scrollbar space in dialog `QScrollArea`s.
+   - Use off-tab deferred incremental cell updates for high-frequency panels (e.g., `MarketFeedMonitorPanel` renders read-only P2 dual-feed stats in Beijing time with ms precision without reading raw recording files).
+4. **CommandBus, Projection & OCC Boundaries**:
+   - `CommandBus` is strictly in-process (max 64 pending entries; never persisted to `QSettings` or registry) and **never auto-resends on timeout** (only queries the original `command_id`).
+   - `MANUAL_CLOSE` and `MANUAL_CLOSE_ALL` must carry `target_revision` (`E_SCHEMA` if missing, `E_REVISION_CONFLICT` if stale).
+   - During `STALE` / `SYNCHRONIZING`, block new-risk actions (start strategy, parameter edits) while preserving `OWNER_RECHECK_OPERATIONS` risk-reducing passthrough (stop, pause opens, cancel, manual close, flatten-and-stop, reconcile) when target ownership exists and `E_STORAGE`/disconnect is absent.
+   - Never mislabel UI `STALE` as Owner quote staleness; show market-feed staleness only on Owner `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>`.
+5. **Parameters, Symbol Limits, Drafts & Preview Boundaries**:
+   - `TradeParametersPanel`, `ParameterWorkspace`, and `OffsetCalculatorDialog` must preserve unsaved local drafts with conflict warnings on remote baseline sync; never silently overwrite unsaved edits or apply invalid offset outputs.
+   - Open `SymbolEditorDialog` and `ParameterEditorDialog` non-blockingly via `open()` with single-instance guards.
+   - Respect current contract limits and unified parsing (`configuration/instrument_identity.py`): `SymbolEditorDialog.MAX_RUNTIME_SYMBOLS = 11`, while bulk `symbol_xlsx.py` / `symbol_csv.py`, `DsvProfile`, and `startup_metadata.py` allow up to `64`.
+   - 33-item templates, `.xlsx`/`.csv` imports, and `offset_calc` return previews only—never directly grant trading authority or overwrite active protection.
+6. **Tray, Cold-Switch, Reports & Hang Monitoring**:
+   - Closing the window (`X`) minimizes to tray by default while Owner maintains protection. `MONITORING` cold account switching uses `SAFE_STOP_FOR_MAINTENANCE` (never flattens). Explicit exit waits for Owner and `runtime-view-process` teardown (requiring `FLATTEN_THEN_STOP` confirmation if positions/working orders exist).
+   - `StandaloneReportsWindow` / `runtime/account_cache.py` / `runtime/export.py` open `account-history.db` strictly read-only (`?mode=ro` + `PRAGMA query_only=ON`) with unified WAL checkpoint consistency and CSV formula-injection escaping.
+   - `UiHangMonitor` (`desktop/ui_hang_monitor.py`) writes stall diagnostics asynchronously without blocking the UI or Owner.
+
+## Verification workflow
+
+- Routine edits: run **only** `.\.venv\Scripts\python.exe -X utf8 -m compileall -q src tests qa` (and optionally read-only `.\.venv\Scripts\python.exe -X utf8 scripts\static_gate.py`).
+- Never run `tests/test_workbench.py`, `DesktopE2E`, or live/sim workbench sessions without explicit authorization for the current task.
+- Report doc-vs-code discrepancies immediately as `CONFLICT / NEEDS_REVIEW`.

@@ -205,7 +205,11 @@ $env:PYTHONPATH = 'src'
   - [delivery.md](delivery.md)（打包规范、随包配置与极狐更新）
   - [diagnostics.md](diagnostics.md)（诊断事件、盘后上报与排障）
 - **项目内 AI Skills**（位于 `.agents/skills/`）：
-  - [standalone-runtime-dev](../.agents/skills/standalone-runtime-dev/SKILL.md)：Standalone Runtime、统一订单规划、双行情源、组件化 Workbench 与诊断开发
+  - [standalone-runtime-dev](../.agents/skills/standalone-runtime-dev/SKILL.md)：Standalone Runtime、统一订单规划、核对探测与跨日恢复、合约标识、双行情源与维护生命周期开发
+  - [workbench-ui-dev](../.agents/skills/workbench-ui-dev/SKILL.md)：PySide6 组件化工作台 UI、主线程边界、布局防抖动、`CommandBus`、参数草稿与只读报表开发
+  - [trading-change-review](../.agents/skills/trading-change-review/SKILL.md)：交易链变更的历史感知代码审核、实盘安全不变量核对与审校意见甄别
+  - [live-trading-diagnostics](../.agents/skills/live-trading-diagnostics/SKILL.md)：实盘/模拟盘与桌面端故障只读诊断、`UiHangMonitor`/启动失败/错误码根因溯源
+  - [offline-qa-and-invariants](../.agents/skills/offline-qa-and-invariants/SKILL.md)：离线测试授权门禁、`test.ps1` Profile 选型、执行不变量与假行情/录盘场景测试
   - [dsv-parity-review](../.agents/skills/dsv-parity-review/SKILL.md)：DSV 策略一致性、Replacement candidate 与录盘回放核对
   - [algo-execution-dev](../.agents/skills/algo-execution-dev/SKILL.md)：可选算法执行模块（`optional/algo_execution`、Adaptive、TWAP）
   - [release-and-delivery](../.agents/skills/release-and-delivery/SKILL.md)：便携包、`TEST-ONLY`、更新载荷构建与极狐发布

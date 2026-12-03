@@ -1,11 +1,11 @@
 ---
 name: standalone-runtime-dev
-description: Develop or debug OnlineTrader Standalone Trading Runtime, Target Owner, unified order risk & execution planning, reconcile probes & cross-day recovery, optional read-only CTP dual market-feed, market health/freshness recovery, maintenance lifecycle, componentized Workbench UI (desktop/workbench_ui, TradeParametersPanel, MarketFeedMonitorPanel, reports, UiHangMonitor), or diagnostics.
+description: Develop or debug OnlineTrader Standalone Trading Runtime, Target Owner, unified order risk & execution planning, reconcile probes & cross-day recovery, contract identity & startup metadata, optional read-only CTP dual market-feed, market health/freshness recovery, and maintenance lifecycle.
 ---
 
 # Standalone Trading Runtime Development
 
-Start with [AGENTS.md](../../../AGENTS.md), [architecture.md](../../../docs/architecture.md), [runtime.md](../../../docs/runtime.md), and [workbench.md](../../../docs/workbench.md). Check [storage.md](../../../docs/storage.md), [diagnostics.md](../../../docs/diagnostics.md), and [HANDOVER.md](../../../docs/HANDOVER.md) when touching persistence, exports, error/event contracts, or cross-module changes.
+Start with [AGENTS.md](../../../AGENTS.md), [architecture.md](../../../docs/architecture.md), [runtime.md](../../../docs/runtime.md), and [storage.md](../../../docs/storage.md). Check [HANDOVER.md](../../../docs/HANDOVER.md) for module maps. For PySide6 Workbench UI use `workbench-ui-dev`; for incident log triage use `live-trading-diagnostics`; for diff/PR audits use `trading-change-review`.
 
 ## Core invariants
 
@@ -25,15 +25,13 @@ Start with [AGENTS.md](../../../AGENTS.md), [architecture.md](../../../docs/arch
    - `quote_fresh_for_open` and `FEED_ENTRY_BLOCKED_STATES` (`FEED_SUSPECTED_STALLED`, `RECONNECTING`, `RESYNCHRONIZING`, `CLOCK_UNCERTAIN`, `OWNER_STALLED`) gate **new opens only** (`QUOTE_AGE`, `FEED_HEALTH_BLOCK`, projection `MARKET_FEED_<status>`). Never block protective exits or cancels on open quote-age checks.
    - Unsent opens deferred by `QUOTE_REVISION_CHANGED`, `NATIVE_QUOTE_NOT_CURRENT`, or `QUOTE_AGE` stay `AWAITING_FRESH_QUOTE` without failure penalty until a newer fresh quote arrives.
    - `BROKER_MARKET_PHASE` uses `(5, 15, 30, 60)`s backoff with `awaiting_status_transition`; stuck convergence/external cancels retry every 5s (up to 4 attempts) then probe every 120s (up to 12 total), rolling back retry count on local `E_DSV_MARKET_PHASE` rejection.
-6. **Maintenance Lifecycle (`maintenance_policy.py`, `shutdown.py`)**:
+6. **Contract Identity, Startup Metadata & Maintenance Lifecycle (`instrument_identity.py`, `startup_metadata.py`, `maintenance_policy.py`, `shutdown.py`)**:
+   - Use unified contract parsing in `configuration/instrument_identity.py` (no offline month generation; enforce exchange ownership, CZCE horizon, three-state catalog, and contract expiry/horizon across runtime and CSV/XLSX imports).
    - Derive `MONITORING` / `TRADING` / `DRAINING` solely from `ResponsibilitySummary` (`NONE`/`ACTIVE`/`DRAINING`/`UNKNOWN`).
    - `SAFE_STOP_FOR_MAINTENANCE` (`SWITCH_ACCOUNT`, `UPDATE`, `RESTART_CONFIG`) emits `DSV_MAINTENANCE_COMPLETION/1` and must **never** trigger `FLATTEN_THEN_STOP`.
-7. **Componentized Workbench & Storage Boundaries (`desktop/workbench_ui/`, `runtime/account_cache.py`, `runtime/export.py`)**:
-   - UI panels live under `desktop/workbench_ui/` and own their widgets, local UI state, and timer/worker teardown; `WorkbenchWindow` / `WorkbenchLayout` coordinate snapshots, identity checks, and `CommandBus` submission (in-process only, max 64, never auto-resent on timeout; `MANUAL_CLOSE*` requires `target_revision`).
-   - `TradeParametersPanel`, `SymbolEditorDialog` (`MAX_RUNTIME_SYMBOLS = 11`, while bulk `symbol_xlsx.py`/`symbol_csv.py` and `startup_metadata.py` allow up to `64`), and `OffsetCalculatorDialog` preserve unsaved drafts on remote baseline sync; preview actions never grant trading authority.
-   - `MarketFeedMonitorPanel` renders read-only P2 dual-feed stats in Beijing time with millisecond precision using off-tab deferred incremental cell updates.
-   - `StandaloneReportsWindow` / `runtime/account_cache.py` / `runtime/export.py` enforce unified WAL checkpoint consistency and open `account-history.db` strictly read-only (`?mode=ro` + `PRAGMA query_only=ON`).
-   - `UiHangMonitor` logs stalls (`ui-hang-diagnostics.jsonl`, `ui-hang-faulthandler.log`) asynchronously without blocking the UI or Owner.
+7. **Storage & Control-Plane Boundaries (`runtime/account_cache.py`, `runtime/export.py`, `dsv_storage/journal.py`)**:
+   - Keep `account-history.db` as a rebuildable cache with unified WAL checkpoint consistency and strictly read-only report/export readers (`?mode=ro` + `PRAGMA query_only=ON`).
+   - Trading commands arrive only through the same-user Named Pipe / `CommandBus` (`MANUAL_CLOSE*` requires `target_revision`); ignore deprecated `runtime-control.json`, `private/operators.json`, watchdog, and handoff files.
 
 ## Verification workflow
 
