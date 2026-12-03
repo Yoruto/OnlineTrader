@@ -13,7 +13,12 @@ from typing import Any
 from online_trader.domain.values import decimal_text, decimal_value
 from online_trader.dsv_core.transition import price_value
 from online_trader.dsv_runtime.order_diagnostics import classify_broker_rejection
-from online_trader.dsv_runtime.types import BrokerOrderFactRecord, BrokerTradeFactRecord, ChildOrderRecord
+from online_trader.dsv_runtime.types import (
+    BrokerOrderFactRecord,
+    BrokerTradeFactRecord,
+    ChildOrderRecord,
+    LocalOrderFactRecord,
+)
 from online_trader.errors import TraderError
 from online_trader.gateway.dsv_facts import native_integer, utc
 from online_trader.gateway.native_days import native_day
@@ -285,7 +290,7 @@ def collect_order_facts(
     account_key: str,
     provider: str,
     record_phase_rejection: Callable[[str, Any], None],
-) -> list[BrokerOrderFactRecord]:
+) -> list[BrokerOrderFactRecord | LocalOrderFactRecord]:
     result: list[dict[str, Any]] = []
     for native_id, binding in bindings.items():
         order = orders.get(native_id)

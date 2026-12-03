@@ -371,7 +371,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"RECORDED {args.record} sha256={current['digest_sha256']}")
         return 0
     expected = json.loads(args.compare.read_text(encoding='utf-8'))
-    diffs = _diff_values(expected['payload'], current['payload'])
+    if not isinstance(expected, dict):
+        print('DIFF_FAIL (invalid baseline format: expected JSON object)')
+        return 1
+    if expected.get('schema_version') != SCHEMA_VERSION:
+        print(
+            f'DIFF_FAIL (schema_version mismatch: expected {SCHEMA_VERSION!r}, '
+            f"got {expected.get('schema_version')!r})"
+        )
+        return 1
+    expected_payload = expected.get('payload')
+    if not isinstance(expected_payload, dict):
+        print('DIFF_FAIL (invalid baseline format: missing payload object)')
+        return 1
+    computed_digest = hashlib.sha256(_canonical_json(expected_payload).encode('utf-8')).hexdigest()
+    recorded_digest = expected.get('digest_sha256')
+    if recorded_digest != computed_digest:
+        print(
+            f'DIFF_FAIL (baseline digest_sha256 mismatch: recorded {recorded_digest!r} != '
+            f'computed {computed_digest!r})'
+        )
+        return 1
+    diffs = _diff_values(expected_payload, current['payload'])
     if diffs:
         print(f'DIFF_FAIL ({len(diffs)} differences):')
         for line in diffs[:30]:
