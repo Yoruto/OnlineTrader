@@ -31,6 +31,7 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 
 > [!IMPORTANT]
 > 若发现文档合同与当前源码冲突，立即报告 `CONFLICT / NEEDS_REVIEW`，不得静默采用旧结论或通过改文档掩盖源码缺陷。
+> `.agents/skills/` 中的 Skill 仅定义任务工作流而非独立业务合同；`AGENTS.md` 与上述权威文档优先于冲突的 Skill 条目，若发现 Skill 与现行合同冲突，应按 `CONFLICT / NEEDS_REVIEW` 报告而非照搬过期指引。
 
 ---
 

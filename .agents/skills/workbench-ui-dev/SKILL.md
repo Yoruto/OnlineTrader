@@ -5,7 +5,7 @@ description: Develop, refactor, or review the OnlineTrader PySide6 Trading Workb
 
 # PySide6 Trading Workbench UI Development
 
-Start with [AGENTS.md](../../../AGENTS.md), [workbench.md](../../../docs/workbench.md), [workbench-componentization.md](../../../docs/plans/workbench-componentization.md), and [storage.md](../../../docs/storage.md). For Owner/execution/risk logic, use `standalone-runtime-dev`; for incident log triage, use `live-trading-diagnostics`.
+Start with [AGENTS.md](../../../AGENTS.md), [workbench.md](../../../docs/workbench.md), [workbench-componentization.md](../../../docs/plans/workbench-componentization.md), and [storage.md](../../../docs/storage.md). Also read [diagnostics.md](../../../docs/diagnostics.md) when modifying `UiHangMonitor`, diagnostic event schemas, redaction, or evidence sinks. For Owner/execution/risk logic, use `standalone-runtime-dev`; for incident log triage, use `live-trading-diagnostics`.
 
 ## Core UI & concurrency invariants
 

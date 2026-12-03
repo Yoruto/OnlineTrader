@@ -42,7 +42,9 @@ Start with [AGENTS.md](../../../AGENTS.md) §4–§5, [testing.md](../../../docs
    - Terminal orders are never revived by late broker updates; `broker_presence_observed` vetoes negative reconciliation within the boot.
    - Duplicate/late/partial fills never cause over-closing; SHFE/INE today/history close budgets and external `CLOSETODAY` proofs remain exact.
    - `UNKNOWN`/`SEND_POSSIBLE`, `CancelPending`, and exhausted cancel retries retain max remaining reservation; only eligible (`ALIVE`, non-`sync_missing`, non-`SEND_POSSIBLE`) in-flight cancels count toward `cancel_coverage_qty`.
-   - `DISARMED`, `QUOTE_AGE`, `FEED_HEALTH_BLOCK`, and `CROSS_DAY_MANUAL_REVIEW_REQUIRED` never emit new opens while keeping protective exits and cancels unblocked.
+   - `DISARMED` emits zero automatic orders and zero automatic cancels (fact sync and Plan B preview only).
+   - `QUOTE_AGE` and `FEED_HEALTH_BLOCK` block new opens while allowing eligible protective exits and cancels (still subject to normal Owner permission, fact, and market-phase checks).
+   - `CROSS_DAY_MANUAL_REVIEW_REQUIRED` globally blocks new opens while preserving existing protection obligations and eligible risk-reducing cancels (subject to normal Owner checks).
    - Reverse external orders crossing protective/detached reduce prices trigger `EXTERNAL_ORDER_PRICE_CONFLICT`.
    - Account switches, boot restarts, and config reloads preserve isolation and contract expiry/CZCE horizon semantics.
 4. **Fake & Recorded Market Scenarios**:

@@ -9,7 +9,7 @@ Start with [AGENTS.md](../../../AGENTS.md), [architecture.md](../../../docs/arch
 
 ## Phase 1: Regression-aware history check (mandatory first step)
 
-Before evaluating any diff or applying a fix on core modules (`dsv_runtime/`, `runtime/`, `execution/`, `configuration/instrument_identity.py`, `configuration/symbol_*.py`, `gateway/`):
+Before evaluating any diff or applying a fix on core modules (`dsv_runtime/`, `dsv_storage/`, `runtime/`, `execution/`, `configuration/instrument_*.py`, `configuration/rollover.py`, `configuration/symbol_*.py`, `gateway/`):
 1. Inspect recent commit history for each modified file (`git log -n 5 --oneline -- <path>` and `git show <sha> -- <path>` for relevant prior fixes).
 2. Explicitly verify the change does **not** weaken or revert previously repaired invariants, including:
    - `sync_isolation`, `bucket_fingerprint`, and external `CLOSETODAY` time + calendar proof;
@@ -24,7 +24,7 @@ Check every modified path against OnlineTrader's non-negotiable safety boundarie
 1. **Single Owner / Single Sender / Single SQLite Writer**: Only `StandaloneDsvOwner` holds `DsvSdkAdapter` and writes the per-boot temporary `Journal` (deleted on exit; never handed off across boots). The only approved exception is the read-only CTP `MdApi` subprocess (`gateway/ctp_worker.py`).
 2. **Broker Authority & `DISARMED` Safety**: Broker account is sole authority; `DISARMED` performs zero auto-orders or auto-cancels. Never treat `position_known=False`, `None`, `False`, `NaN`, or `UNKNOWN` as `0` (forbid `quote.get('price') or 0` fallbacks).
 3. **Order Lifecycle & `UNKNOWN` Reservation**: Verify `commit-before-send` precedes every SDK call; `SEND_POSSIBLE`/`UNKNOWN`, `CancelPending`, and exhausted cancel retries retain max remaining reservation; `broker_presence_observed` permanently vetoes negative reconciliation within the boot; late broker updates never revive terminal orders or cause duplicate-fill over-closing.
-4. **Market-Phase & Quote-Freshness Asymmetry**: `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>` gate **new opens only**—never block protective exits or cancels. Preserve `BROKER_MARKET_PHASE` backoff (`(5, 15, 30, 60)`s) and `AWAITING_FRESH_QUOTE` deferral semantics.
+4. **Market-Phase & Quote-Freshness Asymmetry**: `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>` gate **new opens only**—never block protective exits or cancels. Preserve `BROKER_MARKET_PHASE` backoff (per [runtime.md](../../../docs/runtime.md)) and `AWAITING_FRESH_QUOTE` deferral semantics.
 5. **Channel, Account & Revision Isolation**: Trading commands enter only via same-user Named Pipe / `CommandBus`; `MANUAL_CLOSE*` requires `target_revision`; account switches and boot restarts cannot leak prior events or pending command responsibility.
 6. **Module & Preview Isolation**: `optional/algo_execution/` has zero static imports from core, fails closed, and applies only to `ORDINARY_OPEN`. Optional CTP dual-feed fails closed to `TQ_ONLY`. Templates, CSV/XLSX imports, and `offset_calc` remain preview-only.
 7. **Concurrency & Exception Hygiene**: No unbounded waits or network I/O on GUI threads or while holding business locks; no fixed `sleep()` masking races; no silent `except` swallowing trading-critical errors.

@@ -5,7 +5,7 @@ description: Develop or debug OnlineTrader Standalone Trading Runtime, Target Ow
 
 # Standalone Trading Runtime Development
 
-Start with [AGENTS.md](../../../AGENTS.md), [architecture.md](../../../docs/architecture.md), [runtime.md](../../../docs/runtime.md), and [storage.md](../../../docs/storage.md). Check [HANDOVER.md](../../../docs/HANDOVER.md) for module maps. For PySide6 Workbench UI use `workbench-ui-dev`; for incident log triage use `live-trading-diagnostics`; for diff/PR audits use `trading-change-review`.
+Start with [AGENTS.md](../../../AGENTS.md), [architecture.md](../../../docs/architecture.md), [runtime.md](../../../docs/runtime.md), and [storage.md](../../../docs/storage.md). Check [HANDOVER.md](../../../docs/HANDOVER.md) for module maps, and read [diagnostics.md](../../../docs/diagnostics.md) when modifying diagnostic event schemas, redaction, evidence sinks, or uploads. For PySide6 Workbench UI use `workbench-ui-dev`; for incident log triage use `live-trading-diagnostics`; for diff/PR audits use `trading-change-review`.
 
 ## Core invariants
 
