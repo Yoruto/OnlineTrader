@@ -22,6 +22,12 @@ from online_trader.dsv_runtime.market_permissions import (
     normalize_trading_status,
 )
 from online_trader.dsv_runtime.order_diagnostics import OrderDiagnosticTracker, classify_broker_rejection
+from online_trader.dsv_runtime.sdk_calendar_refresh import (
+    maybe_refresh_standalone_calendar as _maybe_refresh_standalone_calendar_impl,
+    needs_standalone_calendar_refresh as _needs_standalone_calendar_refresh_impl,
+    record_calendar_refresh_failure as _record_calendar_refresh_failure_impl,
+    resolve_calendar_trading_day as _resolve_calendar_trading_day_impl,
+)
 from online_trader.dsv_runtime.sdk_native_facts import (
     BEIJING as _BEIJING,
     CLOSE_FROZEN_FIELDS as _CLOSE_FROZEN,
@@ -42,6 +48,13 @@ from online_trader.dsv_runtime.sdk_native_facts import (
     morning_open_price as _morning_open_price_impl,
     phase_query as _phase_query,
     quote_time as _quote_time_impl,
+)
+from online_trader.dsv_runtime.sdk_subscriptions import (
+    extend_grant_for_contracts as _extend_grant_for_contracts_impl,
+    merge_added_calendar as _merge_added_calendar_impl,
+    prepare_added_contracts as _prepare_added_contracts_impl,
+    read_added_contract_quotes as _read_added_contract_quotes_impl,
+    validate_added_quote as _validate_added_quote_impl,
 )
 from online_trader.errors import TraderError, exception_record
 from online_trader.gateway.dsv_facts import native_integer, utc
@@ -309,424 +322,37 @@ class DsvSdkAdapter:
                 thread.join(timeout=max(0.0, float(timeout_seconds)))
 
     def _validate_added_quote(self, code, quote, *, require_schedule):
-        if _get(quote, 'expired') is not False:
-            raise TraderError('E_INVALID_CONTRACT', f'所选合约 {code} 已到期或状态尚未确认。')
-        if _get(quote, 'ins_class') != 'FUTURE':
-            raise TraderError('E_INVALID_CONTRACT', f'所选代码 {code} 不是已确认的期货合约。')
-        if _get(quote, 'instrument_id') != code:
-            raise TraderError('E_INVALID_CONTRACT', f'行情服务返回的合约身份与 {code} 不符。')
-        try:
-            multiplier = Decimal(str(_get(quote, 'volume_multiple')))
-        except InvalidOperation:
-            multiplier = Decimal('NaN')
-        if not multiplier.is_finite() or not 0 < multiplier <= 1_000_000_000 or multiplier != multiplier.to_integral_value():
-            raise TraderError('E_INVALID_CONTRACT', f'所选合约 {code} 的合约乘数尚未确认。')
-        schedule = None
-        if require_schedule:
-            periods = _get(quote, 'trading_time')
-            schedule = {
-                'day': _periods(_get(periods, 'day'), night=False),
-                'night': _periods(_get(periods, 'night'), night=True),
-            }
-        return multiplier, schedule
+        return _validate_added_quote_impl(code, quote, require_schedule=require_schedule)
 
     def _read_added_contract_quotes(self, added, *, require_schedule, timeout_seconds=5.0):
-        quotes = {}
-        for code in added:
-            if code in self.quotes:
-                quotes[code] = self.quotes[code]
-                continue
-            try:
-                quotes[code] = self.api.get_quote(code)
-            except TraderError:
-                raise
-            except (TimeoutError, ConnectionError, OSError) as error:
-                self._emit_throttled_diag(
-                    ('added_contract_quote_conn', code),
-                    'SDK_ADDED_CONTRACT_QUOTE_FAILED',
-                    contract_id=code,
-                    error_code='E_STARTUP_METADATA',
-                    reason=type(error).__name__,
-                )
-                raise TraderError(
-                    'E_STARTUP_METADATA',
-                    f'读取合约 {code} 行情资料时连接异常，请检查行情网络后重试。',
-                ) from error
-            except Exception as error:
-                self._emit_throttled_diag(
-                    ('added_contract_quote_invalid', code),
-                    'SDK_ADDED_CONTRACT_QUOTE_FAILED',
-                    contract_id=code,
-                    error_code='E_INVALID_CONTRACT',
-                    reason=type(error).__name__,
-                )
-                raise TraderError(
-                    'E_INVALID_CONTRACT',
-                    f'合约 {code} 不存在或无法识别，请检查合约代码是否有效。',
-                ) from error
-        if not require_schedule and self.grant is None:
-            return quotes, {}, {}
-        deadline = time.monotonic() + timeout_seconds
-        while True:
-            try:
-                multipliers, schedules = {}, {}
-                for code in added:
-                    mult, sched = self._validate_added_quote(code, quotes[code], require_schedule=require_schedule)
-                    multipliers[code] = mult
-                    if sched is not None:
-                        schedules[code] = sched
-                return quotes, multipliers, schedules
-            except TraderError:
-                if any(_get(quotes[code], 'expired') is True for code in added):
-                    raise
-                if time.monotonic() >= deadline:
-                    break
-                if self.connection is None:
-                    updated = self.api.wait_update(deadline=sdk_deadline(0.5))
-                else:
-                    self.connection.poll_updates(0.5)
-                    updated = getattr(self.connection, 'last_poll_updated', True)
-                if updated is False:
-                    break
-        multipliers, schedules = {}, {}
-        for code in added:
-            mult, sched = self._validate_added_quote(code, quotes[code], require_schedule=require_schedule)
-            multipliers[code] = mult
-            if sched is not None:
-                schedules[code] = sched
-        return quotes, multipliers, schedules
+        return _read_added_contract_quotes_impl(
+            self, added, require_schedule=require_schedule, timeout_seconds=timeout_seconds,
+        )
 
     def _merge_added_calendar(self, state, added, schedules):
-        calendar_record = self.calendar.to_record()
-        periods_map = {row['contract_id']: list(row['sessions']) for row in calendar_record['contracts']}
-        missing = [code for code in added if not periods_map.get(code)]
-        if not missing:
-            return self.calendar, self.periods, self.trading_days
-        get_calendar = getattr(self.api, 'get_trading_calendar', None)
-        if not callable(get_calendar):
-            raise TraderError('E_CALENDAR_INCOMPLETE', '新增合约缺少交易日历信息，请检查行情连接或重启服务后再试。')
-        target_days = sorted({period['trading_day'] for sessions in periods_map.values() for period in sessions})
-        if not target_days:
-            raise TraderError('E_CALENDAR_INCOMPLETE', '当前运行会话缺少已确认的交易日历。')
-        cal_start = date.fromisoformat(target_days[0]) - timedelta(days=14)
-        cal_end = date.fromisoformat(target_days[-1])
-        calendar_dates = _calendar_dates(get_calendar(cal_start, cal_end), cal_start, cal_end)
-        trading_date_list = sorted(day for day, trading in calendar_dates.items() if trading)
-        sample = self._clock_sample()
-        local_day = sample.utc.astimezone(_BEIJING).date()
-        all_opened = [datetime.fromisoformat(calendar_record['coverage_from_utc'].replace('Z', '+00:00'))]
-        all_closed = [datetime.fromisoformat(calendar_record['coverage_to_utc'].replace('Z', '+00:00'))]
-        for code in missing:
-            sessions = []
-            for day_str in target_days:
-                target = date.fromisoformat(day_str)
-                if not calendar_dates.get(target, False):
-                    raise TraderError('E_CALENDAR_INCOMPLETE', f'交易日 {day_str} 未出现在行情日历中。')
-                prior = next((day for day in reversed(trading_date_list) if day < target), None)
-                if prior is None:
-                    raise TraderError('E_CALENDAR_INCOMPLETE', '未取得上一完整交易日。')
-                gap = [prior + timedelta(days=i) for i in range(1, (target - prior).days)]
-                holiday_gap = any(day.weekday() < 5 and not calendar_dates[day] for day in gap)
-                if holiday_gap and local_day < target and schedules[code]['night']:
-                    raise TraderError('E_CALENDAR_INCOMPLETE', '节假日前后的夜盘安排尚未确认，暂不支持运行时热新增。')
-                session_kinds = (('day', target),) if holiday_gap else (('night', prior), ('day', target))
-                for kind, actual in session_kinds:
-                    kind_periods = schedules[code][kind]
-                    midnight = datetime.combine(actual, datetime.min.time(), _BEIJING)
-                    for index, (start_sec, end_sec) in enumerate(kind_periods):
-                        begin = midnight + timedelta(seconds=start_sec)
-                        finish = midnight + timedelta(seconds=end_sec)
-                        sessions.append({
-                            'session_id': f'{day_str}-{kind}-{index}',
-                            'trading_day': day_str,
-                            'open_utc': _utc(begin),
-                            'close_utc': _utc(finish),
-                            'is_opening_session': index == 0,
-                            'force_close_at_end': index == len(kind_periods) - 1,
-                        })
-                        all_opened.append(begin.astimezone(timezone.utc))
-                        all_closed.append(finish.astimezone(timezone.utc) + timedelta(seconds=1))
-            if not sessions:
-                raise TraderError('E_CALENDAR_INCOMPLETE', f'新增合约 {code} 没有有效交易时段。')
-            periods_map[code] = sessions
-        merged_record = {
-            'schema_version': calendar_record['schema_version'],
-            'calendar_id': calendar_record['calendar_id'],
-            'calendar_version': calendar_record['calendar_version'],
-            'complete': True,
-            'coverage_from_utc': _utc(min(all_opened)),
-            'coverage_to_utc': _utc(max(all_closed)),
-            'contracts': [{'contract_id': code, 'sessions': sessions} for code, sessions in periods_map.items()],
-        }
-        merged_calendar = TradingCalendar.from_record(merged_record)
-        for code in missing:
-            window = merged_calendar.query(code, sample.now_utc)
-            if not window['complete'] or (window['is_trading'] and window['trading_day'] != state['trading_day']):
-                raise TraderError('E_CALENDAR_INCOMPLETE', f'新增合约 {code} 当前交易时段与运行中交易日不一致。')
-        merged_periods = {row['contract_id']: row['sessions'] for row in merged_calendar.to_record()['contracts']}
-        all_contracts = tuple(dict.fromkeys((*self.contracts, *added)))
-        day_sets = [{period['trading_day'] for period in merged_periods[code]} for code in all_contracts]
-        merged_days = sorted(set.intersection(*day_sets)) if day_sets else []
-        return merged_calendar, merged_periods, merged_days
+        return _merge_added_calendar_impl(self, state, added, schedules)
 
     def _extend_grant_for_contracts(self, added, candidate_profile, merged_calendar, multipliers):
-        if self.grant is None:
-            return None
-        value = self.grant.value
-        symbols = candidate_profile.to_record()['settings']['symbols']
-        value['contracts'] = [row['code'] for row in symbols]
-        value['profile_hash'] = candidate_profile.content_hash
-        value['calendar_hash'] = merged_calendar.content_hash
-        added_set = set(added)
-        added_exposure = Decimal(0)
-        max_qty = value['max_order_quantity']
-        for row in symbols:
-            if row['code'] in added_set:
-                stop = Decimal(row['stop_offset'])
-                if stop > 0:
-                    added_exposure += stop * multipliers[row['code']] * max_qty
-        value['risk_budget'] = decimal_text(Decimal(value['risk_budget']) + added_exposure)
-        return DsvSimulationGrant.parse(canonical_bytes(value))
+        return _extend_grant_for_contracts_impl(self.grant, added, candidate_profile, merged_calendar, multipliers)
 
     def prepare_added_contracts(self, session, added_contracts, candidate_profile):
         """Prepare quote, calendar, and grant updates before persisting hot-added contracts."""
-        state = self._bind(session)
-        added = tuple(added_contracts or ())
-        if not added:
-            return None
-        previous_enabled = self.enabled
-        self.enabled = False
-        try:
-            require_schedule = any(not self.periods.get(code) for code in added)
-            quotes, multipliers, schedules = self._read_added_contract_quotes(
-                added, require_schedule=require_schedule,
-            )
-            merged_calendar, merged_periods, merged_days = self._merge_added_calendar(state, added, schedules)
-            updated_grant = self._extend_grant_for_contracts(
-                added, candidate_profile, merged_calendar, multipliers,
-            )
-            return {
-                'calendar': merged_calendar,
-                'periods': merged_periods,
-                'trading_days': merged_days,
-                'grant': updated_grant,
-                'quotes': quotes,
-            }
-        finally:
-            self.enabled = previous_enabled
+        return _prepare_added_contracts_impl(self, session, added_contracts, candidate_profile)
 
     def _needs_standalone_calendar_refresh(self, sample):
-        if getattr(self, 'owner_mode', None) != 'STANDALONE':
-            return False
-        if self.grant is None or self.calendar is None or not self.contracts:
-            return False
-        if not callable(getattr(self.api, 'get_trading_calendar', None)):
-            return False
-        not_after = datetime.fromisoformat(self.grant.value['not_after_utc'].replace('Z', '+00:00'))
-        if sample.utc > not_after:
-            return True
-        return any(not self.calendar.query(code, sample.now_utc)['complete'] for code in self.contracts)
+        return _needs_standalone_calendar_refresh_impl(self, sample)
 
     def _record_calendar_refresh_failure(self, stage, *, reason=None, error=None):
         """Emit rate-limited, sanitized diagnostics when Standalone rollover cannot proceed."""
-        now_mono = time.monotonic()
-        raw_code = getattr(error, 'code', None) if error is not None else None
-        error_code = raw_code if isinstance(raw_code, str) and raw_code.startswith('E_') else None
-        exc_type = type(error).__name__ if error is not None else 'NONE'
-        resolved_reason = reason or error_code or exc_type
-        key = (stage, error_code, exc_type, resolved_reason)
-        previous = getattr(self, '_last_calendar_refresh_diag', None)
-        if previous is not None and previous[0] == key and now_mono - previous[1] < 300.0:
-            return
-        self._last_calendar_refresh_diag = (key, now_mono)
-        self._diag().emit(
-            'CALENDAR_ROLLOVER_FAILED',
-            level=logging.WARNING,
-            component='OWNER',
-            priority='HIGH',
-            stage=stage,
-            reason=resolved_reason,
-            category=exc_type,
-            error_code=error_code,
-        )
+        _record_calendar_refresh_failure_impl(self, stage, reason=reason, error=error)
 
     def _maybe_refresh_standalone_calendar(self, session, sample):
         """Extend Standalone calendar and grant into the next trading day without auto-arming."""
-        if not self._needs_standalone_calendar_refresh(sample):
-            return False
-        now_mono = time.monotonic()
-        last_attempt = getattr(self, '_last_calendar_refresh_attempt_mono', None)
-        if last_attempt is not None and now_mono - last_attempt < 30.0:
-            return False
-        self._last_calendar_refresh_attempt_mono = now_mono
-        stage = 'QUOTE_SCHEDULE'
-        try:
-            local = sample.utc.astimezone(_BEIJING)
-            local_day = local.date()
-            schedules = {}
-            for code in self.contracts:
-                quote = self.quotes.get(code)
-                if quote is None:
-                    quote = self.api.get_quote(code)
-                    self.quotes[code] = quote
-                if _get(quote, 'expired') is not False:
-                    self._record_calendar_refresh_failure(stage, reason='CONTRACT_EXPIRED')
-                    return False
-                periods = _get(quote, 'trading_time')
-                schedules[code] = {
-                    'day': _periods(_get(periods, 'day'), night=False),
-                    'night': _periods(_get(periods, 'night'), night=True),
-                }
-            stage = 'SDK_CALENDAR_FETCH'
-            cal_start = local_day - timedelta(days=20)
-            cal_end = local_day + timedelta(days=20)
-            raw_calendar = self.api.get_trading_calendar(cal_start, cal_end)
-            stage = 'CALENDAR_PARSE'
-            calendar_dates = _calendar_dates(raw_calendar, cal_start, cal_end)
-            days = sorted(day for day, trading in calendar_dates.items() if trading)
-            candidates = [
-                day for day in days
-                if any(
-                    datetime.combine(day, datetime.min.time(), _BEIJING) + timedelta(seconds=periods['day'][-1][1]) > local
-                    for periods in schedules.values()
-                )
-            ]
-            if not candidates:
-                self._record_calendar_refresh_failure(stage, reason='NO_CANDIDATE_DAY')
-                return False
-            target = candidates[0]
-            target_str = target.isoformat()
-            prior = next((day for day in reversed(days) if day < target), None)
-            if prior is None:
-                self._record_calendar_refresh_failure(stage, reason='PRIOR_DAY_MISSING')
-                return False
-            gap = [prior + timedelta(days=i) for i in range(1, (target - prior).days)]
-            holiday_gap = any(day.weekday() < 5 and not calendar_dates[day] for day in gap)
-            if holiday_gap and local.date() < target and any(schedules[code]['night'] for code in self.contracts):
-                self._record_calendar_refresh_failure(stage, reason='HOLIDAY_GAP_UNCONFIRMED')
-                return False
-            stage = 'BUILD_CALENDAR'
-            session_kinds = (('day', target),) if holiday_gap else (('night', prior), ('day', target))
-            calendar_record = self.calendar.to_record()
-            periods_map = {row['contract_id']: list(row['sessions']) for row in calendar_record['contracts']}
-            all_opened = [datetime.fromisoformat(calendar_record['coverage_from_utc'].replace('Z', '+00:00'))]
-            all_closed = [datetime.fromisoformat(calendar_record['coverage_to_utc'].replace('Z', '+00:00'))]
-            new_closes = []
-            changed = False
-            for code in self.contracts:
-                existing = periods_map.get(code) or []
-                if any(item.get('trading_day') == target_str for item in existing):
-                    for item in existing:
-                        if item.get('trading_day') == target_str:
-                            new_closes.append(datetime.fromisoformat(item['close_utc'].replace('Z', '+00:00')))
-                    continue
-                appended = []
-                for kind, actual in session_kinds:
-                    kind_periods = schedules[code][kind]
-                    midnight = datetime.combine(actual, datetime.min.time(), _BEIJING)
-                    for index, (start_sec, end_sec) in enumerate(kind_periods):
-                        begin = midnight + timedelta(seconds=start_sec)
-                        finish = midnight + timedelta(seconds=end_sec)
-                        appended.append({
-                            'session_id': f'{target_str}-{kind}-{index}',
-                            'trading_day': target_str,
-                            'open_utc': _utc(begin),
-                            'close_utc': _utc(finish),
-                            'is_opening_session': index == 0,
-                            'force_close_at_end': index == len(kind_periods) - 1,
-                        })
-                        all_opened.append(begin.astimezone(timezone.utc))
-                        all_closed.append(finish.astimezone(timezone.utc) + timedelta(seconds=1))
-                        new_closes.append(finish.astimezone(timezone.utc))
-                if not appended:
-                    self._record_calendar_refresh_failure(stage, reason='EMPTY_SESSIONS')
-                    return False
-                periods_map[code] = existing + appended
-                changed = True
-            if not new_closes:
-                self._record_calendar_refresh_failure(stage, reason='NO_NEW_CLOSES')
-                return False
-            merged_record = {
-                'schema_version': calendar_record['schema_version'],
-                'calendar_id': calendar_record['calendar_id'],
-                'calendar_version': calendar_record['calendar_version'],
-                'complete': True,
-                'coverage_from_utc': _utc(min(all_opened)),
-                'coverage_to_utc': _utc(max(all_closed)),
-                'contracts': [{'contract_id': code, 'sessions': sessions} for code, sessions in periods_map.items()],
-            }
-            extended_calendar = TradingCalendar.from_record(merged_record)
-            stage = 'BUILD_GRANT'
-            grant_value = self.grant.value
-            new_days = sorted(set(grant_value.get('trading_days', [grant_value['trading_day']])) | {target_str})
-            if len(new_days) > 366:
-                self._record_calendar_refresh_failure(stage, reason='TRADING_DAYS_LIMIT_EXCEEDED')
-                return False
-            start_dt = datetime.fromisoformat(grant_value['not_before_utc'].replace('Z', '+00:00'))
-            old_end_dt = datetime.fromisoformat(grant_value['not_after_utc'].replace('Z', '+00:00'))
-            new_end_dt = max(old_end_dt, max(new_closes))
-            if (new_end_dt - start_dt).total_seconds() > 366 * 86400:
-                self._record_calendar_refresh_failure(stage, reason='GRANT_WINDOW_LIMIT_EXCEEDED')
-                return False
-            if not changed and new_end_dt <= old_end_dt and target_str in grant_value.get('trading_days', ()):
-                return False
-            grant_value['trading_days'] = new_days
-            grant_value['not_after_utc'] = _utc(new_end_dt)
-            grant_value['calendar_hash'] = extended_calendar.content_hash
-            grant_value['resume_entries_on_day_change'] = False
-            extended_grant = DsvSimulationGrant.parse(canonical_bytes(grant_value))
-            extended_periods = {row['contract_id']: row['sessions'] for row in extended_calendar.to_record()['contracts']}
-            day_sets = [{period['trading_day'] for period in extended_periods[code]} for code in self.contracts]
-            extended_days = sorted(set.intersection(*day_sets)) if day_sets else []
-            if target_str not in extended_days:
-                self._record_calendar_refresh_failure(stage, reason='TARGET_DAY_INTERSECTION_MISSING')
-                return False
-        except Exception as error:
-            self._record_calendar_refresh_failure(stage, error=error)
-            return False
-        # Commit journal disarm/rollover state before mutating live adapter scope;
-        # storage or owner invariant failures must propagate (never be swallowed).
-        clearer = getattr(session, 'clear_scope_expired_for_rollover', None)
-        if callable(clearer):
-            clearer(
-                trading_days=extended_days,
-                calendar_hash=extended_calendar.content_hash,
-                not_after_utc=grant_value['not_after_utc'],
-            )
-        self.calendar = extended_calendar
-        self.periods = extended_periods
-        self.trading_days = extended_days
-        self.grant = extended_grant
-        if self.connection is not None and callable(getattr(self.connection, 'update_scope', None)):
-            self.connection.update_scope(extended_grant, extended_calendar)
-        if hasattr(self, '_schedule_display_cache'):
-            self._schedule_display_cache.clear()
-        self._last_idle_signature = None
-        self._foreign_trades = None
-        self._last_calendar_refresh_diag = None
-        return True
+        return _maybe_refresh_standalone_calendar_impl(self, session, sample)
 
     def _resolve_calendar_trading_day(self, current_day: str | None, now) -> str | None:
         """Resolve the active trading day from the bound calendar when no external resolver was supplied."""
-        if getattr(self, 'calendar', None) is None or not getattr(self, 'contracts', ()):
-            return current_day
-        now_utc = now if isinstance(now, str) else utc_text(now)
-        windows = [self.calendar.query(code, now_utc) for code in self.contracts]
-        if any(not window.get('complete') for window in windows):
-            return current_day
-        active_windows = [
-            window for window in windows
-            if window.get('is_trading') and window.get('session')
-        ]
-        if not active_windows:
-            return current_day
-        active_days = {window['session'].get('trading_day') for window in active_windows}
-        if len(active_days) > 1:
-            raise TraderError('E_DSV_SCOPE', 'Active contracts disagree on cabinet trading day')
-        candidate = next(iter(active_days))
-        if candidate and (not current_day or candidate >= current_day):
-            return candidate
-        return current_day
+        return _resolve_calendar_trading_day_impl(self, current_day, now)
 
     def _reconcile_trading_day_arg(self):
         resolver = getattr(self, '_trading_day_resolver', None)
