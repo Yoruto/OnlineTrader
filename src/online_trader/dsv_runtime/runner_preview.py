@@ -1,0 +1,346 @@
+"""Startup target inference and DISARMED convergence preview mixin (M03).
+
+Mixed into ``DsvSession``; computes read-only startup target restoration and
+convergence previews without dispatching any orders or cancels.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from uuid import uuid4
+
+from online_trader.domain.values import decimal_text
+from online_trader.dsv_core.transition import price_value, protect
+from online_trader.dsv_runtime.market_permissions import infer_offline_market_permission
+from online_trader.dsv_runtime.startup_inference import infer_startup_symbol_state
+from online_trader.dsv_runtime.target_execution import contract_pending_summary, effective_position_target
+
+
+class RunnerPreviewMixin:
+    """Startup target inference and convergence preview methods for DsvSession."""
+
+    def _infer_startup_targets(self, state, frame, day):
+        market_rows = {m['contract_id']: m for m in frame['market']}
+        all_facts = frame.get('startup_account_facts') or {}
+        inferred = {}
+        for contract, spec in sorted(self._symbols.items()):
+            row = state['symbols'][contract]
+            market = market_rows[contract]
+            facts = all_facts.get(contract) or {}
+            res = infer_startup_symbol_state(
+                contract_id=contract,
+                spec=spec,
+                trade_settings=self._trade,
+                trading_day=day,
+                market=market,
+                today_trades=facts.get('today_trades'),
+                minute_bars=facts.get('minute_bars'),
+                has_prior_day_force_close=bool(facts.get('has_prior_day_force_close', True)),
+                session_windows=facts.get('session_windows'),
+            )
+            inferred[contract] = {k: v for k, v in res.items() if k != 'proved_position'} | {
+                'has_proved_position': res['proved_position'] is not None,
+            }
+            row['target_count'] = max(int(row.get('target_count') or 0), int(res['target_count']))
+            if Decimal(res['net_loss']) > Decimal(row.get('net_loss') or '0'):
+                row['net_loss'] = res['net_loss']
+            row['stop_streak'] = max(int(row.get('stop_streak') or 0), int(res['stop_streak']))
+            if res['day_stop'] and not row.get('day_stop'):
+                row['day_stop'] = True
+                row['day_stop_reason'] = res['day_stop_reason']
+            if res['last_signal_bar'] is not None and row.get('last_signal_bar') is None:
+                row['last_signal_bar'] = res['last_signal_bar']
+            if res.get('night_had_open_fill'):
+                row['night_had_open_fill'] = True
+            proved = res.get('proved_position')
+            if proved is not None and row['position'] is None:
+                qty = int(proved['quantity'])
+                pos_id = f'planb-{uuid4().hex[:12]}'
+                position = {
+                    'id': pos_id,
+                    'target_id': f'target-{uuid4().hex[:12]}',
+                    'target_revision': 1,
+                    'target_reason': 'STARTUP_PLAN_B_PROVED',
+                    'target_fact_sequence': frame['sequence'],
+                    'contract_id': contract,
+                    'direction': proved['direction'],
+                    'quantity': qty,
+                    'owned': qty,
+                    'entry_filled': qty,
+                    'legacy_owned': qty,
+                    'entry_notional': decimal_text(Decimal(proved['entry_avg']) * qty),
+                    'theory': proved['theory'],
+                    'cap': proved['theory'],
+                    'stop': proved['stop'],
+                    'profit': proved['profit'],
+                    'mode': 'ACTIVE',
+                    'order_ms': proved['entry_ms'],
+                    'submitted_at': proved['entry_at'],
+                    'context_at': proved['entry_at'],
+                    'children': [],
+                    'entry_stopped': True,
+                    'preserve_open_on_stop': False,
+                    'entry_slip_checked': True,
+                    'inferred_from_startup': True,
+                    'awaiting_start_arm': True,
+                    'peak': proved['peak'],
+                    'protected': bool(proved['protected']),
+                    'half_stage': int(proved['half_stage']),
+                    'exit_target': None,
+                    'open_day': day,
+                    'fills': [],
+                    'entry_kind': 'STARTUP_PLAN_B_PROVED',
+                    'multiplier': market.get('multiplier'),
+                }
+                if self._sdk_port is not None and market.get('multiplier') is not None:
+                    position['sdk_multiplier'] = market['multiplier']
+                row['position'] = position
+            self._diag().emit(
+                'STARTUP_TARGET_INFERENCE',
+                contract_id=contract,
+                trading_day=day,
+                actual_long=res['actual_long'],
+                actual_short=res['actual_short'],
+                target_long=res['target_long'],
+                target_short=res['target_short'],
+                target_count=res['target_count'],
+                day_stop=res['day_stop'],
+                reason=res['reason'],
+            )
+        state['startup_inference'] = inferred
+        state['startup_inferred'] = True
+
+    def _sync_disarmed_inferred_positions(self, state, frame):
+        market_rows = {m['contract_id']: m for m in frame['market']}
+        inferred = state.setdefault('startup_inference', {})
+        for contract, row in state['symbols'].items():
+            pos = row.get('position')
+            if pos is None or not pos.get('awaiting_start_arm') or pos.get('children'):
+                continue
+            market = market_rows.get(contract) or {}
+            own_key = 'long_qty' if pos['direction'] == 'LONG' else 'short_qty'
+            actual_own = int(market.get(own_key) or 0)
+            if actual_own <= 0:
+                row['position'] = None
+                row.pop('ownership_conflict', None)
+                if contract in inferred:
+                    inferred[contract] = dict(inferred[contract], target_long=0, target_short=0, has_proved_position=False)
+                continue
+            if actual_own < pos['owned']:
+                avg_px = Decimal(pos['entry_notional']) / Decimal(pos['entry_filled']) if pos.get('entry_filled') else Decimal(pos['theory'])
+                pos.update(
+                    owned=actual_own,
+                    legacy_owned=actual_own,
+                    quantity=actual_own,
+                    entry_filled=actual_own,
+                    entry_notional=decimal_text(avg_px * actual_own),
+                )
+                row.pop('ownership_conflict', None)
+            # Read-only incremental protection review during DISARMED wait so that
+            # price moves before ARM update peak/protected/half_stage/exit status
+            # without emitting any order or cancel effects.
+            ticks = market.get('ticks') or ()
+            tick = market.get('tick') or (ticks[-1] if ticks else None)
+            spec = self._symbols.get(contract)
+            if tick is not None and spec is not None and price_value(tick.get('last')) is not None:
+                sim_pos = {
+                    'direction': pos['direction'],
+                    'theory': pos['theory'],
+                    'stop': pos['stop'],
+                    'profit': pos['profit'],
+                    'owned': pos['owned'],
+                    'peak': pos.get('peak', '0'),
+                    'protected': bool(pos.get('protected', False)),
+                    'half_stage': int(pos.get('half_stage', 0)),
+                    'exit_target': None,
+                }
+                sim_pos, events = protect(sim_pos, tick, self._trade, spec)
+                pos['peak'] = sim_pos['peak']
+                pos['protected'] = bool(sim_pos['protected'])
+                pos['half_stage'] = int(sim_pos['half_stage'])
+                exited = False
+                for ev in events:
+                    if ev.get('remaining') == 0:
+                        row['position'] = None
+                        row.pop('ownership_conflict', None)
+                        reason = ev.get('reason')
+                        if (
+                            (reason == 'TAKE_PROFIT' and bool(self._trade.get('stop_day_on_profit', True)))
+                            or (reason == 'TRAILING_STOP' and bool(self._trade.get('stop_day_on_trailing')))
+                            or (reason == 'PROTECTED_FLOOR' and bool(self._trade.get('protect_stop_day')))
+                        ):
+                            row['day_stop'] = True
+                            row['day_stop_reason'] = reason
+                        if contract in inferred:
+                            inferred[contract] = dict(
+                                inferred[contract],
+                                target_long=0,
+                                target_short=0,
+                                has_proved_position=False,
+                                reason='PROVED_SHOULD_HAVE_EXITED',
+                            )
+                        exited = True
+                        break
+                    if 'remaining' in ev and int(ev['remaining']) < pos['owned']:
+                        new_qty = max(0, int(ev['remaining']))
+                        if new_qty == 0:
+                            row['position'] = None
+                            exited = True
+                            break
+                        avg_px = Decimal(pos['entry_notional']) / Decimal(pos['entry_filled']) if pos.get('entry_filled') else Decimal(pos['theory'])
+                        pos.update(
+                            owned=new_qty,
+                            legacy_owned=new_qty,
+                            quantity=new_qty,
+                            entry_filled=new_qty,
+                            entry_notional=decimal_text(avg_px * new_qty),
+                        )
+                if not exited and contract in inferred:
+                    t_long = pos['owned'] if pos['direction'] == 'LONG' else 0
+                    t_short = pos['owned'] if pos['direction'] == 'SHORT' else 0
+                    inferred[contract] = dict(
+                        inferred[contract],
+                        target_long=t_long,
+                        target_short=t_short,
+                        has_proved_position=True,
+                    )
+
+    @staticmethod
+    def _compute_convergence_preview(state, configured_markets, unconfigured_markets, non_strategy_orders,
+                                     *, wall_iso=None, clock_unverified=False):
+        ext_contracts = {o['contract_id'] for o in (non_strategy_orders or ())}
+        all_orders = list((state.get('orders') or {}).values())
+        preview = {}
+        for cid in sorted(configured_markets):
+            m = configured_markets[cid]
+            perm = m.get('market_permission') or infer_offline_market_permission(
+                m, wall_iso, clock_unverified=clock_unverified)
+            pos = state['symbols'][cid]['position']
+            pos_orders = (
+                [state['orders'][oid] for oid in pos.get('children', ()) if oid in state.get('orders', {})]
+                if pos is not None else ()
+            )
+            t_long, t_short = effective_position_target(pos, orders=pos_orders)
+            a_long = int(m.get('long_qty') or 0)
+            a_short = int(m.get('short_qty') or 0)
+            ex_long = max(0, a_long - t_long)
+            ex_short = max(0, a_short - t_short)
+            def_long = max(0, t_long - a_long)
+            def_short = max(0, t_short - a_short)
+            pending = contract_pending_summary(all_orders, cid)
+            has_ext = cid in ext_contracts
+            if m.get('position_known') is False:
+                st_name = 'DEFERRED_FACTS_INCOMPLETE'
+                st_wait = 'POSITION_FACTS_UNAVAILABLE'
+            elif ex_long or ex_short or has_ext:
+                st_name = 'PREVIEW_NEEDS_CONVERGENCE'
+                st_wait = perm.get('wait_reason')
+            elif def_long or def_short or pending['open_long'] or pending['open_short']:
+                st_name = 'OPENING' if pending['open_long'] or pending['open_short'] else 'PREVIEW_NEEDS_CONVERGENCE'
+                st_wait = perm.get('wait_reason')
+            elif pending['close_long'] or pending['close_short']:
+                st_name = 'CONVERGING_FILL_PENDING'
+                st_wait = None
+            else:
+                st_name = 'ALIGNED'
+                st_wait = None
+            preview[cid] = {
+                'configured': True,
+                'status': st_name,
+                'wait_reason': st_wait,
+                'failure_count': 0,
+                'actual_long': a_long,
+                'actual_short': a_short,
+                'target_long': t_long,
+                'target_short': t_short,
+                'excess_long': ex_long,
+                'excess_short': ex_short,
+                'deficit_long': def_long,
+                'deficit_short': def_short,
+                'pending_open_long': pending['open_long'],
+                'pending_open_short': pending['open_short'],
+                'pending_close_long': pending['close_long'],
+                'pending_close_short': pending['close_short'],
+                'market_phase': perm.get('market_phase'),
+                'evidence_state': perm.get('evidence_state'),
+                'status_source': perm.get('status_source'),
+                'continuous_matching': bool(perm.get('continuous_matching')),
+                'can_open': bool(perm.get('can_open')),
+                'can_close': bool(perm.get('can_close')),
+                'can_cancel': bool(perm.get('can_cancel')),
+            }
+        for m in sorted(unconfigured_markets, key=lambda item: item['contract_id']):
+            cid = m['contract_id']
+            perm = m.get('market_permission') or infer_offline_market_permission(
+                m, wall_iso, clock_unverified=clock_unverified)
+            a_long = int(m.get('long_qty') or 0)
+            a_short = int(m.get('short_qty') or 0)
+            pending = contract_pending_summary(all_orders, cid)
+            has_ext = cid in ext_contracts
+            if m.get('position_known') is False:
+                st_name = 'DEFERRED_FACTS_INCOMPLETE'
+                st_wait = 'POSITION_FACTS_UNAVAILABLE'
+            elif a_long or a_short or has_ext:
+                st_name = 'PREVIEW_NEEDS_CONVERGENCE'
+                st_wait = perm.get('wait_reason')
+            elif pending['total_pending']:
+                st_name = 'CONVERGING_FILL_PENDING'
+                st_wait = None
+            else:
+                st_name = 'ALIGNED'
+                st_wait = None
+            preview[cid] = {
+                'configured': False,
+                'status': st_name,
+                'wait_reason': st_wait,
+                'failure_count': 0,
+                'actual_long': a_long,
+                'actual_short': a_short,
+                'target_long': 0,
+                'target_short': 0,
+                'excess_long': a_long,
+                'excess_short': a_short,
+                'deficit_long': 0,
+                'deficit_short': 0,
+                'pending_open_long': pending['open_long'],
+                'pending_open_short': pending['open_short'],
+                'pending_close_long': pending['close_long'],
+                'pending_close_short': pending['close_short'],
+                'market_phase': perm.get('market_phase'),
+                'evidence_state': perm.get('evidence_state'),
+                'status_source': perm.get('status_source'),
+                'continuous_matching': bool(perm.get('continuous_matching')),
+                'can_open': bool(perm.get('can_open')),
+                'can_close': bool(perm.get('can_close')),
+                'can_cancel': bool(perm.get('can_cancel')),
+            }
+        return preview
+
+    def _emit_convergence_diagnostics(self, statuses, events):
+        diag = self._diag()
+        deferred_active = set()
+        for ev in events:
+            if ev['event'] == 'CONVERGENCE_ACTION':
+                payload = {k: v for k, v in ev.items() if k != 'event'}
+                diag.emit('CONVERGENCE_ACTION', **payload)
+            elif ev['event'] == 'CONVERGENCE_DEFERRED':
+                key = ('convergence_defer', ev['contract_id'], ev.get('side', 'ALL'))
+                deferred_active.add(key)
+                diag.observe_block(
+                    key,
+                    active=True,
+                    contract_id=ev['contract_id'],
+                    side=ev.get('side'),
+                    reason=ev['reason'],
+                    excess_long=ev.get('excess_long'),
+                    excess_short=ev.get('excess_short'),
+                    excess_qty=ev.get('excess_qty'),
+                    needed_qty=ev.get('needed'),
+                    reserved_qty=ev.get('reserved_qty'),
+                )
+        for cid, st in statuses.items():
+            if not str(st.get('status', '')).startswith('DEFERRED_') and st.get('status') != 'CANCELLING_NON_STRATEGY_ORDERS':
+                for side in ('ALL', 'LONG', 'SHORT'):
+                    key = ('convergence_defer', cid, side)
+                    if key not in deferred_active:
+                        diag.observe_block(key, active=False, contract_id=cid)
