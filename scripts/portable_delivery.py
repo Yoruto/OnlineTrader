@@ -209,6 +209,17 @@ def apply_update_source(bundle, *, version=None, host=None, project_id=None, cha
 
 
 def prepare_update_payload(bundle, version):
+    build_metadata = {}
+    base_manifest = bundle / 'base-build-manifest.json'
+    if base_manifest.is_file():
+        try:
+            loaded = json.loads(base_manifest.read_text(encoding='utf-8-sig'))
+        except (OSError, UnicodeError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict):
+            for key in ('git_sha', 'git_dirty', 'built_at_utc', 'architecture', 'include_algo_execution', 'ctp_md_supported'):
+                if key in loaded and loaded[key] is not None:
+                    build_metadata[key] = loaded[key]
     for rel in (
         'OnlineTrader.ini',
         'update-source.json',
@@ -233,14 +244,16 @@ def prepare_update_payload(bundle, version):
             or any(path.name.casefold() == BASELINE_RESOURCE.casefold() for path in bundle.rglob('*'))):
         raise ValueError('Update payload must contain the DSV approval with no historical trading preset.')
     marker = bundle / PAYLOAD_MARKER
+    payload_document = {
+        'schema_version': PAYLOAD_SCHEMA,
+        'version': version,
+        'standalone': False,
+        'requires_managed_root': True,
+        **build_metadata,
+    }
     marker.write_text(
         json.dumps(
-            {
-                'schema_version': PAYLOAD_SCHEMA,
-                'version': version,
-                'standalone': False,
-                'requires_managed_root': True,
-            },
+            payload_document,
             ensure_ascii=False,
             indent=2,
         ) + '\n',

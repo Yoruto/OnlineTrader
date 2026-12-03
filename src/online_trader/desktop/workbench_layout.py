@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from online_trader import __version__
+from online_trader.build_identity import format_about_text, read_build_identity
 from online_trader.accounts import AccountStore
 from online_trader.configuration.dsv import DsvProfile
 from online_trader.configuration.symbol_csv import PRODUCT_NAMES
@@ -529,8 +530,12 @@ class WorkbenchLayout:
         bar.setSpacing(8)
         brand = QLabel('OnlineTrader', objectName='brand')
         bar.addWidget(brand)
+        identity = read_build_identity(
+            getattr(self.window, 'resolve_runtime_root', lambda: None)(),
+        )
+        version_suffix = f' ({identity.git_short_sha})' if identity.git_short_sha else ''
         version = QLabel(f'v{__version__}', objectName='brandVersion')
-        version.setToolTip(f'OnlineTrader {__version__}')
+        version.setToolTip(f'OnlineTrader {__version__}{version_suffix}')
         bar.addWidget(version)
         self.toolbar_account = QPushButton('账户 · —', objectName='workspaceAccount')
         self.toolbar_account.clicked.connect(self.show_account_settings)
@@ -545,6 +550,7 @@ class WorkbenchLayout:
             bar.addWidget(label)
             self.toolbar_status.append((dot, label))
         bar.addStretch(1)
+        bar.addWidget(button('关于', self.show_about))
         bar.addWidget(button('快捷键', self.shortcuts))
         shell.addWidget(header)
         actions = QHBoxLayout()
@@ -1420,6 +1426,7 @@ class WorkbenchLayout:
             recover=self.window.force_recover_workbench,
             fit_screen=self.fit_current_screen,
             show_license=self.show_license_status,
+            show_about=self.show_about,
             set_candles_visible=self.set_candles_visible,
             set_equity_visible=self.equity_display.set_visible,
         )
@@ -1467,6 +1474,11 @@ class WorkbenchLayout:
         y = max(available.top(), min(frame.top(), available.bottom() - frame.height() + 1))
         window.move(x, y)
         window.save_window_geometry()
+
+    def show_about(self):
+        runtime_root = getattr(self.window, 'resolve_runtime_root', lambda: None)()
+        identity = read_build_identity(runtime_root)
+        QMessageBox.information(self.window, '关于 OnlineTrader', format_about_text(identity))
 
     def show_license_status(self):
         from online_trader.desktop.entrypoint import license_status_text

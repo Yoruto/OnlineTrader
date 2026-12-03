@@ -18,6 +18,7 @@ from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from online_trader import __version__
+from online_trader.build_identity import read_build_identity
 from online_trader.configuration.files import publish_new_bytes, publish_replace_bytes
 from online_trader.contracts.codec import canonical_bytes, strict_loads
 from online_trader.diagnostics.backend import (
@@ -797,6 +798,7 @@ def _write_bundle(runtime_root: Path, request: dict):
         if not request["clean_shutdown"]:
             capture_status = "PARTIAL" if valid_evidence else "FAILED"
         content_sha = hashlib.sha256(canonical_bytes(member_hashes)).hexdigest()
+        build_identity = read_build_identity(runtime_root).to_dict()
         manifest = {
             "schema_version": MANIFEST_SCHEMA,
             "diagnostic_protocol": "1",
@@ -805,6 +807,7 @@ def _write_bundle(runtime_root: Path, request: dict):
             "trigger_key": request.get("trigger_key"),
             "application_version": __version__,
             "build_manifest_hash": _build_manifest_hash(runtime_root),
+            "build_identity": build_identity,
             "coverage_start": coverage_start,
             "coverage_end": coverage_end,
             "coverage_semantics": "OBSERVED_EVENTS",
@@ -842,6 +845,7 @@ def _write_bundle(runtime_root: Path, request: dict):
         environment = {
             "schema_version": "ONLINE_TRADER_DIAGNOSTIC_ENVIRONMENT/1",
             "application_version": __version__,
+            "build_identity": build_identity,
             "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
             "platform": sys.platform,
         }

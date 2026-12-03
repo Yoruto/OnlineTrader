@@ -133,6 +133,7 @@ class AccountSettingsPanel:
         recover: Callable[[], None],
         fit_screen: Callable[[], None],
         show_license: Callable[[], None],
+        show_about: Callable[[], None] | None = None,
         set_candles_visible: Callable[[bool], None],
         set_equity_visible: Callable[[bool], None],
     ) -> None:
@@ -145,7 +146,10 @@ class AccountSettingsPanel:
         appearance = group('界面偏好', layout)
         appearance.addWidget(tray_preference)
         appearance.addLayout(row(QLabel('字号'), self.font_size, button('按屏幕自适应', fit_screen)))
-        appearance.addWidget(button('授权状态', show_license))
+        if show_about is not None:
+            appearance.addLayout(row(button('关于 OnlineTrader', show_about), button('授权状态', show_license)))
+        else:
+            appearance.addWidget(button('授权状态', show_license))
         for title, key, default, set_visible in (
             ('显示 K 线图', 'show_candles', False, set_candles_visible),
             (

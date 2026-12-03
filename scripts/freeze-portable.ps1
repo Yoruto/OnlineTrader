@@ -75,7 +75,20 @@ try {
     $logText = Get-Content -Raw -LiteralPath $buildLog
     $analysisRebuilt = $logText -match '(?im)Building Analysis|Building because .*changed|Analysis-00\.toc is non existent'
     $cacheStatus = if ($BuildMode -eq 'ReleaseClean') { 'FORCED_CLEAN' } elseif (-not $analysisBefore) { 'COLD' } elseif ($analysisRebuilt) { 'SOURCE_INVALIDATED' } else { 'WARM_HIT' }
-    @{schema_version='ONLINE_TRADER_BASE_BUILD/1'; version=$version; build_mode=$BuildMode; include_algo_execution=$includeAlgo; cache_key=$fingerprintText; cache_status=$cacheStatus; duration_seconds=[Math]::Round($stopwatch.Elapsed.TotalSeconds,3); deliverable=$false} | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $bundle 'base-build-manifest.json')
+    $gitSha = $null
+    $gitDirty = $null
+    try {
+        $shaOut = (& git -C $project rev-parse HEAD 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $shaOut -match '^[0-9a-fA-F]{7,40}$') {
+            $gitSha = $shaOut.ToLowerInvariant()
+            $statusOut = (& git -C $project status --porcelain 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0) { $gitDirty = [bool]$statusOut }
+        }
+    } catch { }
+    $ctpFlag = (& $interpreter -I -c "import importlib.util; print('1' if importlib.util.find_spec('openctp_ctp') is not None else '0')" 2>$null | Out-String).Trim()
+    $ctpMdSupported = ($LASTEXITCODE -eq 0 -and $ctpFlag -eq '1')
+    $builtAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    @{schema_version='ONLINE_TRADER_BASE_BUILD/1'; version=$version; git_sha=$gitSha; git_dirty=$gitDirty; built_at_utc=$builtAtUtc; architecture='Standalone'; build_mode=$BuildMode; include_algo_execution=$includeAlgo; ctp_md_supported=$ctpMdSupported; cache_key=$fingerprintText; cache_status=$cacheStatus; duration_seconds=[Math]::Round($stopwatch.Elapsed.TotalSeconds,3); deliverable=$false} | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $bundle 'base-build-manifest.json')
     Move-Item -LiteralPath $bundle -Destination $destination
     if ($PerformanceReport) {
         $reportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PerformanceReport)
