@@ -139,6 +139,31 @@ class BrokerTradeFactRecord(TypedDict):
     source_time_ns: str
 
 
+class PreparedEffectRecord(TypedDict):
+    """Typed view of an execution effect committed to ``Journal.prepare`` before dispatch."""
+
+    id: str
+    kind: Literal['SEND', 'CANCEL']
+    child_order_id: str
+    contract_id: str
+    account_key: str
+    provider: str
+    trading_day: str
+    quantity: NotRequired[int]
+    limit_price: NotRequired[str]
+    native_offset: NotRequired[str]
+    direction: NotRequired[str]
+    price_intent: NotRequired[str]
+    order_source: NotRequired[str]
+    native_order_id: NotRequired[str]
+    reason: NotRequired[str]
+    cancel_attempt: NotRequired[int]
+    cancel_seq: NotRequired[int]
+    external_order: NotRequired[bool]
+    throttle_mono_s: NotRequired[str]
+    requested_wall_time: NotRequired[str]
+
+
 @dataclass(frozen=True, slots=True)
 class PositionBuckets:
     """Immutable broker-proved position bucket capacities for one contract side."""
