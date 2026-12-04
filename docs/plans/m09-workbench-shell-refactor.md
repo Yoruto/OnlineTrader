@@ -1,6 +1,6 @@
 # M09：Trading Workbench 壳层职责拆分方案
 
-> **状态**：`PLANNED`（规划已定稿，待授权执行）
+> **状态**：`WAVES_0_TO_4_COMPLETED`（`1fc9ec1`：`workbench.py` 已由 3,134 行降至 1,048 行，拆出 `workbench_shell/{host,maintenance,commands,runtime_bridge,session_tools}.py` 并加入 `static_gate.py` 边界守卫；16 个 Workbench/桌面回归单测模块 217/217 PASS；Wave 5 `workbench_layout.py` 薄壳整理按需推进）
 > **归属**：[medium-term-architecture-optimization.md](medium-term-architecture-optimization.md) M09
 > **前置背景**：[workbench-componentization.md](workbench-componentization.md) 已将页面组件拆入 `desktop/workbench_ui/`，但壳层主体仍高度集中。
 > **现行合同约束**：[AGENTS.md](../../AGENTS.md)、[workbench.md](../workbench.md)、[runtime.md](../runtime.md)、[scripts/static_gate.py](../../scripts/static_gate.py)

@@ -1,6 +1,6 @@
 # 中期优化方案：核心架构与复杂度治理
 
-> **状态**：`IN_PROGRESS`（2 / 9 项已完成：M01 与 M03 均已完成职责拆分并通过 `Runtime` 922/922、`Trading` 1278/1278 及 pre-M03 黄金差分基线验证；M02 调整为随重构边界按需渐进类型化；M05 差分保护网已升级至 `ONLINE_TRADER_DIFF_BASELINE/2`；已补立项 M09 工作台壳层拆分）
+> **状态**：`IN_PROGRESS`（3 / 9 项已完成主体拆分：M01、M03 与 M09 Wave 0–4 均已落地验证；M02 调整为随重构边界按需渐进类型化；M05 差分保护网已升级至 `ONLINE_TRADER_DIFF_BASELINE/2`）
 > **基线**：`0.1.0.dev51`（`4b397a0`，`main` 分支）
 > **前置阶段**：建议在 [short-term-stabilization.md](short-term-stabilization.md) 完成并产出稳定候选版本后启动
 > **默认执行路径**：Standalone Trading Runtime（红线与约束见 [AGENTS.md](../../AGENTS.md)、[architecture.md](../architecture.md)、[runtime.md](../runtime.md)）
@@ -32,7 +32,7 @@
 | M06 | 性能与资源治理 | P1 | 2～4 天 | S04 性能基线 | `[ ]` 待开始 |
 | M07 | 产品体验与交易可解释性 | P1 | 3～5 天 | S06（复用只读投影与诊断） | `[ ]` 待开始 |
 | M08 | 软件更新与交付安全深化 | P1 | 1～3 天 | S05 构建清单与版本治理 | `[ ]` 待开始 |
-| M09 | Workbench 壳层职责拆分 | P1 | 3～5 天 | S06 + M05 无头 Qt 保护网 | `[ ]` 已规划（详见 [m09-workbench-shell-refactor.md](m09-workbench-shell-refactor.md)） |
+| M09 | Workbench 壳层职责拆分 | P1 | 3～5 天 | S06 + M05 无头 Qt 保护网 | `[~]` Wave 0–4 已完成（`1fc9ec1`，`workbench.py` 3,134→1,048 行，16 个桌面回归模块 217/217 PASS；Wave 5 `workbench_layout.py` 整理待定，详见 [m09-workbench-shell-refactor.md](m09-workbench-shell-refactor.md)） |
 
 ```mermaid
 flowchart LR
