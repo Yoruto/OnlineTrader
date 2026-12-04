@@ -40,6 +40,7 @@ class SymbolEditorDialog(QDialog):
         self.result_profile = self.result_symbol = None
         self._catalog_loader = catalog_loader
         self._catalog_loading = False
+        self._catalog_error: str | None = None
         self._contract_catalog = None if contract_catalog is None else tuple(filter_active_contracts(contract_catalog))
         rows = form_values(profile)['symbols']
         if symbol_row is not None and not 0 <= symbol_row < len(rows):
@@ -75,8 +76,20 @@ class SymbolEditorDialog(QDialog):
         identity.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         field('code', '合约代码 *', source['code'], identity, '例如 cu2701、铜2701 或 SHFE.cu2701')
         self.contract_hint = QLabel('填写具体月份的合约，名称会自动补全。'); self.contract_hint.setWordWrap(True)
-        self.contract_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.contract_hint.setStyleSheet('color: #63738a;'); identity.addRow('', self.contract_hint)
+        self.contract_hint.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.contract_hint.setStyleSheet('color: #63738a;')
+        self.retry_catalog_button = QPushButton('重试加载')
+        self.retry_catalog_button.setObjectName('symbol_retry_catalog')
+        self.retry_catalog_button.setAccessibleName('重试加载合约目录')
+        self.retry_catalog_button.setAutoDefault(False)
+        self.retry_catalog_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.retry_catalog_button.hide()
+        hint_layout = QHBoxLayout()
+        hint_layout.setContentsMargins(0, 0, 0, 0)
+        hint_layout.setSpacing(8)
+        hint_layout.addWidget(self.contract_hint, 1)
+        hint_layout.addWidget(self.retry_catalog_button, 0, Qt.AlignTop)
+        identity.addRow('', hint_layout)
         self.suggestion_list = QListWidget()
         self.suggestion_list.setObjectName('symbol_contract_suggestions')
         self.suggestion_list.setAccessibleName('匹配合约列表')
@@ -137,6 +150,7 @@ class SymbolEditorDialog(QDialog):
         self.cancel_button.clicked.connect(self.reject); self.confirm_button.clicked.connect(self.validate_symbol)
         self._auto_name = ''
         self._suggestion_codes = []
+        self.retry_catalog_button.clicked.connect(self.start_catalog_load)
         self.suggestion_list.itemClicked.connect(self._on_suggestion_selected)
         self.suggestion_list.itemActivated.connect(self._on_suggestion_selected)
         self.fields['code'].textChanged.connect(self._on_code_changed)
@@ -150,10 +164,25 @@ class SymbolEditorDialog(QDialog):
         self.more_body.setVisible(checked)
         self.more_button.setText('更多设置 ▾' if checked else '更多设置 ▸')
 
+    def _catalog_error_hint(self) -> str:
+        code = self._catalog_error or 'E_CONTRACT_CATALOG'
+        return f'合约目录加载失败（{code}），请手动填写完整合约代码（例如 cu2701 或 SHFE.cu2701）。'
+
+    def _update_retry_catalog_button(self) -> None:
+        can_retry = (
+            self._catalog_loader is not None
+            and not self._catalog_loading
+            and self._contract_catalog is None
+            and self._catalog_error is not None
+        )
+        self.retry_catalog_button.setVisible(can_retry)
+
     def start_catalog_load(self):
-        if self._contract_catalog is not None or self._catalog_loader is None:
+        if self._contract_catalog is not None or self._catalog_loader is None or self._catalog_loading:
             return
         self._catalog_loading = True
+        self._catalog_error = None
+        self._update_retry_catalog_button()
         self.contract_hint.setText('正在加载可选期货合约；也可以直接输入完整合约代码。')
         try:
             started = self._catalog_loader()
@@ -165,16 +194,20 @@ class SymbolEditorDialog(QDialog):
     def set_contract_catalog(self, contracts):
         self._contract_catalog = None if contracts is None else tuple(filter_active_contracts(contracts))
         self._catalog_loading = False
+        self._catalog_error = None
+        self._update_retry_catalog_button()
         self._refresh_contract_suggestions(self.fields['code'].text())
 
     def set_contract_catalog_error(self, code):
         self._catalog_loading = False
+        self._catalog_error = str(code or 'E_CONTRACT_CATALOG')
+        self._update_retry_catalog_button()
         self._set_suggestions(())
         text = self.fields['code'].text().strip()
         try:
             resolve_contract(text)
         except TraderError:
-            self.contract_hint.setText(f'合约目录加载失败（{code}），请手动填写完整合约代码（例如 cu2701 或 SHFE.cu2701）。')
+            self.contract_hint.setText(self._catalog_error_hint())
 
     def _set_suggestions(self, matches):
         codes = list(matches[:MAX_CONTRACT_SUGGESTIONS])
@@ -231,13 +264,19 @@ class SymbolEditorDialog(QDialog):
             else:
                 self.contract_hint.setText('支持品种简称（如 ag、白银）从目录匹配，或直接输入完整代码。')
         else:
-            self.contract_hint.setText('合约目录未加载；请直接输入完整合约代码（例如 cu2701 或 SHFE.cu2701）。')
+            if self._catalog_error is not None:
+                self.contract_hint.setText(self._catalog_error_hint())
+            else:
+                self.contract_hint.setText('合约目录未加载；请直接输入完整合约代码（例如 cu2701 或 SHFE.cu2701）。')
 
     def _sync_contract(self):
         try: code = resolve_contract(self.fields['code'].text().strip())
         except TraderError:
             if not self._catalog_loading and self._contract_catalog is None:
-                self.contract_hint.setText('合约目录未加载；请直接输入完整合约代码（例如 cu2701 或 SHFE.cu2701）。')
+                if self._catalog_error is not None:
+                    self.contract_hint.setText(self._catalog_error_hint())
+                else:
+                    self.contract_hint.setText('合约目录未加载；请直接输入完整合约代码（例如 cu2701 或 SHFE.cu2701）。')
             return None
         name = PRODUCT_NAMES.get(re.sub(r'\d+$', '', code), '')
         self.contract_hint.setText('已识别：' + code)

@@ -94,6 +94,8 @@ class QuoteReferenceWorker(QThread):
         self.store, self.account_id, self.codes = store, account_id, codes
         self.catalog = catalog
         self.offset_query = offset_query
+        self.last_error_type: str | None = None
+        self.last_error_detail: str | None = None
 
     def run(self):
         from online_trader.runtime.startup_metadata import read_contract_catalog, read_startup_metadata
@@ -106,6 +108,8 @@ class QuoteReferenceWorker(QThread):
             else:
                 result = read_startup_metadata(self.store,self.account_id,self.codes,quote_preview=True)
         except (TraderError, OSError, ValueError) as error:
+            self.last_error_type = getattr(error, 'cause_type', None) or type(error).__name__
+            self.last_error_detail = getattr(error, 'cause_detail', None) or f'{type(error).__name__}: {error}'
             if not self.isInterruptionRequested():
                 self.failed.emit(getattr(error,'code','E_STARTUP_METADATA'))
         else:

@@ -1114,6 +1114,14 @@ class WorkbenchLayout:
         self.diagnostics.schedule_update()
 
     def reference_quotes_failed(self, kind: ReadKind, code: str) -> None:
+        record_failure = getattr(self.window, 'record_market_read_failure', None)
+        if callable(record_failure):
+            record_failure(
+                kind,
+                code,
+                cause_type=self.market_reads.last_error_type,
+                cause_detail=self.market_reads.last_error_detail,
+            )
         if kind == 'offset':
             self.parameters.offset_failed(code)
             return
@@ -1285,9 +1293,15 @@ class WorkbenchLayout:
     def load_manual_catalog(self):
         store, account_id = self.window.market_account_source()
         if self.market_reads.busy:
+            record_failure = getattr(self.window, 'record_market_read_failure', None)
+            if callable(record_failure):
+                record_failure('catalog', 'E_BUSY')
             self.parameters.set_contract_catalog_error('E_BUSY')
             return False
         if account_id is None or store is None:
+            record_failure = getattr(self.window, 'record_market_read_failure', None)
+            if callable(record_failure):
+                record_failure('catalog', 'E_ACCOUNT')
             self.manual.set_catalog_status('请先选择提供行情的模拟账号')
             self.parameters.set_contract_catalog_error('E_ACCOUNT')
             return False

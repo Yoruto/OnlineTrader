@@ -14,6 +14,36 @@ $launcherLog = Join-Path $launcherDirectory 'launcher.log'
 $stdoutLog = Join-Path $launcherDirectory 'workbench.stdout.log'
 $stderrLog = Join-Path $launcherDirectory 'workbench.stderr.log'
 
+function Format-ProcessArgument {
+    param([string]$Value)
+
+    if ($null -eq $Value -or $Value.Length -eq 0) {
+        return '""'
+    }
+    if ($Value -notmatch '[\s"]') {
+        return $Value
+    }
+    $escaped = $Value -replace '(\\*)"', '$1$1\"'
+    $escaped = $escaped -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+
+function Resolve-LaunchLogPath {
+    param(
+        [string]$PrimaryPath,
+        [string]$FallbackName
+    )
+
+    try {
+        $stream = [IO.File]::Open($PrimaryPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        $stream.Close()
+        return $PrimaryPath
+    }
+    catch [IO.IOException] {
+        return (Join-Path (Split-Path -Parent $PrimaryPath) $FallbackName)
+    }
+}
+
 function Write-LauncherLog {
     param([string]$Message)
     $stamp = [DateTimeOffset]::Now.ToString('yyyy-MM-ddTHH:mm:ss.fffzzz')
@@ -195,11 +225,18 @@ try {
     if ($Account) {
         $launchArguments += @('--runtime-account', $Account)
     }
-    Set-Location -LiteralPath $projectRoot
-    & $pythonw @launchArguments 1>> $stdoutLog 2>> $stderrLog
-    $exitCode = $LASTEXITCODE
-    Write-LauncherLog "EXIT code=$exitCode"
-    exit $exitCode
+    $argumentString = ($launchArguments | ForEach-Object { Format-ProcessArgument $_ }) -join ' '
+    $launchStdoutLog = Resolve-LaunchLogPath -PrimaryPath $stdoutLog -FallbackName "workbench-activate-$PID.stdout.log"
+    $launchStderrLog = Resolve-LaunchLogPath -PrimaryPath $stderrLog -FallbackName "workbench-activate-$PID.stderr.log"
+    $started = Start-Process -FilePath $pythonw `
+        -ArgumentList $argumentString `
+        -WorkingDirectory $projectRoot `
+        -RedirectStandardOutput $launchStdoutLog `
+        -RedirectStandardError $launchStderrLog `
+        -WindowStyle Hidden `
+        -PassThru
+    Write-LauncherLog "LAUNCHED pid=$($started.Id)"
+    exit 0
 }
 catch {
     try {

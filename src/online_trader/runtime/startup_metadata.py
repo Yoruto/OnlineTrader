@@ -53,7 +53,11 @@ def _sdk_factory(auth, *, deadline, account=None):
             _error('启动需要已核验的行情组件。', 'E_DEPENDENCY')
     except PackageNotFoundError:
         _error('未找到启动所需行情组件。', 'E_DEPENDENCY')
-    from tqsdk import TqApi, TqAuth, TqSim
+    from contextlib import redirect_stderr, redirect_stdout
+    import io
+
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        from tqsdk import TqApi, TqAuth, TqSim
 
     class ReadOnlyApi(TqApi):
         def wait_update(self, deadline=None, **kwargs):
@@ -284,8 +288,11 @@ def _read_market(credential_reference, read, *, timeout_seconds, sdk_factory):
         return result
     except TraderError:
         raise
-    except Exception:
-        _error('读取行情资料失败，请检查行情连接。')
+    except Exception as exc:
+        error = TraderError('E_STARTUP_METADATA', '读取行情资料失败，请检查行情连接。')
+        error.cause_type = type(exc).__name__
+        error.cause_detail = f'{type(exc).__name__}: {exc}'
+        raise error from None
     finally:
         secrets = auth = None
         if api is not None:

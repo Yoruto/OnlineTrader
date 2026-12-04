@@ -436,7 +436,8 @@ class WorkbenchWindow(StatusWindow):
             account_key = self.view.get('account_key')
             matched = next((row['account_id'] for row in state['accounts']
                             if row['account_key'] == account_key), None)
-            if matched is not None:
+            if matched is not None and matched != account_id:
+                store = PortableAccountStore(root, matched)
                 account_id = matched
         return store, account_id
 
@@ -2105,6 +2106,35 @@ class WorkbenchWindow(StatusWindow):
 
     def market_account_id(self) -> str | None:
         return self.market_account_source()[1]
+
+    def record_market_read_failure(
+        self,
+        kind: str,
+        code: str,
+        *,
+        cause_type: str | None = None,
+        cause_detail: str | None = None,
+    ) -> None:
+        if self._diagnostic_sink is None:
+            return
+        from online_trader.diagnostics.redaction import redact_text
+
+        error_code = code if isinstance(code, str) and code.startswith('E_') else 'E_MARKET_READ'
+        payload: dict[str, object] = {'read_kind': str(kind)}
+        if isinstance(cause_type, str) and cause_type:
+            payload['cause_type'] = redact_text(cause_type, max_len=64)
+        if isinstance(cause_detail, str) and cause_detail:
+            payload['cause_detail'] = redact_text(cause_detail, max_len=240)
+        self._diagnostic_sink.record(
+            'WORKBENCH_MARKET_READ_FAILED',
+            component='MARKET',
+            severity='WARNING',
+            priority='HIGH',
+            error_code=error_code,
+            runtime_boot_id=self._boot,
+            account_pseudonym=self._diagnostic_account_pseudonym,
+            payload=payload,
+        )
 
     def tray_preference(self) -> QCheckBox:
         return self._tray.preference_checkbox()

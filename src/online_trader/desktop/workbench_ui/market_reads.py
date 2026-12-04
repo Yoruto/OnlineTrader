@@ -36,6 +36,8 @@ class MarketReads(QObject):
         self._worker: QuoteReferenceWorker | None = None
         self._kind: ReadKind = 'reference'
         self._accept_result = False
+        self.last_error_type: str | None = None
+        self.last_error_detail: str | None = None
 
     @property
     def worker(self) -> QuoteReferenceWorker | None:
@@ -58,6 +60,8 @@ class MarketReads(QObject):
         if self._worker is not None or self._is_closing():
             raise TraderError('E_BUSY', '当前行情读取尚未结束')
         self._kind = 'offset' if offset_query is not None else 'catalog' if catalog else 'reference'
+        self.last_error_type = None
+        self.last_error_detail = None
         worker = QuoteReferenceWorker(store, account_id, codes, self, catalog=catalog, offset_query=offset_query)
         self._worker = worker
         self._accept_result = True
@@ -98,6 +102,9 @@ class MarketReads(QObject):
     @Slot(str)
     def _failed(self, code: str) -> None:
         if self._can_deliver():
+            worker = self._worker
+            self.last_error_type = getattr(worker, 'last_error_type', None)
+            self.last_error_detail = getattr(worker, 'last_error_detail', None)
             self._on_error(self._kind, code)
 
     @Slot()
