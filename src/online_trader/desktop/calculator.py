@@ -177,7 +177,7 @@ class OffsetCalculatorDialog(QDialog):
         except TraderError:
             self.error_label.setText("品种系数表未通过校验。请填写品种名到非负系数的JSON映射；原系数保留。"); return False
         self.base_profile = candidate; self.invalidate()
-        self.error_label.setText("系数已更新到计算器。请重新计算；应用所选结果时才会更新参数中心预览。")
+        self.error_label.setText('系数已更新。请重新计算，应用所选结果后可在策略参数中核对并保存。')
         return True
 
     def _choose_coefficients(self):

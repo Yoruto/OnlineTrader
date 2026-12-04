@@ -931,7 +931,7 @@ class WorkbenchWindow(StatusWindow):
         self._session_tools.open_session(timed_trigger=timed_trigger, now=now)
 
     def open_settings(self) -> None:
-        self.dashboard.parameters.open_parameters()
+        self.dashboard.show_parameters()
 
     def register_parameter_dialog(self, dialog: SettingsDialog) -> None:
         # Keep the StatusWindow inspection reference to the Workbench's dialog.

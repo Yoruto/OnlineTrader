@@ -402,7 +402,8 @@ class SettingsDialog(QDialog):
         if self._parameter_editor is not None:
             self._parameter_editor.set_contract_catalog_error(code)
 
-    def open_edit_preview(self, *, symbol_row=None, add_symbol=False, on_finished=None, apply_result=None, on_failed=None):
+    def open_edit_preview(self, *, symbol_row=None, add_symbol=False, on_finished=None, apply_result=None,
+                          on_failed=None, save_current_contract=False):
         """Open SymbolEditorDialog or ParameterEditorDialog non-blockingly via open()."""
         is_symbol = bool(add_symbol or symbol_row is not None)
         active = self._symbol_editor or self._parameter_editor
@@ -417,6 +418,7 @@ class SettingsDialog(QDialog):
                 self._profile,
                 parent,
                 symbol_row=None if add_symbol else symbol_row,
+                save_current_contract=save_current_contract,
                 contract_catalog=self._contract_catalog,
                 catalog_loader=self._contract_catalog_loader,
             )

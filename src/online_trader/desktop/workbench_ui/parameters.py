@@ -15,7 +15,9 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLabel,
+    QMenu,
     QMessageBox,
+    QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -92,7 +94,7 @@ class ParameterMarket:
 
 @dataclass(frozen=True, slots=True)
 class ParameterActions:
-    save: Callable[[DsvProfile], None]
+    save: Callable[[DsvProfile], bool]
     restore_startup: Callable[[DsvProfile], None]
     notify: Callable[[str], None]
     dialog_created: Callable[[SettingsDialog], None]
@@ -242,13 +244,6 @@ class ParameterWorkspace:
             self.offset_preview.setText('参数预览已更新，请重新计算偏移。')
         return candidate, False
 
-    def open_parameters(self) -> None:
-        self.sync_draft(update_calculator=True, create_dialog=True)
-        dialog = self.parameter_dialog()
-        dialog.show()
-        dialog.raise_()
-        dialog.activateWindow()
-
     def parameter_dialog(self) -> SettingsDialog:
         if self.dialog is None:
             dialog = SettingsDialog(
@@ -278,8 +273,17 @@ class ParameterWorkspace:
         directory = self.settings.value('template_directory', '', str)
         if directory and dialog.set_template_directory(directory):
             return True
+        return self.select_template_directory()
+
+    def select_template_directory(self) -> bool:
         directory = QFileDialog.getExistingDirectory(self._parent, '选择本地模板目录')
-        return bool(directory and dialog.set_template_directory(directory))
+        if not directory:
+            return False
+        dialog = self.parameter_dialog()
+        if dialog.set_template_directory(directory):
+            return True
+        QMessageBox.warning(self._parent, '选择模板目录', dialog.error_label.text())
+        return False
 
     def apply_selected_template(self):
         dialog = self.parameter_dialog()
@@ -300,7 +304,12 @@ class ParameterWorkspace:
         if not dialog.template_save_button.isEnabled() and not self.choose_template_store(dialog):
             return
         name, accepted = QInputDialog.getText(self._parent, '保存为模板', '模板名称')
-        if accepted and not dialog.save_template(name):
+        overwrite = self.template_picker.findText(name) >= 0
+        if accepted and overwrite and QMessageBox.question(
+            self._parent, '覆盖模板', f'用当前交易参数覆盖模板“{name}”？', QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        ) != QMessageBox.Yes:
+            return
+        if accepted and not dialog.save_template(name, overwrite=overwrite):
             QMessageBox.warning(self._parent, '保存为模板', dialog.error_label.text())
 
     def delete_selected_template(self):
@@ -438,7 +447,9 @@ class ParameterWorkspace:
             )
         if self._disk_config_error is not None:
             self.set_parameter_feedback(self._disk_config_error, error=True)
-        elif remote_changed and dirty:
+        elif remote_changed and dirty and (
+            dialog is None or dialog.profile.content_hash != remote.content_hash or self.has_unsaved_parameter_changes()
+        ):
             self.set_parameter_feedback(
                 '当前 Runtime 运行配置已更新，本地仍有未保存草稿；若直接保存将覆盖新运行配置。',
                 error=True,
@@ -608,8 +619,8 @@ class ParameterWorkspace:
         panel.apply_template_requested.connect(self.apply_selected_template)
         panel.save_template_requested.connect(self.save_parameter_template)
         panel.delete_template_requested.connect(self.delete_selected_template)
-        panel.open_center_requested.connect(self.open_parameters)
-        panel.import_dsv_requested.connect(self.import_dsv_into_parameters)
+        panel.template_directory_requested.connect(self.select_template_directory)
+        panel.import_file_requested.connect(self.import_parameters_from_file)
         panel.export_file_requested.connect(self.export_parameters_to_file)
         panel.timed_start_requested.connect(arrange_timed_start)
         panel.draft_committed.connect(lambda: self.sync_draft(update_calculator=True, create_dialog=False))
@@ -668,15 +679,22 @@ class ParameterWorkspace:
         self.render_parameters(self.profile)
         self.set_parameter_feedback('已撤销未保存修改，恢复为当前运行配置。')
 
-    def import_dsv_into_parameters(self):
+    def import_parameters_from_file(self):
         path, _ = QFileDialog.getOpenFileName(
-            self._parent, '导入原版 DSV 配置文件', str(self.dsv_config or ''), 'JSON (*.json)'
+            self._parent, '导入 OnlineTrader 业务参数', '', 'JSON (*.json)'
         )
         if not path:
             return
         dialog = self.parameter_dialog()
-        if not dialog.import_file(path, source_kind='dsv'):
-            QMessageBox.warning(self._parent, '导入原版 DSV 配置', dialog.error_label.text())
+        baseline = self.saved_next_boot_profile or self.profile
+        if dialog.profile.content_hash != baseline.content_hash or self.has_unsaved_parameter_changes():
+            if QMessageBox.question(
+                self._parent, '替换参数草稿', '用导入文件替换当前未保存的修改？',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
+        if not dialog.import_file(path, source_kind='settings'):
+            QMessageBox.warning(self._parent, '导入 OnlineTrader 业务参数', dialog.error_label.text())
             return
         self.set_parameter_feedback('已导入到编辑区（尚未生效），核对后请点击「保存并生效」。')
 
@@ -689,7 +707,7 @@ class ParameterWorkspace:
                 return
             dialog.set_preview_profile(candidate, emit_signal=False)
         path, _ = QFileDialog.getSaveFileName(
-            self._parent, '导出业务参数', 'dsv-business-settings.json', 'JSON (*.json)'
+            self._parent, '导出业务参数', 'OnlineTrader-business-settings.json', 'JSON (*.json)'
         )
         if path:
             if not dialog.export_file(path):
@@ -717,7 +735,7 @@ class ParameterWorkspace:
         status_row.addWidget(button('查看执行参数', show_execution))
         contracts.addLayout(status_row)
         contracts.addWidget(self.symbol_feedback_label)
-        if not self._paired:
+        if not self._paired and not self._runtime_mode:
             dsv_buttons = [
                 button('重读 DSV 参数', lambda: self.reload_dsv_parameters()),
                 button('选择 DSV 配置', self.choose_dsv_parameters),
@@ -726,6 +744,9 @@ class ParameterWorkspace:
                 self.quote_reference_button = button('订阅行情（新主力）', subscribe_quotes)
                 dsv_buttons.append(self.quote_reference_button)
             contracts.addLayout(row(*dsv_buttons))
+        elif not self._paired and can_subscribe:
+            self.quote_reference_button = button('订阅行情（新主力）', subscribe_quotes)
+            contracts.addWidget(self.quote_reference_button, alignment=Qt.AlignLeft)
         self.symbol_grid = table(
             [
                 '品种名',
@@ -750,14 +771,18 @@ class ParameterWorkspace:
         self.symbol_grid.setMinimumHeight(140)
         contracts.addWidget(self.symbol_grid, 1)
         self.symbol_grid.itemDoubleClicked.connect(lambda _: QTimer.singleShot(0, self.edit_selected_symbol))
+        import_button = QPushButton('导入合约清单')
+        import_menu = QMenu(import_button)
+        import_menu.addAction('替换清单…', self.import_symbols_preview)
+        import_menu.addAction('合并到清单…', lambda: self.import_symbols_preview(mode='merge'))
+        import_button.setMenu(import_menu)
         actions = row(
-            button('添加品种', self.add_symbol),
-            button('编辑选中', self.edit_selected_symbol),
+            button('添加合约', self.add_symbol),
+            button('编辑合约参数', self.edit_selected_symbol),
             button('删除选中', self.remove_selected_symbols),
-            button('导入Excel', self.import_symbols_preview),
+            import_button,
             button('导出Excel', self.export_symbols_preview),
             button('清空列表', lambda: self.remove_selected_symbols(all_symbols=True)),
-            button('参数中心', self.open_parameters),
             button('换月预览', self.stage_selected_rollover),
         )
         symbol_save = button('保存参数', self.export_parameters_preview)
@@ -925,7 +950,7 @@ class ParameterWorkspace:
                     'DSV 参数已变化，请核对品种和交易参数后重新启动。已有本地编辑时，请先重读 DSV 参数。',
                 )
         elif self.require_reviewed_profile and not self._paired and not edited:
-            raise TraderError('E_DSV_PROFILE', '请先选择本机 DSV 配置，或在参数中心导入已核对的业务参数。')
+            raise TraderError('E_DSV_PROFILE', '请先选择本机 DSV 配置，或在交易参数页导入已核对的业务参数。')
         return profile
 
     def render_rollover_status(self, markets: Mapping[str, ProjectionRecord]) -> None:
@@ -1041,6 +1066,13 @@ class ParameterWorkspace:
         if not applied:
             QMessageBox.warning(self._parent, '换月预览', '候选或参数预览已变化，请重新核对。')
 
+    def _parameter_binding(self) -> tuple:
+        view = self._get_view() or {}
+        return (
+            view.get('account_key'), view.get('kernel_boot_id'), view.get('configuration', {}).get('config_revision'),
+            self.profile.content_hash, self.saved_next_boot_hash,
+        )
+
     def _open_symbol_dialog_edit(self, *, symbol_row=None, add_symbol=False, on_applied=None):
         _, preserve = self.sync_draft(update_calculator=True, create_dialog=True)
         dialog = self.parameter_dialog()
@@ -1052,15 +1084,44 @@ class ParameterWorkspace:
 
         action_name = 'symbol_editor.add' if add_symbol else 'symbol_editor.edit'
         self._actions.record_context(last_action=action_name, active_dialog='SymbolEditorDialog')
+        binding = self._parameter_binding()
+        code = self.preview_symbols[symbol_row]['code'] if symbol_row is not None else None
+        view = self._get_view() or {}
+        direct_save = (
+            self._runtime_mode and code in self.names and not self.has_saved_next_boot_profile
+            and bool(view.get('configuration', {}).get('live_parameter_save'))
+        )
 
         def _apply_result(candidate, expected_hash):
+            if self._runtime_mode and self._parameter_binding() != binding:
+                dialog.error_label.setText('账户或参数版本已变化，请重新打开合约并核对最新参数。')
+                return False
             prev_preserve = self._preserving_trade_panel_widgets
             if preserve:
                 self._preserving_trade_panel_widgets = True
             try:
-                return dialog.apply_edited_preview(candidate, expected_hash=expected_hash)
+                applied = dialog.apply_edited_preview(candidate, expected_hash=expected_hash)
             finally:
                 self._preserving_trade_panel_widgets = prev_preserve
+            if not applied or add_symbol:
+                return applied
+            edited = candidate.to_record()['settings']['symbols'][symbol_row]
+            if not direct_save or edited['code'] != code:
+                self.set_parameter_feedback('合约修改已更新到草稿，核对列表后请点击「保存参数」。')
+                return True
+            if self._market().stale or not self._allows_operation('SAVE_DSV_PARAMETERS'):
+                self.set_parameter_feedback('当前后台未允许保存参数。修改已保留在草稿中，可在状态恢复后重新保存。', error=True)
+                return True
+            # The Owner accepts a full profile. Start with its active version so other drafts stay local.
+            record = self.profile.to_record()
+            active_rows = record['settings']['symbols']
+            active_index = next(index for index, item in enumerate(active_rows) if item['code'] == code)
+            if active_rows[active_index] == edited:
+                self.set_parameter_feedback(f'{code} 的参数与当前运行配置一致。')
+                return True
+            active_rows[active_index] = edited
+            self._actions.save(DsvProfile.from_record(record))
+            return True
 
         def _on_failed(error_message):
             message = error_message or '参数预览已变化，品种修改未应用；请重新打开编辑。'
@@ -1079,6 +1140,7 @@ class ParameterWorkspace:
                 apply_result=_apply_result,
                 on_failed=_on_failed,
                 on_finished=_on_finished,
+                save_current_contract=direct_save,
             )
         except Exception:
             self._actions.record_context(last_action=action_name + '.error', active_dialog='')
@@ -1100,14 +1162,9 @@ class ParameterWorkspace:
         if len(selected) == 1:
             index = selected[0].row()
 
-            def _after_edit():
-                self.symbol_grid.selectRow(index)
-                self.set_parameter_feedback('品种修改已更新到草稿，请点击「保存参数」使配置生效。')
-                self._actions.notify('品种修改已保存到草稿列表。点击“保存参数”可保存并应用。')
-
-            self._open_symbol_dialog_edit(symbol_row=index, on_applied=_after_edit)
+            self._open_symbol_dialog_edit(symbol_row=index)
         else:
-            self._actions.notify('请先选中一个品种，再点击“编辑选中”；也可以双击品种。')
+            self._actions.notify('请先选中一个合约，再点击“编辑合约参数”；也可以双击合约行。')
 
     def remove_selected_symbols(self, *, all_symbols=False):
         def _apply(dialog):
@@ -1137,12 +1194,12 @@ class ParameterWorkspace:
         if self.run_symbol_dialog_edit(_apply):
             self.set_parameter_feedback('品种移除已更新到草稿，请点击「保存参数」使配置生效。')
 
-    def import_symbols_preview(self):
+    def import_symbols_preview(self, *, mode='replace'):
         path, _ = QFileDialog.getOpenFileName(self._parent, '导入品种预览', '', '品种表 (*.xlsx *.csv)')
         if not path:
             return
         ok, error_text = self.run_symbol_dialog_edit(
-            lambda dialog: (dialog.import_symbols_file(path), dialog.error_label.text())
+            lambda dialog: (dialog.import_symbols_file(path, mode=mode), dialog.error_label.text())
         )
         if not ok:
             QMessageBox.warning(self._parent, '导入品种', error_text)
