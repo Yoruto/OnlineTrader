@@ -15,6 +15,7 @@ from online_trader.desktop.dingtalk import DingTalkSettings
 from online_trader.errors import TraderError
 from online_trader.runtime.instance import AccountLock
 from online_trader.runtime.launch import SessionLauncher
+from online_trader.stdio_safety import install_resilient_stdio
 
 
 def license_status_text():
@@ -47,6 +48,7 @@ def bundled_defaults():
 
 
 def main(argv=None, *, _recovered_ui_hang=False):
+    install_resilient_stdio()
     parser = argparse.ArgumentParser(description='OnlineTrader 交易工作台')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--simnow-packet', type=Path)
