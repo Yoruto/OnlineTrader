@@ -6,7 +6,7 @@ import os
 import sys
 import time
 import uuid
-from PySide6.QtCore import QEvent, QItemSelectionModel, QSettings, QStandardPaths, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QLabel, QLineEdit, QPushButton, QTableWidget,
     QTableWidgetItem, QInputDialog, QFileDialog, QMessageBox,
@@ -18,115 +18,24 @@ from online_trader.desktop.app import StatusWindow
 from online_trader.desktop.dingtalk import WorkbenchDingTalk
 from online_trader.desktop.notifications import WorkbenchSounds
 from online_trader.desktop.preferences import workbench_preferences
-from online_trader.desktop.runtime_client.state import OWNER_RECHECK_OPERATIONS
 from online_trader.desktop.settings import SettingsDialog
 from online_trader.desktop.tray import WorkbenchTray
 from online_trader.desktop.workbench_layout import QUOTE_TIME_MESSAGES, WorkbenchLayout, format_reason_text
 from online_trader.desktop.workbench_shell import (
+    CONNECTION_ERRORS,  # noqa: F401 - compatibility re-export
+    RECONNECT_TIMEOUT_NS,  # noqa: F401 - compatibility re-export
     RuntimeShutdownWorker as _RuntimeShutdownWorker,  # noqa: F401 - compatibility re-export
     WorkbenchCommandsCoordinator,
     WorkbenchMaintenanceCoordinator,
+    WorkbenchRequest as _WorkbenchRequest,  # noqa: F401 - compatibility re-export
+    WorkbenchRuntimeBridge,
 )
 from online_trader.desktop.workbench_ui.account_settings import AccountPickerState
 from online_trader.desktop.workbench_ui.market_status import ProjectionRecord
 from online_trader.desktop.workbench_ui.order_rows import position_cells
 from online_trader.desktop.workbench_ui.run_log_source import RunLogContext
 from online_trader.errors import TraderError
-from online_trader.runtime.market_monitor import append_latency
 from online_trader.transport.status_client import StatusClient
-from online_trader.transport.workbench_snapshot import MAX_AGE_NS, read_workbench_publication
-
-
-RECONNECT_TIMEOUT_NS = 30_000_000_000
-CONNECTION_ERRORS = frozenset({'E_TIMEOUT', 'E_PIPE', 'E_PIPE_CLOSED'})
-
-
-class _WorkbenchRequest(QThread):
-    result=Signal(object);failed=Signal(object)
-    def __init__(self,pipe,factory,action,args,account_key,boot,*,publication_after_ns=0,direct_refresh=False):
-        super().__init__();self.pipe=pipe;self.factory=factory;self.action=action;self.args=args
-        self.account_key=account_key;self.boot=boot
-        self.publication_after_ns = publication_after_ns
-        self.direct_refresh = direct_refresh
-        self._arm_receipt_from_lookup = False
-    def run(self):
-        client=None
-        previous_receipt = None
-        try:
-            if self.action == 'refresh' and self.factory is StatusClient and not self.direct_refresh:
-                value = read_workbench_publication(self.pipe, self.account_key)
-                if value is not None and value['published_ns'] >= self.publication_after_ns:
-                    if not self.isInterruptionRequested():
-                        self.result.emit({'action': self.action, 'value': value})
-                    return
-            client=self.factory(self.pipe,expected_account_key=self.account_key,expected_kernel_boot_id=self.boot)
-            if self.action=='refresh':
-                requested_ns = time.monotonic_ns()
-                view=client.workbench();metadata=client.last_metadata
-                base=view.get('status_projection')
-                if base is None:
-                    client.expected_kernel_boot_id=metadata['kernel_boot_id']
-                    base=client.snapshot();metadata=client.last_metadata
-                accounts = [row for row in base['records'] if row['record_type'] == 'ACCOUNT']
-                if (len(accounts) != 1 or accounts[0]['record_id'] != view['account_key']
-                        or accounts[0]['record_revision'] != view['checkpoint_event_seq']
-                        or metadata['kernel_boot_id'] != view['kernel_boot_id']):
-                    raise TraderError('E_SNAPSHOT', '账户与工作台快照版本不一致，请重新刷新。')
-                value={'base':base,'metadata':metadata,'view':view,'published_ns':requested_ns}
-            elif self.action=='status':value=client.command_status(self.args)
-            elif self.action=='monitor':
-                value = {'monitor': client.workbench_monitor(), 'metadata': client.last_metadata}
-            elif self.action=='close_positions':
-                value = client.workbench_positions(self.args[1])
-            elif self.action == 'recover':
-                from online_trader.desktop.recovery import recover_workbench
-                value = recover_workbench(client, *self.args, self.isInterruptionRequested)
-            else:
-                if self.args[0] != 'ARM_ENTRIES':
-                    value = client.command(*self.args)
-                else:
-                    value = self._submit_arm(client)
-                if (self.args[0] == 'ARM_ENTRIES' and value['status'] == 'REJECTED'
-                        and value['error_code'] == 'E_CONTEXT_EXPIRED' and not self._arm_receipt_from_lookup
-                        and not self.isInterruptionRequested()):
-                    try:
-                        view = client.workbench()
-                    except TraderError:
-                        view = None
-                    if view is not None and self._can_reissue_arm(view) and not self.isInterruptionRequested():
-                        previous_receipt = value
-                        client.last_command = None
-                        value = self._submit_arm(client)
-            if not self.isInterruptionRequested():
-                self.result.emit({'action':self.action,'value':value,'previous_receipt':previous_receipt})
-        except Exception as error:
-            if not self.isInterruptionRequested():self.failed.emit({'code':getattr(error,'code','E_INTERNAL'),
-                'identity':None if client is None else client.last_command,
-                'reason':str(error) if isinstance(error, TraderError) else None,
-                'previous_receipt':previous_receipt})
-
-    def _submit_arm(self, client):
-        try:
-            return client.command(*self.args)
-        except TraderError as error:
-            if error.code not in CONNECTION_ERRORS or client.last_command is None or self.isInterruptionRequested():
-                raise
-            receipt = client.command_status(client.last_command)
-            # A timeout only permits reading the original receipt.
-            self._arm_receipt_from_lookup = True
-            return receipt
-
-    def _can_reissue_arm(self, view):
-        parameters = self.args[2]
-        config, connection = view['configuration'], view['connection']
-        return (self.account_key == view['account_key'] and self.boot == view['kernel_boot_id']
-                and view['entry_authority'] == 'DISARMED' and not view['truncated']
-                and config['rule_set_id'] == parameters['rule_set_id']
-                and config['config_revision'] == parameters['config_revision']
-                and {'policy_kind': 'AUTHORITY', 'policy_id': parameters['authority_policy_id']} in view['policies']
-                and not config.get('strategy_stop_requested') and not config.get('stop_cancel_pending')
-                and connection['broker_connected'] and connection['synchronized']
-                and not any(connection[key] for key in ('fault', 'recovery_required', 'storage_failed', 'clock_fault')))
 
 
 TABLES={
@@ -326,6 +235,7 @@ class WorkbenchWindow(StatusWindow):
             self.update_controller = ManagedUpdateController(self, update_root, update_restart)
         self._maintenance = WorkbenchMaintenanceCoordinator(self)
         self._commands = WorkbenchCommandsCoordinator(self)
+        self._bridge = WorkbenchRuntimeBridge(self)
         self.dashboard=WorkbenchLayout(self, dsv_config=dsv_config, require_reviewed_profile=use_desktop_dsv)
         # Compatibility for callers that inspect the existing Workbench table registry.
         self.tables.update(orders=self.dashboard.orders.current_table, trades=self.dashboard.orders.fills_table)
@@ -354,50 +264,10 @@ class WorkbenchWindow(StatusWindow):
             self._attach_runtime_pipe(pipe_name)
 
     def _attach_runtime_pipe(self, pipe_name):
-        from online_trader.desktop.runtime_client import (
-            ClientStateStore, CommandBus, RuntimeClientCoordinator)
-        self._detach_runtime_client()
-        self.pipe_name = pipe_name
-        self._runtime_shutdown_verified = False
-        self._owner_lifecycle = None
-        self._owner_crash_notified_boot = None
-        client_store = ClientStateStore(self)
-        coordinator = RuntimeClientCoordinator(pipe_name, client_store, self)
-        command_bus = CommandBus(coordinator, client_store, self)
-        command_bus.migrate_legacy_pending()
-        client_store.runtime_changed.connect(self._runtime_client_state_changed)
-        client_store.connection_changed.connect(self._runtime_client_connection_changed)
-        coordinator.publication_observed.connect(self._runtime_observed)
-        coordinator.lifecycle_changed.connect(self._runtime_lifecycle_changed)
-        coordinator.query_result.connect(self._runtime_query_result)
-        coordinator.query_failed.connect(self._runtime_query_failed)
-        command_bus.command_changed.connect(self._runtime_command_changed)
-        command_bus.feedback.connect(self.show_home_feedback)
-        self._runtime_client_store = client_store
-        self._runtime_coordinator = coordinator
-        self._runtime_command_bus = command_bus
-        # The first generic disable pass ran before the Runtime command
-        # path existed and therefore preserved the legacy "start without
-        # a view" affordance.  Re-evaluate with the fail-closed Runtime
-        # store before any subscription baseline can arrive.
-        self._enable_commands(False)
-        coordinator.start()
+        self._bridge.attach_runtime_pipe(pipe_name)
 
     def _detach_runtime_client(self):
-        self._pending_parameter_command_ids.clear()
-        self._pending_hot_add_profile = None
-        self._pending_parameter_fallback.clear()
-        if self._runtime_coordinator is not None:
-            self._runtime_coordinator.close()
-            self._runtime_coordinator.deleteLater()
-        self._runtime_coordinator = None
-        if self._runtime_command_bus is not None:
-            self._runtime_command_bus.deleteLater()
-        self._runtime_command_bus = None
-        if self._runtime_client_store is not None:
-            self._runtime_client_store.deleteLater()
-        self._runtime_client_store = None
-        self.pipe_name = None
+        self._bridge.detach_runtime_client()
 
     def _resolve_runtime_root(self):
         if self._runtime_root is not None:
@@ -528,636 +398,105 @@ class WorkbenchWindow(StatusWindow):
             pause_allowed, _ = self._runtime_client_store.capability(pause_operation)
             self.pause_button.setEnabled(self.pause_button.isEnabled() and pause_allowed)
 
-    def _start_job(self,action,args=None):
-        if self._closing:return
-        if self._runtime_command_bus is not None:
-            if action == 'refresh':
-                if self._runtime_client_store.connection_state.value != 'READY':
-                    self.show_home_feedback('正在等待 Runtime 状态流重新同步。')
-            elif action == 'command':
-                self._start_runtime_submit(*args)
-            elif action == 'status':
-                self._start_runtime_receipt(args)
-            else:
-                self.show_home_feedback('此操作尚未提供独立运行时入口。')
-            return
-        if self._runtime_mode:
-            if action == 'refresh':
-                self.show_home_feedback('当前尚未连接到 Runtime，请切换账号或重新启动连接。')
-            else:
-                self.show_home_feedback('当前尚未连接到 Runtime，无法提交控制操作。')
-            return
-        if (action == 'command' and self.published_snapshot_expired()
-                and args[0] not in OWNER_RECHECK_OPERATIONS):
-            self._stale = True
-            self._enable_commands(False)
-            self.show_home_feedback('上次确认的快照已过期，请等待更新。')
-            return
-        if self._worker is not None:
-            if action!='refresh':
-                if self._worker.action=='refresh' and self._deferred_request is None and self.view is not None:
-                    self._deferred_request=(self._command_binding(),action,args)
-                    self.notice_label.setText('请求已接收，等待当前刷新完成。')
-                else:self.notice_label.setText('当前请求仍在处理，请等待回执。')
-                self.show_home_feedback(self.notice_label.text())
-            return
-        if self.pipe_name is None:
-            self.notice_label.setText('请在账户管理中新增并选择账户。')
-            return
-        if action!='refresh':
-            self.refresh_button.setEnabled(False);self._enable_commands(False)
-        account=self.paired_account_key or (self.selected_account['account_key'] if self.selected_account is not None else self.view['account_key'] if self.view is not None else None)
-        direct_refresh = action == 'refresh' and self._connection_retry_pending
-        if direct_refresh:
-            self._connection_retry_pending = False
-        boot = args[2][1] if action == 'recover' else None if action == 'refresh' else self._boot
-        worker=_WorkbenchRequest(self.pipe_name,self._factory,action,args,account,boot,
-                                 publication_after_ns=self._publication_after_ns,direct_refresh=direct_refresh)
-        self._worker=worker;worker.result.connect(self._job_result);worker.failed.connect(self._job_failed);worker.finished.connect(self._finished);worker.start()
+    def _apply_status_snapshot_result(self, payload):
+        super()._result(payload)
 
-    def refresh(self):self._start_job('refresh')
+    def _complete_status_worker(self):
+        super()._finished()
+
+    def _start_job(self, action, args=None):
+        self._bridge.start_job(action, args)
+
+    def refresh(self):
+        self._start_job('refresh')
 
     def _runtime_updated(self, result):
-        incoming = result.get('value', {}).get('view', {})
-        if self._boot is not None and incoming.get('kernel_boot_id') != self._boot:
-            self.show_home_feedback('Runtime 已重启，正在重新核对当前状态。')
-        self._job_result(result)
-        self._sync_runtime_pending()
-        self.dashboard.account_history.ensure_account_history()
-        self._enable_commands(not self._closing and not self._stale and not self.view['truncated'])
+        self._bridge.runtime_updated(result)
 
     def _runtime_client_state_changed(self, state):
-        if self._closing:
-            return
-        stamp = self._runtime_client_store.published_ns
-        value = dict(state) | {
-            'published_ns': stamp,
-            'metadata': {
-                'kernel_boot_id': state['view']['kernel_boot_id'],
-                'received_at_utc': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
-            },
-        }
-        if self._diagnostic_sink is not None:
-            view = state['view']
-            boot_id = view.get('kernel_boot_id')
-            if self._diagnostic_account_pseudonym is None and self._runtime_root is not None:
-                account_key = view.get('account_key')
-                if isinstance(account_key, str) and account_key:
-                    try:
-                        from online_trader.diagnostics import account_pseudonym
-                        self._diagnostic_account_pseudonym = account_pseudonym(
-                            self._runtime_root, account_key)
-                    except Exception:
-                        pass
-            configuration = view.get('configuration') or {}
-            signature = (
-                boot_id,
-                str(configuration.get('config_revision') or '0'),
-                view.get('entry_authority'),
-                bool(view.get('truncated')),
-                len(view.get('cycles') or ()),
-                len(view.get('orders') or ()),
-            )
-            now_ns = time.monotonic_ns()
-            changed = signature != self._diagnostic_snapshot_signature
-            if changed or now_ns - self._diagnostic_snapshot_summary_ns >= 30_000_000_000:
-                self._diagnostic_sink.record(
-                    'WORKBENCH_SNAPSHOT_CHANGED' if changed else 'WORKBENCH_SNAPSHOT_SUMMARY',
-                    component='PROJECTION', priority='HIGH' if changed else 'LOW',
-                    runtime_boot_id=boot_id,
-                    account_pseudonym=self._diagnostic_account_pseudonym,
-                    configuration_revision=signature[1],
-                    correlation={
-                        'snapshot_id': str(view.get('snapshot_id') or view.get('checkpoint_event_seq') or '0'),
-                    },
-                    payload={
-                        'entry_authority': signature[2],
-                        'truncated': signature[3],
-                        'cycle_count': signature[4],
-                        'order_count': signature[5],
-                    },
-                )
-                self._diagnostic_snapshot_signature = signature
-                self._diagnostic_snapshot_summary_ns = now_ns
-        self._runtime_updated({'action': 'refresh', 'value': value})
+        self._bridge.runtime_client_state_changed(state)
 
     def _runtime_client_connection_changed(self, state, reason):
-        signature = (str(state), str(reason or ''))
-        if self._diagnostic_sink is not None and signature != self._diagnostic_connection_signature:
-            self._diagnostic_sink.record(
-                'WORKBENCH_CONNECTION_CHANGED', component='IPC',
-                severity='INFO' if state == 'READY' else 'WARNING', priority='HIGH',
-                runtime_boot_id=self._boot,
-                account_pseudonym=self._diagnostic_account_pseudonym,
-                payload={'connection_state': str(state), 'reason': str(reason or '')},
-            )
-            self._diagnostic_connection_signature = signature
-        if self._closing or state == 'READY':
-            if state == 'READY':
-                self._owner_lifecycle = None
-            return
-        self._runtime_unavailable(reason or state)
+        self._bridge.runtime_client_connection_changed(state, reason)
 
     def _runtime_command_changed(self, pending):
-        if self._closing:
-            return
-        if self._diagnostic_sink is not None:
-            receipt = dict(pending.receipt) if pending.receipt is not None else {}
-            self._diagnostic_sink.record(
-                'WORKBENCH_COMMAND_CHANGED', component='COMMAND', priority='HIGH',
-                runtime_boot_id=self._boot,
-                account_pseudonym=self._diagnostic_account_pseudonym,
-                correlation={'command_id': pending.command_id},
-                payload={
-                    'operation': pending.operation,
-                    'status': pending.status.value,
-                    'reason': pending.reason,
-                    'receipt_status': receipt.get('status'),
-                },
-            )
-        if pending.receipt is not None:
-            receipt = dict(pending.receipt)
-            self.receipt_identity = {key: receipt[key] for key in ('command_id', 'payload_hash') if key in receipt}
-            self._publication_after_ns = time.monotonic_ns()
-            self._show_receipt(receipt)
-            if pending.status.value in {'COMPLETED', 'REJECTED'}:
-                self.receipt_identity = None
-        elif pending.status.value != 'LOCAL_NOT_ENQUEUED' and pending.reason != 'USER_ACKNOWLEDGED_UNKNOWN':
-            self.receipt_identity = {'command_id': pending.command_id}
-        is_param_cmd = (pending.command_id in self._pending_parameter_command_ids
-                        or pending.operation == 'SAVE_DSV_PARAMETERS')
-        if is_param_cmd and pending.status.value in {'COMPLETED', 'REJECTED'}:
-            self._pending_parameter_command_ids.discard(pending.command_id)
-            fallback = self._pending_parameter_fallback.pop(pending.command_id, None)
-            if pending.reason == 'USER_ACKNOWLEDGED_UNKNOWN':
-                if fallback is not None:
-                    self._pending_focus_contracts = ()
-                self.dashboard.set_parameter_feedback('已解除原参数保存命令的本地锁定，请以当前工作台显示的有效参数为准。')
-                if self.view is not None:
-                    self.render_view()
-            elif pending.status.value == 'COMPLETED':
-                if fallback is not None:
-                    self.dashboard.set_parameter_feedback('新合约已加入运行中策略，正在监控面板同步行情。')
-                else:
-                    self.dashboard.set_parameter_feedback('参数已保存并立即生效。')
-            else:
-                if fallback is not None:
-                    self._pending_focus_contracts = ()
-                reason = (pending.receipt or {}).get('reason') or pending.reason or '保存未通过校验'
-                receipt_code = (pending.receipt or {}).get('error_code') or ''
-                invalid_contract_rejection = (
-                    receipt_code == 'E_INVALID_CONTRACT'
-                    or 'E_INVALID_CONTRACT' in str(reason)
-                    or any(token in str(reason) for token in ('已到期', '不存在', '不是已确认的期货合约', '合约身份', '合约乘数'))
-                )
-                self.dashboard.set_parameter_feedback(f'参数保存未生效：{reason}', error=True)
-                store = None
-                if fallback is not None and not invalid_contract_rejection:
-                    try:
-                        store, _ = self._portable_store_and_account()
-                    except (TraderError, OSError) as error:
-                        self.dashboard.set_parameter_feedback(f'参数保存未生效：{reason}（读取启动配置存储失败：{error}）', error=True)
-                        store = None
-                if store is not None:
-                    box = QMessageBox(self)
-                    box.setIcon(QMessageBox.Icon.Warning)
-                    box.setWindowTitle('热新增合约未生效')
-                    box.setText(
-                        f'运行时未能直接加入新合约：{reason}\n\n'
-                        '是否先保存到本地启动配置（OnlineTrader-overrides.json），待下次安全重启后生效？'
-                    )
-                    save_btn = box.addButton('保存为下次启动配置', QMessageBox.ButtonRole.AcceptRole)
-                    box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
-                    box.exec()
-                    if box.clickedButton() is save_btn:
-                        self._persist_next_boot_profile(store, fallback)
-                elif invalid_contract_rejection or self.dashboard.is_parameter_tab_active():
-                    QMessageBox.warning(self, '保存参数未生效', f'后台拒绝了本次参数保存：\n{reason}')
-        self._sync_runtime_pending()
-        self._enable_commands(not self._closing and not self._stale and self.view is not None
-                              and not self.view['truncated'])
+        bridge = self._bridge if hasattr(self, '_bridge') else WorkbenchRuntimeBridge(self)
+        bridge.runtime_command_changed(pending)
 
     def _sync_runtime_pending(self):
-        bus = self._runtime_command_bus
-        if bus is None or self.view is None:
-            return
-        rows = sorted((item for item in bus.store.pending.values()
-                       if item.account_key == self.view['account_key']),
-                      key=lambda item: item.command_id)
-        if rows:
-            current = next((item for item in rows if self.receipt_identity is not None
-                            and item.command_id == self.receipt_identity.get('command_id')), rows[0])
-            self.receipt_identity = {'command_id': current.command_id}
-        elif self.receipt_identity is not None and 'payload_hash' not in self.receipt_identity:
-            self.receipt_identity = None
+        self._bridge.sync_runtime_pending()
 
     def enqueue_runtime_history(self, request):
-        coordinator = self._runtime_coordinator
-        if coordinator is None or self._closing:
-            raise TraderError('E_RUNTIME_CONNECTION', 'Runtime history query is unavailable')
-        coordinator.queries.enqueue(request)
+        self._bridge.enqueue_runtime_history(request)
 
     def _runtime_query_result(self, response):
-        if not self._closing and response.get('kind') == 'history':
-            self.dashboard.account_history.apply_account_history(response)
+        self._bridge.runtime_query_result(response)
 
     def _runtime_query_failed(self, response):
-        if not self._closing and response.get('kind') == 'history':
-            self.dashboard.account_history.fail_account_history(response)
+        self._bridge.runtime_query_failed(response)
 
     def refresh_history_reports(self) -> None:
-        from online_trader.desktop.reports import StandaloneReportsWindow
-
-        reports = self._reports_window
-        if isinstance(reports, StandaloneReportsWindow) and reports.isVisible():
-            reports.refresh()
+        self._bridge.refresh_history_reports()
 
     def _runtime_observed(self, stamp):
-        if self._closing or self.view is None:
-            return
-        self.snapshot_published_ns = stamp
-        if self._stale and not self.published_snapshot_expired():
-            self._stale = False
-            if self._diagnostic_sink is not None:
-                self._diagnostic_sink.record(
-                    'WORKBENCH_SNAPSHOT_RECOVERED', component='PROJECTION', priority='HIGH',
-                    runtime_boot_id=self._boot,
-                    account_pseudonym=self._diagnostic_account_pseudonym,
-                )
-            self.render_view()
-            self._enable_commands(not self.view['truncated'])
+        self._bridge.runtime_observed(stamp)
 
     def _runtime_unavailable(self, code):
-        if self._closing:
-            return
-        # A subscription reconnect must not make a still-current publication
-        # flash between READY and STALE.  The subscription retries continuously; if
-        # the outage persists, a later failure will cross MAX_AGE_NS and take
-        # the existing fail-closed path below.
-        if self.view is not None and not self.published_snapshot_expired():
-            return
-        became_stale = not self._stale
-        self._stale = True
-        if self.connection_recovery_source == 'broker':
-            self._observe_connection_recovery(None)
-        if became_stale and self._diagnostic_sink is not None:
-            self._diagnostic_sink.record(
-                'WORKBENCH_SNAPSHOT_EXPIRED', component='PROJECTION',
-                severity='WARNING', priority='HIGH', reason_code='SNAPSHOT_EXPIRED',
-                runtime_boot_id=self._boot,
-                account_pseudonym=self._diagnostic_account_pseudonym,
-                payload={'snapshot_age_seconds': self.published_snapshot_age()},
-            )
-        self._enable_commands(False)
-        lifecycle_state = (self._owner_lifecycle or {}).get('state')
-        if lifecycle_state not in {'OWNER_CRASHED', 'OWNER_STOPPED'}:
-            self.show_home_feedback(f'工作台未收到最新投影，正在确认后台 Runtime 状态 · {code}')
-        # A stale client projection is a Workbench/view condition, not a market
-        # quote verdict.  Repaint immediately so the last owner quote cannot
-        # remain labelled as current or be mistaken for an owner-side entry
-        # refusal while the subscription reconnects.
-        if self.view is not None:
-            self.render_view()
+        self._bridge.runtime_unavailable(code)
 
     def _runtime_lifecycle_changed(self, lifecycle):
-        if self._closing or not isinstance(lifecycle, dict):
-            return
-        state = lifecycle.get('state')
-        if state == 'OWNER_REPLACED':
-            pipe = lifecycle.get('pipe')
-            if isinstance(pipe, str) and pipe:
-                self._owner_lifecycle = None
-                self._stale = True
-                self._observe_connection_recovery(None)
-                self.show_home_feedback('检测到新启动的 Runtime 实例，正在连接...')
-                QTimer.singleShot(0, lambda p=pipe: self._attach_runtime_pipe(p))
-            return
-        if state == 'HEALTHY':
-            self._owner_lifecycle = None
-            return
-        self._owner_lifecycle = dict(lifecycle)
-        if state in {'OWNER_CRASHED', 'OWNER_STOPPED'}:
-            self._observe_connection_recovery(None)
-            self.connection_retry_timer.stop()
-            self._stale = True
-            self._enable_commands(False)
-            if state == 'OWNER_CRASHED':
-                code = str(lifecycle.get('error_code') or 'E_RUNTIME_OWNER_EXITED')
-                boot_key = str(lifecycle.get('runtime_boot_id') or code)
-                self._tray.set_status('error')
-                if boot_key != self._owner_crash_notified_boot:
-                    self._owner_crash_notified_boot = boot_key
-                    self._sounds.observe_request_error()
-                    if self._tray.icon is not None:
-                        self._tray.icon.showMessage(
-                            'OnlineTrader · Runtime 异常退出',
-                            f'后台交易服务已异常退出（{code}），请立即核对期货账户实际持仓与委托。',
-                        )
-                self.show_home_feedback(f'Runtime 后台服务已异常退出 · {code}')
-            else:
-                self._tray.set_status('idle')
-                self.show_home_feedback('Runtime 后台服务已停止。')
-        elif state in {'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'}:
-            if self.connection_recovery_source == 'broker':
-                self._observe_connection_recovery(None)
-            self._stale = True
-            self._enable_commands(False)
-        if self.view is not None:
-            self.render_view()
+        self._bridge.runtime_lifecycle_changed(lifecycle)
 
     def _start_runtime_submit(self, operation, scope, parameters):
-        hot_add_profile = (
-            self._pending_hot_add_profile if operation == 'SAVE_DSV_PARAMETERS' else None
-        )
-        if operation == 'SAVE_DSV_PARAMETERS':
-            self._pending_hot_add_profile = None
-        stale_or_truncated = (
-            self.view is None or self._stale or self.published_snapshot_expired() or self.view['truncated']
-        )
-        if self.view is None or (stale_or_truncated and operation not in OWNER_RECHECK_OPERATIONS):
-            if hot_add_profile is not None:
-                self._pending_focus_contracts = ()
-            self.show_home_feedback('请先取得当前完整 Runtime 状态，再提交命令。')
-            if self._diagnostic_sink is not None:
-                self._diagnostic_sink.record(
-                    'WORKBENCH_COMMAND_BLOCKED', component='COMMAND', priority='HIGH',
-                    reason_code='SNAPSHOT_UNAVAILABLE', runtime_boot_id=self._boot,
-                    account_pseudonym=self._diagnostic_account_pseudonym,
-                    payload={'operation': operation},
-                )
-            return
-        bus = self._runtime_command_bus
-        if bus is None:
-            if hot_add_profile is not None:
-                self._pending_focus_contracts = ()
-            self.show_home_feedback('Runtime CommandBus 尚未就绪；命令未发送。')
-            if self._diagnostic_sink is not None:
-                self._diagnostic_sink.record(
-                    'WORKBENCH_COMMAND_BLOCKED', component='COMMAND', priority='HIGH',
-                    reason_code='COMMAND_BUS_UNAVAILABLE', runtime_boot_id=self._boot,
-                    account_pseudonym=self._diagnostic_account_pseudonym,
-                    payload={'operation': operation},
-                )
-            return
-        try:
-            command_id = bus.submit(operation, scope, parameters)
-        except TraderError as error:
-            if hot_add_profile is not None:
-                self._pending_focus_contracts = ()
-            self.show_home_feedback(f'Runtime 命令未提交 · {error.code} · {error}')
-            if operation == 'SAVE_DSV_PARAMETERS':
-                self.dashboard.parameters.set_parameter_feedback(f'参数未提交 · {error.code} · {error}', error=True)
-            if self._diagnostic_sink is not None:
-                self._diagnostic_sink.record(
-                    'WORKBENCH_COMMAND_SUBMIT_FAILED', component='COMMAND',
-                    severity='WARNING', priority='HIGH',
-                    error_code=error.code if error.code.startswith('E_') else 'E_COMMAND_SUBMIT',
-                    runtime_boot_id=self._boot,
-                    account_pseudonym=self._diagnostic_account_pseudonym,
-                    payload={'operation': operation},
-                )
-            if error.code == 'E_PENDING_COMMAND':
-                self._prompt_unresolved_command_recovery(
-                    bus, operation, blocked_command_id=getattr(error, 'blocked_command_id', None),
-                )
-            return
-        if self._diagnostic_sink is not None:
-            self._diagnostic_sink.record(
-                'WORKBENCH_COMMAND_SUBMITTED', component='COMMAND', priority='HIGH',
-                runtime_boot_id=self._boot,
-                account_pseudonym=self._diagnostic_account_pseudonym,
-                correlation={'command_id': command_id},
-                payload={'operation': operation, 'scope_type': scope.get('scope_type')},
-            )
-        if operation == 'SAVE_DSV_PARAMETERS':
-            self._pending_parameter_command_ids.add(command_id)
-            if hot_add_profile is not None:
-                self._pending_parameter_fallback[command_id] = hot_add_profile
-            self.dashboard.parameters.set_parameter_feedback('正在提交参数到运行中的 Runtime…')
-        self.receipt_identity = {'command_id': command_id}
-        self.show_home_feedback(f'正在提交 Runtime 命令 · {command_id}')
-        self._enable_commands(False)
+        self._bridge.start_runtime_submit(operation, scope, parameters)
 
     def _start_runtime_receipt(self, identity):
-        command_id = identity.get('command_id') if isinstance(identity, dict) else None
-        if not command_id:
-            self.show_home_feedback('没有可查询的 Runtime 命令。')
-            return
-        bus = self._runtime_command_bus
-        if bus is None:
-            self.show_home_feedback('Runtime CommandBus 尚未就绪；回执未查询。')
-            return
-        try:
-            bus.query(command_id)
-        except TraderError as error:
-            self.show_home_feedback(f'Runtime 回执未查询 · {error.code} · {error}')
+        self._bridge.start_runtime_receipt(identity)
 
     def _prompt_unresolved_command_recovery(self, bus, operation, *, blocked_command_id=None):
-        if self.view is None or not blocked_command_id:
-            return
-        account_key = self.view.get('account_key')
-        candidate = bus.store.pending.get(blocked_command_id)
-        if (candidate is None
-                or candidate.account_key != account_key
-                or candidate.operation != operation
-                or candidate.status.value not in {'OUTCOME_UNKNOWN', 'SUBMISSION_UNKNOWN'}):
-            return
-        reason_text = f'（原因：{candidate.reason}）' if candidate.reason else ''
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle('存在结果未知的历史命令')
-        box.setText(
-            f'原命令 {candidate.command_id} 仍保留在本机未决列表{reason_text}，'
-            '因此当前同类操作已被拦截以防重复提交。\n\n'
-            '建议先点击「查询原回执」核实；若原命令未落盘或后台已重启，'
-            '请在确认当前持仓与委托无误后点击「已核对，解除锁定」。'
-        )
-        query_btn = box.addButton('查询原回执', QMessageBox.ButtonRole.ActionRole)
-        clear_btn = box.addButton('已核对，解除锁定', QMessageBox.ButtonRole.AcceptRole)
-        box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked is query_btn:
-            self._start_runtime_receipt({'command_id': candidate.command_id})
-        elif clicked is clear_btn:
-            try:
-                bus.acknowledge_unknown(candidate.command_id)
-            except TraderError as ack_error:
-                self.show_home_feedback(f'解除未决命令锁定失败 · {ack_error.code} · {ack_error}')
+        self._bridge.prompt_unresolved_command_recovery(bus, operation, blocked_command_id=blocked_command_id)
+
     def force_recover_workbench(self):
-        if self.paired_launcher is not None or self.store is None or self.selected_account is None:
-            self._recovery_feedback('请选择普通工作台的模拟账号。')
-            return
-        if self._closing or self._startup_in_progress or self._worker is not None or self._deferred_request is not None:
-            self._recovery_feedback('当前请求仍在处理，请等到回执后再恢复。')
-            return
-        if self.home_issue and self.receipt_identity is not None:
-            self._recovery_feedback('存在结果待核对的命令，请先查询上次回执。')
-            return
-        if self.view is not None:
-            config = self.view['configuration']
-            identity = (self.view['account_key'], self._boot, config['rule_set_id'], config['config_revision'])
-            run = self.dashboard.latest_run()
-        elif self._finished_run is not None:
-            account, boot, run = self._finished_run
-            identity = (account, boot, None, None)
-        else:
-            self._connection_retry_pending = True
-            self.refresh()
-            self._recovery_feedback('正在直连查询原执行器，请在取得运行状态后再恢复。')
-            return
-        if run is None:
-            self._recovery_feedback('找不到原执行器的运行记录，请在日志与诊断核对。')
-            return
-        self.cancel_timed_start()
-        self._recovery_feedback('正在直查原执行器，核对空仓、委托和账本。')
-        self._start_job('recover', (self.store, self.selected_account['account_id'], identity, run))
+        self._bridge.force_recover_workbench()
 
     def _recovery_feedback(self, message):
-        self.dashboard.accounts.set_recovery_status(message)
-        self.dashboard.add_activity('强制恢复工作台 · ' + message)
+        self._bridge.recovery_feedback(message)
 
     def _recovery_sync_timeout(self, launch):
-        if self._recovery_launch == launch and not self._closing:
-            self._recovery_launch = None
-            self._startup_in_progress = False
-            self._recovery_feedback('恢复进程启动后尚未取得新执行器的同步回执，请查看运行日志。')
-            self._enable_commands(False)
+        self._bridge.recovery_sync_timeout(launch)
 
     def _observe_connection_recovery(self, source):
-        if source is None:
-            self.connection_retry_timer.stop()
-            self.connection_recovery_source = None
-            self._connection_retry_pending = False
-            self._connection_retry_timed_out = False
-        else:
-            if self.connection_recovery_source is None:
-                now = time.monotonic_ns()
-                self._connection_interrupted_ns = now
-                self._connection_retry_deadline_ns = now + RECONNECT_TIMEOUT_NS
-                self.connection_retry_timer.start()
-            self.connection_recovery_source = source
-        self._update_connection_recovery()
+        self._bridge.observe_connection_recovery(source)
 
     def reconnect(self):
-        if self._closing or self.connection_recovery_source is None:
-            return
-        self._restart_connection_query(time.monotonic_ns(), timed_out=False)
-        self._update_connection_recovery()
+        self._bridge.reconnect()
 
     def _restart_connection_query(self, now, *, timed_out):
-        self._connection_retry_timed_out = timed_out
-        self._connection_retry_deadline_ns = now + RECONNECT_TIMEOUT_NS
-        self._connection_retry_pending = True
-        self.refresh()
+        self._bridge.restart_connection_query(now, timed_out=timed_out)
 
     def _update_connection_recovery(self):
-        lifecycle_state = (self._owner_lifecycle or {}).get('state')
-        if (
-            self._closing
-            or self.connection_recovery_source is None
-            or lifecycle_state in {'OWNER_CRASHED', 'OWNER_STOPPED'}
-            or (self.pipe_name is not None and self._stale)
-        ):
-            self.dashboard.show_connection_recovery('')
-            return
-        now = time.monotonic_ns()
-        if now >= self._connection_retry_deadline_ns:
-            self._restart_connection_query(now, timed_out=True)
-        remaining = (self._connection_retry_deadline_ns - now + 999_999_999) // 1_000_000_000
-        elapsed = (now - self._connection_interrupted_ns) // 1_000_000_000
-        source = ('等待执行器响应' if self.connection_recovery_source == 'owner'
-                  else '等待柜台恢复同步')
-        action = '上次等待超时 · ' if self._connection_retry_timed_out else ''
-        self.dashboard.show_connection_recovery(
-            f'{source} {elapsed} 秒 · {action}{remaining} 秒后重新发起连接查询')
+        self._bridge.update_connection_recovery()
 
     def published_snapshot_expired(self):
-        return (self.snapshot_published_ns is not None
-                and time.monotonic_ns() - self.snapshot_published_ns >= MAX_AGE_NS)
+        return self._bridge.published_snapshot_expired()
 
     def published_snapshot_age(self):
-        if self.snapshot_published_ns is not None:
-            return (time.monotonic_ns() - self.snapshot_published_ns) // 1_000_000_000
+        return self._bridge.published_snapshot_age()
 
     def snapshot_age_tier(self):
-        if self.snapshot_published_ns is None:
-            return 'UNKNOWN_BACKEND', None
-        age_ns = max(0, time.monotonic_ns() - self.snapshot_published_ns)
-        age_sec = age_ns // 1_000_000_000
-        if age_ns < 2_000_000_000:
-            return 'NORMAL', age_sec
-        if age_ns < 5_000_000_000:
-            return 'SLOW', age_sec
-        if age_ns < 15_000_000_000:
-            return 'STALE', age_sec
-        return 'UNKNOWN_BACKEND', age_sec
+        return self._bridge.snapshot_age_tier()
 
     def refresh_monitor(self):
-        view = self.view
-        if (self._closing or self._stale or self.monitor_worker is not None
-                or (self._worker is not None and self._worker.action != 'refresh')
-                or not self.pipe_name or view is None or 'strategy_monitor' not in view['configuration']):
-            return
-        worker = _WorkbenchRequest(self.pipe_name, self._factory, 'monitor', None, view['account_key'], self._boot)
-        worker.setParent(self)
-        worker.result.connect(self._monitor_result)
-        worker.failed.connect(self._monitor_failed)
-        worker.finished.connect(self._monitor_finished)
-        worker.finished.connect(worker.deleteLater)
-        self.monitor_worker = worker
-        worker.start()
+        self._bridge.refresh_monitor()
 
     def _monitor_result(self, result):
-        worker = self.sender()
-        value = result['value']['monitor']
-        if (self._closing or self._stale or worker is not self.monitor_worker or self.view is None
-                or worker.pipe != self.pipe_name or worker.account_key != self.view['account_key']
-                or worker.boot != self._boot):
-            return
-        if value is not None and int(value['checkpoint_event_seq']) < int(self.view['checkpoint_event_seq']):
-            return
-        if value is None:
-            return
-        if (value['account_key'], value['kernel_boot_id']) != (worker.account_key, worker.boot):
-            return
-        self.dashboard.render_strategy_monitor(value)
-        metadata = result['value']['metadata']
-        if value['diagnostics'] is not None:
-            self.monitor_diagnostics = value['diagnostics'] | {
-                'account_key': value['account_key'], 'kernel_boot_id': value['kernel_boot_id'],
-                'request_started_monotonic_ns': metadata['request_started_monotonic_ns'],
-                'reply_sent_at_utc': metadata['reply_sent_at_utc'],
-                'received_at_utc': metadata['received_at_utc'],
-                'received_monotonic_ns': metadata['received_monotonic_ns'],
-                'qt_rendered_monotonic_ns': str(time.monotonic_ns()),
-                'qt_rendered_at_utc': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
-            }
-            directory = self.dashboard.latest_run()
-            if directory is not None and directory.is_dir():
-                try:
-                    path = directory / f'workbench-latency-{self._diagnostic_instance}.jsonl'
-                    append_latency(path, self.monitor_diagnostics)
-                except (OSError, TraderError):
-                    if not self._diagnostic_write_failed:
-                        self.dashboard.add_activity('行情诊断写入失败', category='error')
-                    self._diagnostic_write_failed = True
-        else:
-            self.monitor_diagnostics = None
+        self._bridge.monitor_result(self.sender(), result)
 
     def _monitor_failed(self, error):
-        worker = self.sender()
-        if (not self._closing and worker is self.monitor_worker and self.view is not None
-                and worker.pipe == self.pipe_name and worker.boot == self._boot
-                and worker.account_key == self.view['account_key'] and self.snapshot_published_ns is None):
-            self.dashboard.render_strategy_monitor(None)
+        self._bridge.monitor_failed(self.sender(), error)
 
     def _monitor_finished(self):
-        worker = self.sender()
-        if worker is self.monitor_worker:
-            self.monitor_worker = None
-            if self._closing:
-                QTimer.singleShot(0,self.close)
+        self._bridge.monitor_finished(self.sender())
 
     def create_sound_settings(self):return self._sounds.settings_panel()
 
@@ -1175,84 +514,11 @@ class WorkbenchWindow(StatusWindow):
     def pause_entries(self):
         self._commands.pause_entries()
 
-    def _show_receipt(self,receipt):
-        notice=f"命令回执：{receipt['status']} · {receipt['error_code']} · {receipt['reason']}"
-        if notice!=self._control_notice:
-            error=receipt['status'] in {'FAILED','REJECTED','NEEDS_RECONCILIATION'}
-            self.dashboard.add_activity(notice,category='error' if error else None)
-        self._control_notice=notice
-        self.notice_label.setText(notice)
-        status = receipt['status']
-        self.home_issue = '命令结果待核对，请查看交易详情中的命令回执' if status == 'NEEDS_RECONCILIATION' else ''
-        self.home_feedback = f"命令回执 · {receipt['reason']}"
+    def _show_receipt(self, receipt):
+        self._bridge.show_receipt(receipt)
 
-    def _job_result(self,result):
-        if self._closing:return
-        if result['action']=='refresh':
-            value=result['value']
-            if self._worker is not None and self._worker.direct_refresh:
-                # A cached view captured before this reply must not undo a direct refresh.
-                self._publication_after_ns = max(self._publication_after_ns, time.monotonic_ns())
-            if self._stale and self.receipt_identity is None:
-                self.home_feedback = ''
-            if self._boot is not None and self._boot!=value['view']['kernel_boot_id']:
-                if not self._runtime_mode:
-                    self.receipt_identity=None
-                self._control_notice=None
-                self.home_feedback = self.home_issue = ''
-                self.monitor_diagnostics = None
-                self._diagnostic_write_failed = False
-            selected=(self._selected_identities() if self._boot==value['view']['kernel_boot_id']
-                      and self.view is not None and self.view['account_key']==value['view']['account_key'] else {})
-            self._last_account_record=next(row for row in value['base']['records'] if row['record_type']=='ACCOUNT')
-            super()._result({'action':'snapshot','value':value['base'],'metadata':value['metadata']})
-            self._base_cycle_ids=[r['record_id'] for r in value['base']['records'] if r['record_type']=='CYCLE']
-            self.view=value['view'];self._boot=self.view['kernel_boot_id']
-            self.snapshot_published_ns = value.get('published_ns')
-            self._stale = self.published_snapshot_expired()
-            connection = self.view['connection']
-            launch = self._recovery_launch
-            if (launch is not None and self._boot != launch[0] and self.view['account_key'] == launch[1]
-                    and not self._stale and not self.view['truncated']
-                    and connection['broker_connected'] and connection['synchronized']):
-                self._recovery_launch = None
-                self._startup_in_progress = False
-                state = ('开仓保持停用。' if self.view['entry_authority'] == 'DISARMED'
-                         else '新执行器已同步，但开仓权限已被其他操作修改。')
-                self._recovery_feedback('新执行器柜台同步已完成。' + state)
-            if self._stale or self.view['truncated']:
-                if self.connection_recovery_source is not None:
-                    self._observe_connection_recovery('owner')
-            elif not connection['broker_connected'] or not connection['synchronized']:
-                self._observe_connection_recovery('broker')
-            else:
-                self._observe_connection_recovery(None)
-            if self.receipt_identity:
-                receipt=next((row for row in self.view['commands'] if all(
-                    row.get(key)==expected for key,expected in self.receipt_identity.items())),None)
-                if receipt:self._show_receipt(receipt)
-            self.render_view()
-            self._restore_selection(selected)
-        elif result['action'] == 'close_positions':
-            self._close_positions_result = (self._worker.args, result['value'])
-        elif result['action'] == 'recover':
-            self._stale = True
-            self._connection_retry_pending = True
-            self._publication_after_ns = time.monotonic_ns()
-            _, _, identity, _ = self._worker.args
-            self._recovery_launch = (identity[1], identity[0], result['value']['launch']['pid'])
-            self._startup_in_progress = True
-            launch = self._recovery_launch
-            QTimer.singleShot(30_000, lambda: self._recovery_sync_timeout(launch))
-            self._recovery_feedback('恢复进程已启动，正在等待柜台同步。开仓保持停用。')
-        else:
-            if result.get('previous_receipt') is not None:
-                self._show_receipt(result['previous_receipt'])
-            receipt=result['value'];self.receipt_identity={k:receipt[k] for k in ('command_id','payload_hash')}
-            self._publication_after_ns = time.monotonic_ns()
-            self._stale=True
-            self._show_receipt(receipt)
-            self.dashboard.render_home()
+    def _job_result(self, result):
+        self._bridge.job_result(result)
 
     def _selectable_rows(self):
         if self.view is None:return {}
@@ -1282,122 +548,11 @@ class WorkbenchWindow(StatusWindow):
                     # Current row and selection must reference the same new snapshot.
                     if name in {'cycles','external_positions'}:break
 
-    def _job_failed(self,error):
-        if error.get('previous_receipt') is not None:
-            self._show_receipt(error['previous_receipt'])
-        if self._worker is not None and self._worker.action == 'recover':
-            if error['identity'] is not None:
-                self.receipt_identity = error['identity']
-                self.home_issue = '恢复退出命令结果待核对，请查询原回执'
-            self._recovery_feedback(f"{error.get('reason') or '恢复未完成，请核对运行日志。'} · {error['code']}")
-            self._connection_retry_pending = True
-            return
-        if self._worker is not None and self._worker.action == 'close_positions':
-            message = f"未能从执行器查询可平持仓 · {error['code']}"
-            self.notice_label.setText(message)
-            self.show_home_feedback(message)
-            return
-        if self.view is not None and error['code'] in CONNECTION_ERRORS:
-            from online_trader.desktop.runtime_logs import read_record, supplied_run_directory
-            run = self.dashboard.latest_run() or supplied_run_directory(self.view)
-            result = read_record(run/'result.json', limit=4 * 1024 * 1024) if run is not None else None
-            if result is None and run is not None:
-                try:phase_path = max(run.glob('phase-*.json'), key=lambda path:path.stat().st_mtime_ns, default=None)
-                except OSError:phase_path = None
-                phase = read_record(phase_path) if phase_path is not None else None
-                if phase and phase.get('phase') == 'DSV_STOPPED':
-                    result = phase | {'status':'DSV_STOPPED'}
-                else:
-                    target_status = read_record(run / 'target-owner-status.json')
-                    if target_status and target_status.get('phase') == 'STOPPED':
-                        result = {
-                            'account_key': target_status.get('account_key'),
-                            'kernel_boot_id': target_status.get('runtime_boot_id'),
-                            'status': 'DSV_STOPPED',
-                        }
-            identity = (result.get('snapshot') or result) if result else None
-            if (isinstance(identity, dict) and isinstance(self._boot, str)
-                    and (identity.get('account_key'), identity.get('kernel_boot_id')) == (
-                        self.view['account_key'], self._boot)
-                    and result.get('status') in {'DSV_STOPPED','DSV_SCOPE_FINISHED'}):
-                self._finished_run = (self.view['account_key'], self._boot, run)
-                self.view = None
-                self.snapshot_published_ns = None
-                self._publication_after_ns = 0
-                self._observe_connection_recovery(None)
-                self._boot = None
-                self.receipt_identity = None
-                self._control_notice = None
-                self.monitor_diagnostics = None
-                self._stale = True
-                self._last_account_record = {}
-                self._base_cycle_ids = []
-                self.dashboard.reset_account_view(preserve_logs=True)
-                self._tray.set_status('idle')
-                self.connection_label.setText('本次策略运行已结束')
-                self.connection_detail.setText('已退出柜台连接')
-                self.notice_label.setText('策略运行已结束，可再次启动。')
-                self.show_home_feedback('可用当前账号和参数再次启动。')
-                return
-        if self.view is not None or error['identity'] is not None:
-            self._sounds.observe_request_error()
-        if self.view is not None:self._tray.set_status('error')
-        if error['identity'] is not None:
-            self.receipt_identity=error['identity']
-            self._publication_after_ns = time.monotonic_ns()
-        self._failed(error['code'])
-        if (self.view is not None and self._worker is not None and self._worker.action == 'refresh'
-                and error['code'] in CONNECTION_ERRORS):
-            self._observe_connection_recovery('owner')
-        if self.view is not None:self.dashboard.add_activity('状态刷新失败 · '+error['code'],category='error')
-        if self.view is not None:
-            self.dashboard.connection_monitor.set_quote_status('合约行情 · 上次快照已过期')
-            self.dashboard.render_strategy_monitor(None)
-            self.dashboard.manual.set_connection_status('连接或请求失败 · 等待重新同步')
-        if self.paired_launcher is not None and self.view is None and error['code']=='E_TIMEOUT':
-            self.connection_label.setText('SimNow 执行器尚未连接')
-            self.notice_label.setText('通过「连接 SimNow 模拟盘」核对并启动今晚的范围。')
-        if error['identity'] is not None:
-            self._control_notice='请求结果未知，已保留原命令身份。请查询上次回执。'
-            self.notice_label.setText(self._control_notice)
-            self.home_issue = '命令结果待核对，请查看交易详情中的命令回执'
-        if self.view is None and error['identity'] is None and error['code'] in CONNECTION_ERRORS:
-            self.connection_label.setText('尚未连接模拟盘')
-            self.notice_label.setText('点击「启动策略」后，程序会按所选账号和当前参数准备连接。')
-            if self._strategy_starter is not None and self._strategy_starter.status_text:
-                self.show_home_feedback(self._strategy_starter.status_text)
-            elif self._session_dialog is not None and hasattr(self._session_dialog, 'status'):
-                self.show_home_feedback(self._session_dialog.status.text())
-            else:
-                self.show_home_feedback('尚未连接模拟盘')
-        else:
-            self.show_home_feedback(f"未取得最新状态 · {error['code']}")
+    def _job_failed(self, error):
+        self._bridge.job_failed(error)
 
     def _finished(self):
-        action=self._worker.action if self._worker is not None else None
-        super()._finished()
-        self._enable_commands(not self._closing and not self._stale and self.view is not None and not self.view['truncated'])
-        self.command_buttons['receipt'].setEnabled(not self._closing and self._worker is None and self.receipt_identity is not None)
-        positions_result, self._close_positions_result = self._close_positions_result, None
-        deferred,self._deferred_request=self._deferred_request,None
-        if self._closing:return
-        if positions_result is not None:
-            self._action(lambda: self._review_close_positions(*positions_result))
-        if deferred is None:
-            if self._connection_retry_pending or (action in ('command','status') and self.timer.isActive()):
-                self.refresh()
-            return
-        identity,action,args=deferred
-        if (self.view is None or identity!=self._command_binding() or
-                (action=='command' and (self._stale or self.view['truncated'])
-                 and args[0] not in OWNER_RECHECK_OPERATIONS)):
-            self._control_notice='请求未发送。请核对当前账户、执行器与参数状态。'
-            self.notice_label.setText(self._control_notice)
-            self.show_home_feedback(self._control_notice)
-        elif not (action=='command' and args[0]=='ARM_ENTRIES' and args[1]['scope_type']=='ACCOUNT'
-                  and self.view['entry_authority']=='ARMED'):
-            self._control_notice=None
-            self._start_job(action,args)
+        self._bridge.finished()
 
     def render_view(self):
         v=self.view;c=v['connection']
