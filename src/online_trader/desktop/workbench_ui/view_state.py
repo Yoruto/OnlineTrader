@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Literal
 
-from online_trader.desktop.workbench_ui.market_status import ProjectionRecord
+from online_trader.desktop.workbench_ui.market_status import (
+    ProjectionRecord,
+    QuoteHealth,
+    normalize_quote_health,
+)
+
+TrayStatus = Literal['error', 'running', 'idle']
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +26,9 @@ class ConnectionDisplay:
     available: bool
     armed: bool
     fault: bool
+    strategy_good: bool
+    strategy_alert: bool
+    tray_status: TrayStatus
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,12 +38,24 @@ class MarketHealthDisplay:
     alert: bool
 
 
-def derive_tray_status(view: ProjectionRecord, *, stale: bool) -> str:
-    """Return tray icon status ('error' / 'running' / 'idle') for the accepted projection."""
-    connection = view['connection']
-    if stale or connection.get('fault') or connection.get('recovery_required') or connection.get('clock_fault'):
-        return 'error'
-    return 'running' if view.get('entry_authority') == 'ARMED' else 'idle'
+def derive_tray_status(
+    view: ProjectionRecord | None,
+    *,
+    stale: bool,
+    truncated: bool = False,
+    owner_lifecycle: ProjectionRecord | None = None,
+    connection_recovery_source: str | None = None,
+) -> TrayStatus:
+    """Return unified tray icon status ('error' / 'running' / 'idle') for accepted state."""
+    effective_truncated = bool(truncated or (view and view.get('truncated')))
+    return derive_connection_display(
+        view,
+        stale=stale,
+        truncated=effective_truncated,
+        owner_lifecycle=owner_lifecycle,
+        connection_recovery_source=connection_recovery_source,
+        open_position_qty=0,
+    ).tray_status
 
 
 def derive_connection_display(
@@ -44,7 +67,7 @@ def derive_connection_display(
     connection_recovery_source: str | None,
     open_position_qty: int,
 ) -> ConnectionDisplay:
-    """Derive unified connection, strategy, and clock display labels from accepted state."""
+    """Derive unified connection, strategy, clock, and tray display state from accepted state."""
     connection = view['connection'] if view else {}
     config = view['configuration'] if view else {}
     connected = bool(connection.get('broker_connected', False))
@@ -52,10 +75,15 @@ def derive_connection_display(
     stale_view = bool(stale and view is not None)
     truncated_view = bool(view and truncated)
     fault = any(connection.get(key) for key in ('fault', 'storage_failed', 'clock_fault'))
-    available = bool(view and connected and synced and not (stale_view or fault or truncated_view))
+    owner_state = (owner_lifecycle or {}).get('state')
+    owner_degraded = owner_state in {'OWNER_CRASHED', 'OWNER_STOPPED', 'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'}
+    reconnecting = bool(connection_recovery_source)
+    recovery_required = bool(connection.get('recovery_required'))
+    available = bool(
+        view and connected and synced and not (stale_view or fault or truncated_view or owner_degraded or reconnecting)
+    )
     armed = bool(view and view.get('entry_authority') == 'ARMED')
 
-    owner_state = (owner_lifecycle or {}).get('state')
     if owner_state == 'OWNER_CRASHED':
         code = str((owner_lifecycle or {}).get('error_code') or 'E_RUNTIME_OWNER_EXITED')
         state = '后台已异常退出'
@@ -83,8 +111,8 @@ def derive_connection_display(
             description = '状态数据不完整，请在日志与诊断中核对'
     elif not connected:
         state, description = '尚未连接', '连接设置位于「账户与设置」'
-    elif not synced or connection.get('recovery_required'):
-        if view and view.get('strategy_intent') == 'RUNNING' and connection.get('recovery_required'):
+    elif not synced or recovery_required:
+        if view and view.get('strategy_intent') == 'RUNNING' and recovery_required:
             state = '策略已因异常暂停'
             description = '账户已连接 · 策略意图仍为运行，等待恢复核对（点击“重新核对”或停止策略）'
         else:
@@ -130,19 +158,60 @@ def derive_connection_display(
         else '状态未知'
         if owner_state in {'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'}
         else '重连中'
-        if connection_recovery_source
+        if reconnecting
         else '待核对'
         if stale_view or fault or truncated_view
         else '已连接'
         if connected
         else '未连接'
     )
-    sync_label = (
-        '已同步'
-        if available and synced
-        else '同步中'
-        if available and connected
-        else '未同步'
+    if owner_state in {'OWNER_CRASHED', 'OWNER_STOPPED'}:
+        sync_label = '未同步'
+    elif (
+        owner_state in {'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'}
+        or stale_view
+        or fault
+        or truncated_view
+        or recovery_required
+    ):
+        sync_label = '待核对'
+    elif connected and synced and not reconnecting:
+        sync_label = '已同步'
+    elif connected:
+        sync_label = '同步中'
+    else:
+        sync_label = '未同步'
+
+    strategy_good = bool(
+        available
+        and armed
+        and not recovery_required
+        and state in {'人工开仓已启用', '策略运行中'}
+    )
+    strategy_alert = bool(
+        owner_state in {'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'}
+        or reconnecting
+        or stale_view
+        or fault
+        or truncated_view
+        or recovery_required
+        or state in {'状态待核对', '正在核对', '策略已因异常暂停', '后台状态未知', '视图重连中'}
+    )
+    tray_status: TrayStatus = (
+        'error'
+        if (
+            stale_view
+            or fault
+            or truncated_view
+            or recovery_required
+            or owner_state in {'OWNER_CRASHED', 'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'}
+            or reconnecting
+        )
+        else 'idle'
+        if owner_state == 'OWNER_STOPPED'
+        else 'running'
+        if armed and connected and synced
+        else 'idle'
     )
     return ConnectionDisplay(
         state=state,
@@ -153,11 +222,14 @@ def derive_connection_display(
         available=available,
         armed=armed,
         fault=fault,
+        strategy_good=strategy_good,
+        strategy_alert=strategy_alert,
+        tray_status=tray_status,
     )
 
 
 def derive_market_health_display(
-    quote_states: Iterable[str],
+    quote_states: Iterable[QuoteHealth | str],
     *,
     available: bool,
     stale: bool,
@@ -165,29 +237,47 @@ def derive_market_health_display(
     snapshot_age: int | None,
 ) -> MarketHealthDisplay:
     """Derive toolbar market-health label and indicator flags without mixing UI staleness with Owner quote lag."""
-    states = tuple(quote_states)
-    lagging = sum(state == '行情已滞后' for state in states)
-    backlogged = sum(state == '本机处理积压' for state in states)
+    healths = tuple(normalize_quote_health(state) for state in quote_states)
+    counts = Counter(healths)
+    owner_alert = owner_state in {'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'}
     if owner_state == 'OWNER_CRASHED' and snapshot_age is not None:
-        label = f'后台已退出 · 快照滞后 {snapshot_age} 秒'
-    elif owner_state == 'OWNER_STOPPED':
-        label = '后台已停止'
-    elif stale and snapshot_age is not None:
-        label = f'界面未更新 {snapshot_age} 秒'
-    elif not available or not states:
-        label = '待同步'
-    elif all(state == '休市' for state in states):
-        label = '休市'
-    elif backlogged:
-        label = f'{backlogged} 个合约处理积压'
-    elif lagging:
-        label = f'{lagging} 个合约滞后'
-    elif '等待行情' in states:
-        label = '等待行情'
-    else:
-        label = '已更新'
-    return MarketHealthDisplay(
-        label=label,
-        good=label == '已更新',
-        alert=label.endswith('个合约滞后') or owner_state in {'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'},
-    )
+        return MarketHealthDisplay(
+            label=f'后台已退出 · 快照滞后 {snapshot_age} 秒',
+            good=False,
+            alert=False,
+        )
+    if owner_state == 'OWNER_STOPPED':
+        return MarketHealthDisplay(label='后台已停止', good=False, alert=False)
+    if stale and snapshot_age is not None:
+        return MarketHealthDisplay(label=f'界面未更新 {snapshot_age} 秒', good=False, alert=True)
+    if not available or not healths:
+        return MarketHealthDisplay(label='待同步', good=False, alert=owner_alert)
+    if all(health is QuoteHealth.CLOSED for health in healths):
+        return MarketHealthDisplay(label='休市', good=False, alert=False)
+
+    for health, suffix in (
+        (QuoteHealth.CLOCK_ERROR, '个合约时钟异常'),
+        (QuoteHealth.INVALID, '个合约报价异常'),
+        (QuoteHealth.SESSION_MISMATCH, '个合约跨盘段报价'),
+        (QuoteHealth.UNKNOWN, '个合约行情异常'),
+        (QuoteHealth.BACKLOGGED, '个合约处理积压'),
+        (QuoteHealth.STALE, '个合约滞后'),
+    ):
+        count = counts[health]
+        if count:
+            return MarketHealthDisplay(label=f'{count} {suffix}', good=False, alert=True)
+
+    for health, label in (
+        (QuoteHealth.WAITING_FIRST_QUOTE, '等待首笔报价'),
+        (QuoteHealth.WAITING, '等待行情'),
+        (QuoteHealth.QUIET, '盘口静默'),
+    ):
+        if counts[health]:
+            return MarketHealthDisplay(label=label, good=False, alert=owner_alert)
+
+    if counts[QuoteHealth.FRESH] and all(
+        health in {QuoteHealth.FRESH, QuoteHealth.CLOSED} for health in healths
+    ):
+        return MarketHealthDisplay(label='已更新', good=True, alert=owner_alert)
+
+    return MarketHealthDisplay(label='行情待核对', good=False, alert=True)

@@ -180,9 +180,19 @@ def attention_summary(
             detail_text='查看日志与诊断',
         )
     elif truncated:
-        result.update(title='状态数据不完整', items=['请查看“日志与诊断”，不要依据当前省略的数据重复操作'])
+        result.update(
+            title='状态数据不完整',
+            detail_target='logs',
+            detail_text='查看日志与诊断',
+            items=['请查看“日志与诊断”，不要依据当前省略的数据重复操作'],
+        )
     elif connection.get('storage_failed'):
-        result.update(title='运行存储异常', items=['Runtime 已禁止继续交易；请保留现场并查看运行事件（E_STORAGE）'])
+        result.update(
+            title='运行存储异常',
+            detail_target='logs',
+            detail_text='查看日志与诊断',
+            items=['Runtime 已禁止继续交易；请保留现场并查看运行事件（E_STORAGE）'],
+        )
     elif connection.get('clock_fault'):
         result.update(
             title='需要校准时间并核对',

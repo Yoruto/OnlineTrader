@@ -18,8 +18,17 @@ from PySide6.QtWidgets import QHeaderView, QScrollArea  # noqa: E402
 
 from online_trader.configuration.dsv import MAX_SYMBOLS  # noqa: E402
 from online_trader.desktop.runtime_client.state import ClientStateStore  # noqa: E402
+from online_trader.desktop.workbench_ui.home_attention import attention_summary  # noqa: E402
 from online_trader.desktop.workbench_ui.log_worker import LogSnapshot  # noqa: E402
+from online_trader.desktop.workbench_ui.market_status import (  # noqa: E402
+    QUOTE_HEALTH_LABELS,
+    QuoteHealth,
+    market_quote_health,
+    market_quote_states,
+    normalize_quote_health,
+)
 from online_trader.desktop.workbench_ui.order_rows import ORDER_HEADERS, TRADE_HEADERS  # noqa: E402
+from online_trader.desktop.workbench_ui.reasons import OWNER_RECOVERY_MESSAGES  # noqa: E402
 from online_trader.desktop.workbench_ui.run_log_source import WorkbenchLogLine  # noqa: E402
 from online_trader.desktop.workbench_ui.tables import fill_selectable, table  # noqa: E402
 from online_trader.desktop.workbench_ui.view_state import (  # noqa: E402
@@ -699,45 +708,309 @@ class ViewSelectionAndIsolationInvariantTests(unittest.TestCase):
             market_row = window.dashboard.market_overview.display_rows[code]
             self.assertIn(market_row.status, {'平仓待确认', '封板待平'})
 
-    def test_exchange_halt_and_slow_unacked_order_do_not_block_ui_render(self) -> None:
+    def test_exchange_halt_and_slow_unacked_order_sequence_preserves_ui_responsiveness(self) -> None:
+        import online_trader.desktop.workbench_layout as layout_mod
+
         builder = FakeRuntimeSnapshotBuilder(symbol_count=3, order_count=2, trade_count=1, cycle_count=1)
         with headless_workbench(profile=builder.profile) as (window, app, _tmp):
-            state, cursor, pub = builder.make_state(step=0, seq=1)
-            for market in state['view']['markets']:
-                market.update(
-                    fresh=False,
-                    market_session_active=False,
-                    symbol_health='MARKET_CLOSED',
-                    quote_time_reason='QUOTE_OUTSIDE_CURRENT_SESSION',
+            code = builder.contracts[0]
+
+            # Step 1: Active holding with fresh quotes -> top bar green "已更新".
+            state0, cursor0, pub0 = builder.make_state(step=0, mutate_quotes=True, seq=1)
+            state0['view']['cycles'][0].update(
+                contract_id=code,
+                remaining_quantity=2,
+                target_remaining_quantity=2,
+                exit_pending=False,
+            )
+            window._runtime_client_store.apply(state0, cursor0, pub0)
+            app.processEvents()
+            self.assertEqual(window.dashboard.toolbar_status[0][1].text(), '行情 已更新')
+            self.assertIn('#14a163', window.dashboard.toolbar_status[0][0].styleSheet())
+
+            # Step 2: Close order submitted and still NOT_SEEN -> exchange halt begins ("DEFERRED_HALTED").
+            orders_grid = window.dashboard.orders.current_table
+            for tick in range(1, 5):
+                state, cursor, pub = builder.make_state(step=tick, mutate_quotes=True, seq=tick + 1)
+                state['view']['orders'][0].update(
+                    child_order_id='ord-slow',
+                    contract_id=code,
+                    effect='REDUCE',
+                    send_state='CONFIRMED',
+                    broker_state='NOT_SEEN',
+                    potential_remaining=2,
+                    terminal_confirmed=False,
                 )
-            state['view']['orders'][0].update(
+                state['view']['cycles'][0].update(
+                    contract_id=code,
+                    remaining_quantity=2,
+                    target_remaining_quantity=0,
+                    exit_pending=True,
+                    exit_wait_reason='DEFERRED_HALTED',
+                    exit_responsibility={'state': 'RETRY_SCHEDULED'},
+                )
+                state['view']['connection']['account_positions'] = [
+                    {
+                        'contract_id': code,
+                        'configured': True,
+                        'actual_long': 2,
+                        'actual_short': 0,
+                        'target_long': 0,
+                        'target_short': 0,
+                        'excess_long': 2,
+                        'excess_short': 0,
+                        'status': 'DEFERRED_HALTED',
+                        'wait_reason': 'DEFERRED_HALTED',
+                    }
+                ]
+                state['view']['markets'][0].update(
+                    fresh=False,
+                    symbol_health='STALE' if tick % 2 else 'WAITING_FIRST_QUOTE',
+                )
+                window._runtime_client_store.apply(state, cursor, pub)
+                # Exercise user tab switching during halted close sequence without UI stalls.
+                window.dashboard.tabs.setCurrentIndex(tick % window.dashboard.tabs.count())
+                app.processEvents()
+
+                self.assertNotEqual(window.dashboard.toolbar_status[0][1].text(), '行情 已更新')
+                self.assertNotIn('#14a163', window.dashboard.toolbar_status[0][0].styleSheet())
+                row_idx = _find_row_by_role(orders_grid, 'ord-slow')
+                self.assertGreaterEqual(row_idx, 0)
+                self.assertEqual(orders_grid.item(row_idx, 7).text(), '等待回报')
+                self.assertEqual(window.tables['protection'].item(0, 8).text(), '2')
+                self.assertEqual(window.dashboard.market_overview.display_rows[code].status, '平仓待确认')
+
+            # Step 3: Trading resumes, slow order is accepted (ALIVE), then filled -> position closes cleanly.
+            state_alive, cursor_alive, pub_alive = builder.make_state(step=5, mutate_quotes=True, seq=6)
+            state_alive['view']['orders'][0].update(
                 child_order_id='ord-slow',
+                contract_id=code,
+                effect='REDUCE',
                 send_state='CONFIRMED',
-                broker_state='NOT_SEEN',
-                potential_remaining=1,
+                broker_state='ALIVE',
+                potential_remaining=2,
                 terminal_confirmed=False,
             )
-            window._runtime_client_store.apply(state, cursor, pub)
+            state_alive['view']['cycles'][0].update(
+                contract_id=code,
+                remaining_quantity=2,
+                target_remaining_quantity=0,
+                exit_pending=True,
+            )
+            window._runtime_client_store.apply(state_alive, cursor_alive, pub_alive)
             app.processEvents()
+            self.assertEqual(window.dashboard.toolbar_status[0][1].text(), '行情 已更新')
+            row_idx = _find_row_by_role(orders_grid, 'ord-slow')
+            self.assertEqual(orders_grid.item(row_idx, 7).text(), '挂单')
 
-            self.assertEqual(window.dashboard.toolbar_status[0][1].text(), '行情 休市')
-            orders_grid = window.dashboard.orders.current_table
+            state_filled, cursor_filled, pub_filled = builder.make_state(
+                step=6, mutate_quotes=True, drop_cycle_ids={'cyc-1'}, seq=7
+            )
+            state_filled['view']['orders'][0].update(
+                child_order_id='ord-slow',
+                contract_id=code,
+                effect='REDUCE',
+                send_state='CONFIRMED',
+                broker_state='FILLED',
+                potential_remaining=0,
+                terminal_confirmed=True,
+            )
+            state_filled['view']['connection']['account_positions'] = []
+            with patch.object(layout_mod, 'market_quote_states', wraps=layout_mod.market_quote_states) as mqs_spy:
+                window._runtime_client_store.apply(state_filled, cursor_filled, pub_filled)
+                app.processEvents()
+                self.assertLessEqual(mqs_spy.call_count, 1)
+
+            self.assertEqual(window.dashboard.toolbar_status[0][1].text(), '行情 已更新')
+            self.assertEqual(window.tables['protection'].rowCount(), 0)
             row_idx = _find_row_by_role(orders_grid, 'ord-slow')
             self.assertGreaterEqual(row_idx, 0)
-            self.assertEqual(orders_grid.item(row_idx, 7).text(), '等待回报')
+            self.assertEqual(orders_grid.item(row_idx, 7).text(), '全部成交')
+            self.assertEqual(window.dashboard.hang_monitor.dump_count, 0)
 
-    def test_high_rate_64_symbol_burst_stays_responsive_without_hang_dumps(self) -> None:
+    def test_high_rate_64_symbol_quote_burst_enforces_no_io_and_no_redundant_orders_render(self) -> None:
+        import online_trader.desktop.workbench_ui.orders as orders_mod
+
         builder = FakeRuntimeSnapshotBuilder(symbol_count=MAX_SYMBOLS, order_count=60, trade_count=60, cycle_count=8)
         with headless_workbench(profile=builder.profile) as (window, app, _tmp):
-            for step in range(50):
-                state, cursor, pub = builder.make_state(step=step, mutate_quotes=True, seq=step + 1)
-                window._runtime_client_store.apply(state, cursor, pub)
-                app.processEvents()
+            log_hotpath_calls = 0
+            disk_io_calls = 0
+            orders_render_calls = 0
+            sorted_orders_calls = 0
+            main_tid = threading.get_ident()
+            in_layout_render = [False]
+
+            orig_layout_render = window.dashboard.render
+            orig_latest_run = window.dashboard.log_source.latest_run
+            orig_logged_reasons = window.dashboard.log_source.logged_strategy_reasons
+            orig_orders_render = window.dashboard.orders.render
+            orig_sorted_orders = orders_mod.sorted_orders
+            orig_os_stat = os.stat
+            orig_path_open = Path.open
+            orig_path_glob = Path.glob
+
+            def wrapped_layout_render(*args, **kwargs):
+                in_layout_render[0] = True
+                try:
+                    return orig_layout_render(*args, **kwargs)
+                finally:
+                    in_layout_render[0] = False
+
+            def count_stat(path, *args, **kwargs):
+                nonlocal disk_io_calls
+                if in_layout_render[0] and threading.get_ident() == main_tid:
+                    disk_io_calls += 1
+                return orig_os_stat(path, *args, **kwargs)
+
+            def count_open(path_self, *args, **kwargs):
+                nonlocal disk_io_calls
+                if in_layout_render[0] and threading.get_ident() == main_tid:
+                    disk_io_calls += 1
+                return orig_path_open(path_self, *args, **kwargs)
+
+            def count_glob(path_self, *args, **kwargs):
+                nonlocal disk_io_calls
+                if in_layout_render[0] and threading.get_ident() == main_tid:
+                    disk_io_calls += 1
+                return orig_path_glob(path_self, *args, **kwargs)
+
+            def count_latest_run(*args, **kwargs):
+                nonlocal log_hotpath_calls
+                log_hotpath_calls += 1
+                return orig_latest_run(*args, **kwargs)
+
+            def count_logged_reasons(*args, **kwargs):
+                nonlocal log_hotpath_calls
+                log_hotpath_calls += 1
+                return orig_logged_reasons(*args, **kwargs)
+
+            def count_orders_render(*args, **kwargs):
+                nonlocal orders_render_calls
+                orders_render_calls += 1
+                return orig_orders_render(*args, **kwargs)
+
+            def count_sorted_orders(*args, **kwargs):
+                nonlocal sorted_orders_calls
+                sorted_orders_calls += 1
+                return orig_sorted_orders(*args, **kwargs)
+
+            # Prime once outside measured steady quote-only burst.
+            init_state, init_cursor, init_pub = builder.make_state(step=0, mutate_quotes=True, seq=1)
+            window._runtime_client_store.apply(init_state, init_cursor, init_pub)
+            app.processEvents()
+
+            with (
+                patch.object(window.dashboard, 'render', side_effect=wrapped_layout_render),
+                patch.object(os, 'stat', count_stat),
+                patch.object(Path, 'open', count_open),
+                patch.object(Path, 'glob', count_glob),
+                patch.object(window.dashboard.log_source, 'latest_run', side_effect=count_latest_run),
+                patch.object(window.dashboard.log_source, 'logged_strategy_reasons', side_effect=count_logged_reasons),
+                patch.object(window.dashboard.orders, 'render', side_effect=count_orders_render),
+                patch.object(orders_mod, 'sorted_orders', side_effect=count_sorted_orders),
+            ):
+                for step in range(1, 51):
+                    state, cursor, pub = builder.make_state(step=step, mutate_quotes=True, seq=step + 1)
+                    window._runtime_client_store.apply(state, cursor, pub)
+                    app.processEvents()
+
+            self.assertEqual(log_hotpath_calls, 0)
+            self.assertEqual(disk_io_calls, 0)
+            self.assertEqual(orders_render_calls, 0)
+            self.assertEqual(sorted_orders_calls, 0)
             self.assertEqual(window.dashboard.hang_monitor.dump_count, 0)
             self.assertEqual(window.dashboard.market_overview.grid.rowCount(), MAX_SYMBOLS)
 
 
 class ViewPureStateDerivationTests(unittest.TestCase):
+    def test_quote_health_classification_and_mixed_aggregation_fail_closed(self) -> None:
+        self.assertEqual(len(QuoteHealth), 11)
+        for health in QuoteHealth:
+            label = QUOTE_HEALTH_LABELS[health]
+            self.assertIs(normalize_quote_health(health), health)
+            self.assertIs(normalize_quote_health(health.value), health)
+            self.assertIs(normalize_quote_health(label), health)
+        self.assertIs(normalize_quote_health('未知枚举'), QuoteHealth.UNKNOWN)
+
+        # Unknown state must fail closed with alert=True, good=False.
+        unknown = derive_market_health_display(
+            [QuoteHealth.FRESH, '未定义异常状态'],
+            available=True,
+            stale=False,
+            owner_state=None,
+            snapshot_age=0,
+        )
+        self.assertFalse(unknown.good)
+        self.assertTrue(unknown.alert)
+        self.assertEqual(unknown.label, '1 个合约行情异常')
+
+        # Exhaustively verify every non-FRESH standalone state never produces green "已更新".
+        expected_non_fresh = [
+            (QuoteHealth.STALE, '1 个合约滞后', True),
+            (QuoteHealth.BACKLOGGED, '1 个合约处理积压', True),
+            (QuoteHealth.CLOCK_ERROR, '1 个合约时钟异常', True),
+            (QuoteHealth.INVALID, '1 个合约报价异常', True),
+            (QuoteHealth.SESSION_MISMATCH, '1 个合约跨盘段报价', True),
+            (QuoteHealth.UNKNOWN, '1 个合约行情异常', True),
+            (QuoteHealth.WAITING_FIRST_QUOTE, '等待首笔报价', False),
+            (QuoteHealth.WAITING, '等待行情', False),
+            (QuoteHealth.QUIET, '盘口静默', False),
+            (QuoteHealth.CLOSED, '休市', False),
+        ]
+        for health, expected_label, expected_alert in expected_non_fresh:
+            display = derive_market_health_display(
+                [health],
+                available=True,
+                stale=False,
+                owner_state=None,
+                snapshot_age=0,
+            )
+            self.assertFalse(display.good, f'{health} must never report good=True')
+            self.assertEqual(display.label, expected_label)
+            self.assertEqual(display.alert, expected_alert)
+
+        # Mixed contracts: hard anomaly or soft non-fresh state overrides FRESH on sibling contract.
+        mixed_cases = [
+            ([QuoteHealth.FRESH, QuoteHealth.INVALID], '1 个合约报价异常', False, True),
+            ([QuoteHealth.FRESH, QuoteHealth.CLOCK_ERROR], '1 个合约时钟异常', False, True),
+            ([QuoteHealth.FRESH, QuoteHealth.SESSION_MISMATCH], '1 个合约跨盘段报价', False, True),
+            ([QuoteHealth.FRESH, QuoteHealth.WAITING_FIRST_QUOTE], '等待首笔报价', False, False),
+            ([QuoteHealth.FRESH, QuoteHealth.QUIET], '盘口静默', False, False),
+            ([QuoteHealth.FRESH, QuoteHealth.CLOSED], '已更新', True, False),
+            ([QuoteHealth.FRESH, QuoteHealth.FRESH], '已更新', True, False),
+        ]
+        for inputs, label, good, alert in mixed_cases:
+            display = derive_market_health_display(
+                inputs,
+                available=True,
+                stale=False,
+                owner_state=None,
+                snapshot_age=0,
+            )
+            self.assertEqual((display.label, display.good, display.alert), (label, good, alert))
+
+        # Verify structured classification agrees with localized labels.
+        markets = {
+            'A': {'fresh': True, 'symbol_health': 'FRESH'},
+            'B': {'fresh': False, 'symbol_health': 'INVALID_QUOTE'},
+            'C': {'fresh': False, 'quote_time_reason': 'QUOTE_LEADS_LOCAL_UTC'},
+            'D': {'fresh': False, 'local_market_wait_ns': 123},
+        }
+        health_map = market_quote_health(markets, markets.keys(), {})
+        self.assertEqual(
+            health_map,
+            {
+                'A': QuoteHealth.FRESH,
+                'B': QuoteHealth.INVALID,
+                'C': QuoteHealth.CLOCK_ERROR,
+                'D': QuoteHealth.BACKLOGGED,
+            },
+        )
+        self.assertEqual(
+            market_quote_states(markets, markets.keys(), {}),
+            {k: QUOTE_HEALTH_LABELS[v] for k, v in health_map.items()},
+        )
+
     def test_derive_connection_display_and_tray_status(self) -> None:
         builder = FakeRuntimeSnapshotBuilder(symbol_count=3, entry_authority='ARMED')
         state, _cursor, _pub = builder.make_state(step=0, entry_authority='ARMED', seq=1)
@@ -756,6 +1029,9 @@ class ViewPureStateDerivationTests(unittest.TestCase):
         self.assertEqual(armed.clock, '无已知异常')
         self.assertEqual(armed.sync_label, '已同步')
         self.assertTrue(armed.available)
+        self.assertTrue(armed.strategy_good)
+        self.assertFalse(armed.strategy_alert)
+        self.assertEqual(armed.tray_status, 'running')
         self.assertEqual(derive_tray_status(view, stale=False), 'running')
 
         crashed = derive_connection_display(
@@ -769,12 +1045,31 @@ class ViewPureStateDerivationTests(unittest.TestCase):
         self.assertEqual(crashed.state, '后台已异常退出')
         self.assertIn('E_TEST', crashed.description)
         self.assertEqual(crashed.health, '已退出')
+        self.assertEqual(crashed.sync_label, '未同步')
         self.assertFalse(crashed.available)
-        self.assertEqual(derive_tray_status(view, stale=True), 'error')
+        self.assertFalse(crashed.strategy_good)
+        self.assertEqual(crashed.tray_status, 'error')
+        self.assertEqual(
+            derive_tray_status(view, stale=False, owner_lifecycle={'state': 'OWNER_CRASHED'}),
+            'error',
+        )
+
+        stopped = derive_connection_display(
+            view,
+            stale=False,
+            truncated=False,
+            owner_lifecycle={'state': 'OWNER_STOPPED'},
+            connection_recovery_source=None,
+            open_position_qty=0,
+        )
+        self.assertFalse(stopped.available)
+        self.assertFalse(stopped.strategy_good)
+        self.assertEqual(stopped.sync_label, '未同步')
+        self.assertEqual(stopped.tray_status, 'idle')
 
         reconnecting = derive_connection_display(
             view,
-            stale=True,
+            stale=False,
             truncated=False,
             owner_lifecycle={'state': 'VIEW_RECONNECTING'},
             connection_recovery_source=None,
@@ -782,6 +1077,97 @@ class ViewPureStateDerivationTests(unittest.TestCase):
         )
         self.assertEqual(reconnecting.state, '视图重连中')
         self.assertEqual(reconnecting.health, '状态未知')
+        self.assertFalse(reconnecting.available)
+        self.assertFalse(reconnecting.strategy_good)
+        self.assertTrue(reconnecting.strategy_alert)
+        self.assertEqual(reconnecting.sync_label, '待核对')
+        self.assertEqual(
+            derive_tray_status(view, stale=False, owner_lifecycle={'state': 'VIEW_RECONNECTING'}),
+            'error',
+        )
+
+        for source, expected_state, expected_sync in (
+            ('owner', '工作台重连中', '同步中'),
+            ('broker', '柜台重连中', '同步中'),
+        ):
+            rec = derive_connection_display(
+                view,
+                stale=False,
+                truncated=False,
+                owner_lifecycle=None,
+                connection_recovery_source=source,
+                open_position_qty=0,
+            )
+            self.assertEqual(rec.state, expected_state)
+            self.assertEqual(rec.sync_label, expected_sync)
+            self.assertFalse(rec.available)
+            self.assertFalse(rec.strategy_good)
+            self.assertTrue(rec.strategy_alert)
+            self.assertEqual(rec.tray_status, 'error')
+            self.assertEqual(
+                derive_tray_status(view, stale=False, connection_recovery_source=source),
+                'error',
+            )
+
+        syncing_view = dict(view) | {'connection': dict(view['connection']) | {'synchronized': False}}
+        syncing = derive_connection_display(
+            syncing_view,
+            stale=False,
+            truncated=False,
+            owner_lifecycle=None,
+            connection_recovery_source=None,
+            open_position_qty=0,
+        )
+        self.assertEqual(syncing.state, '正在核对')
+        self.assertEqual(syncing.sync_label, '同步中')
+        self.assertFalse(syncing.strategy_good)
+        self.assertTrue(syncing.strategy_alert)
+
+        recovery_paused_view = dict(view) | {
+            'entry_authority': 'ARMED',
+            'strategy_intent': 'RUNNING',
+            'connection': dict(view['connection']) | {'recovery_required': True},
+        }
+        recovery_paused = derive_connection_display(
+            recovery_paused_view,
+            stale=False,
+            truncated=False,
+            owner_lifecycle=None,
+            connection_recovery_source=None,
+            open_position_qty=1,
+        )
+        self.assertEqual(recovery_paused.state, '策略已因异常暂停')
+        self.assertEqual(recovery_paused.sync_label, '待核对')
+        self.assertFalse(recovery_paused.strategy_good)
+        self.assertTrue(recovery_paused.strategy_alert)
+        self.assertEqual(recovery_paused.tray_status, 'error')
+
+        truncated_disp = derive_connection_display(
+            view,
+            stale=False,
+            truncated=True,
+            owner_lifecycle=None,
+            connection_recovery_source=None,
+            open_position_qty=0,
+        )
+        self.assertEqual(truncated_disp.sync_label, '待核对')
+        self.assertFalse(truncated_disp.strategy_good)
+        self.assertTrue(truncated_disp.strategy_alert)
+        self.assertEqual(truncated_disp.tray_status, 'error')
+        self.assertEqual(derive_tray_status(dict(view) | {'truncated': True}, stale=False), 'error')
+
+        storage_bad_view = dict(view) | {'connection': dict(view['connection']) | {'storage_failed': True}}
+        storage_bad = derive_connection_display(
+            storage_bad_view,
+            stale=False,
+            truncated=False,
+            owner_lifecycle=None,
+            connection_recovery_source=None,
+            open_position_qty=0,
+        )
+        self.assertEqual(storage_bad.sync_label, '待核对')
+        self.assertEqual(storage_bad.tray_status, 'error')
+        self.assertEqual(derive_tray_status(storage_bad_view, stale=False), 'error')
 
         draining_view = dict(view) | {'entry_authority': 'DISARMED', 'runtime_mode': 'DRAINING'}
         draining = derive_connection_display(
@@ -808,6 +1194,113 @@ class ViewPureStateDerivationTests(unittest.TestCase):
         )
         self.assertEqual(clock_bad.clock, '异常')
         self.assertEqual(derive_tray_status(clock_bad_view, stale=False), 'error')
+
+    def test_attention_summary_fault_branches_expose_actionable_recovery_and_buttons(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3)
+        base_state, _cursor, _pub = builder.make_state(step=0, seq=1)
+        base_view = base_state['view']
+        owner_fault_code = next(iter(OWNER_RECOVERY_MESSAGES))
+
+        fault_cases = [
+            ('OWNER_CRASHED', base_view, False, False, {'state': 'OWNER_CRASHED', 'error_code': 'E_BOOM'}),
+            ('OWNER_STOPPED', base_view, False, False, {'state': 'OWNER_STOPPED'}),
+            ('OWNER_UNRESPONSIVE', base_view, False, False, {'state': 'OWNER_UNRESPONSIVE'}),
+            ('VIEW_RECONNECTING', base_view, False, False, {'state': 'VIEW_RECONNECTING'}),
+            ('stale', base_view, True, False, {}),
+            ('truncated', base_view, False, True, {}),
+            (
+                'storage_failed',
+                dict(base_view) | {'connection': dict(base_view['connection']) | {'storage_failed': True}},
+                False,
+                False,
+                {},
+            ),
+            (
+                'clock_fault',
+                dict(base_view) | {'connection': dict(base_view['connection']) | {'clock_fault': 'NTP_SKEW'}},
+                False,
+                False,
+                {},
+            ),
+            (
+                'CROSS_DAY_MANUAL_REVIEW_REQUIRED',
+                dict(base_view)
+                | {'blocks': [{'active': True, 'reason_code': 'CROSS_DAY_MANUAL_REVIEW_REQUIRED'}]},
+                False,
+                False,
+                {},
+            ),
+            (
+                'owner_faults',
+                dict(base_view) | {'blocks': [{'active': True, 'reason_code': owner_fault_code}]},
+                False,
+                False,
+                {},
+            ),
+            (
+                'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT',
+                dict(base_view)
+                | {'blocks': [{'active': True, 'reason_code': 'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT'}]},
+                False,
+                False,
+                {},
+            ),
+            (
+                'recovery_required',
+                dict(base_view) | {'connection': dict(base_view['connection']) | {'recovery_required': True}},
+                False,
+                False,
+                {},
+            ),
+            (
+                'unknown_orders',
+                dict(base_view)
+                | {'orders': [dict(base_view['orders'][0]) | {'send_state': 'UNKNOWN'}]},
+                False,
+                False,
+                {},
+            ),
+        ]
+        for label, case_view, is_stale, is_truncated, lifecycle in fault_cases:
+            att = attention_summary(
+                case_view,
+                [],
+                stale=is_stale,
+                truncated=is_truncated,
+                issue='',
+                owner_lifecycle=lifecycle,
+                snapshot_age=12 if is_stale else 0,
+            )
+            self.assertIsNotNone(att, f'{label} must produce an attention banner')
+            assert att is not None
+            self.assertTrue(att['title'], f'{label} must have non-empty title')
+            self.assertTrue(att['items'], f'{label} must have explanation items')
+            self.assertTrue(
+                bool(att['reconcile']) or att['detail_target'] is not None,
+                f'{label} must expose a real recovery or detail button target',
+            )
+
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            for mode in ('truncated', 'storage_failed'):
+                state, cursor, pub = builder.make_state(step=1, seq=2)
+                if mode == 'truncated':
+                    state['view']['truncated'] = True
+                else:
+                    state['view']['connection']['storage_failed'] = True
+                window._runtime_client_store.apply(state, cursor, pub)
+                app.processEvents()
+                panel = window.dashboard.home_header_panel
+                self.assertFalse(panel.home_detail_button.isHidden(), f'{mode} must show detail button')
+                self.assertTrue(panel.home_detail_button.isEnabled(), f'{mode} detail button must be enabled')
+                window.dashboard.tabs.setCurrentIndex(0)
+                panel.home_detail_button.click()
+                app.processEvents()
+                self.assertEqual(
+                    window.dashboard.tabs.tabText(window.dashboard.tabs.currentIndex()),
+                    '日志与诊断',
+                )
+                # Strategy toolbar dot must not show green in fault/truncated state.
+                self.assertNotIn('#14a163', window.dashboard.toolbar_status[2][0].styleSheet())
 
     def test_derive_market_health_display_separates_ui_staleness_from_owner_lag(self) -> None:
         stale_ui = derive_market_health_display(

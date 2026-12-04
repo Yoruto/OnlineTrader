@@ -1,9 +1,68 @@
 """Display labels for accepted market and convergence projections."""
 
 from collections.abc import Iterable, Mapping
+from enum import StrEnum
+from types import MappingProxyType
 from typing import Any
 
 ProjectionRecord = Mapping[str, Any]
+
+
+class QuoteHealth(StrEnum):
+    """Structured per-contract quote health states."""
+
+    FRESH = 'FRESH'
+    STALE = 'STALE'
+    QUIET = 'QUIET'
+    CLOSED = 'CLOSED'
+    WAITING_FIRST_QUOTE = 'WAITING_FIRST_QUOTE'
+    WAITING = 'WAITING'
+    INVALID = 'INVALID'
+    SESSION_MISMATCH = 'SESSION_MISMATCH'
+    CLOCK_ERROR = 'CLOCK_ERROR'
+    BACKLOGGED = 'BACKLOGGED'
+    UNKNOWN = 'UNKNOWN'
+
+
+QUOTE_HEALTH_LABELS: Mapping[QuoteHealth, str] = MappingProxyType({
+    QuoteHealth.FRESH: '新鲜',
+    QuoteHealth.STALE: '行情已滞后',
+    QuoteHealth.QUIET: '盘口静默',
+    QuoteHealth.CLOSED: '休市',
+    QuoteHealth.WAITING_FIRST_QUOTE: '等待首笔报价',
+    QuoteHealth.WAITING: '等待行情',
+    QuoteHealth.INVALID: '报价异常',
+    QuoteHealth.SESSION_MISMATCH: '跨盘段报价',
+    QuoteHealth.CLOCK_ERROR: '时钟异常',
+    QuoteHealth.BACKLOGGED: '本机处理积压',
+    QuoteHealth.UNKNOWN: '状态未知',
+})
+
+QUOTE_HEALTH_BY_LABEL: Mapping[str, QuoteHealth] = MappingProxyType({
+    label: health for health, label in QUOTE_HEALTH_LABELS.items()
+})
+
+_SYMBOL_HEALTH_MAP: Mapping[str, QuoteHealth] = MappingProxyType({
+    'FRESH': QuoteHealth.FRESH,
+    'STALE': QuoteHealth.STALE,
+    'QUIET': QuoteHealth.QUIET,
+    'MARKET_CLOSED': QuoteHealth.CLOSED,
+    'WAITING_FIRST_QUOTE': QuoteHealth.WAITING_FIRST_QUOTE,
+    'INVALID_QUOTE': QuoteHealth.INVALID,
+    'SESSION_MISMATCH': QuoteHealth.SESSION_MISMATCH,
+})
+
+
+def normalize_quote_health(value: QuoteHealth | str) -> QuoteHealth:
+    """Normalize a QuoteHealth member, enum string, or display label fail-closed."""
+    if isinstance(value, QuoteHealth):
+        return value
+    if value in QUOTE_HEALTH_BY_LABEL:
+        return QUOTE_HEALTH_BY_LABEL[value]
+    try:
+        return QuoteHealth(value)
+    except ValueError:
+        return QuoteHealth.UNKNOWN
 
 
 def current_trading_day(view: ProjectionRecord) -> str | None:
@@ -82,44 +141,46 @@ def convergence_status_label(conv_state: str | None, wait_reason: str | None, *,
     return '收敛平仓中' if configured else '清仓收敛中'
 
 
-def market_quote_states(
+def market_quote_health(
     markets: Mapping[str, ProjectionRecord], codes: Iterable[str], monitor: ProjectionRecord
-) -> dict[str, str]:
+) -> dict[str, QuoteHealth]:
+    """Classify per-contract quote health into structured QuoteHealth values."""
     legacy_resting = monitor.get('quote_status') == '休市' and not any(
         quote.get('market_session_active') is True or quote.get('fresh') for quote in markets.values()
     )
-    symbol_health_labels = {
-        'FRESH': '新鲜',
-        'STALE': '行情已滞后',
-        'QUIET': '盘口静默',
-        'MARKET_CLOSED': '休市',
-        'WAITING_FIRST_QUOTE': '等待首笔报价',
-        'INVALID_QUOTE': '报价异常',
-        'SESSION_MISMATCH': '跨盘段报价',
-    }
-    states = {}
+    states: dict[str, QuoteHealth] = {}
     for code in codes:
         quote = markets.get(code, {})
         reason = quote.get('quote_time_reason')
         symbol_health = quote.get('symbol_health')
         if quote.get('local_market_wait_ns') is not None:
-            states[code] = '本机处理积压'
+            states[code] = QuoteHealth.BACKLOGGED
         elif reason in {'CLOCK_PROTECTION_WINDOW_EXPIRED', 'QUOTE_LEADS_LOCAL_UTC', 'QUOTE_REFERENCE_CONFLICT'}:
-            states[code] = '时钟异常'
-        elif symbol_health in symbol_health_labels:
-            states[code] = symbol_health_labels[symbol_health]
+            states[code] = QuoteHealth.CLOCK_ERROR
+        elif symbol_health in _SYMBOL_HEALTH_MAP:
+            states[code] = _SYMBOL_HEALTH_MAP[symbol_health]
         elif reason == 'QUOTE_OUTSIDE_CURRENT_SESSION':
-            states[code] = '休市'
+            states[code] = QuoteHealth.CLOSED
         elif reason == 'QUOTE_SESSION_MISMATCH':
-            states[code] = '跨盘段报价'
+            states[code] = QuoteHealth.SESSION_MISMATCH
         elif reason in {'QUOTE_TIMESTAMP_INVALID', 'QUOTE_TIME_REGRESSION', 'QUOTE_SESSION_UNKNOWN'}:
-            states[code] = '报价异常'
+            states[code] = QuoteHealth.INVALID
         elif quote.get('fresh'):
-            states[code] = '新鲜'
+            states[code] = QuoteHealth.FRESH
         elif legacy_resting and reason is None and quote.get('market_session_active') is not True:
-            states[code] = '休市'
+            states[code] = QuoteHealth.CLOSED
         elif quote.get('source_time_utc'):
-            states[code] = '行情已滞后'
+            states[code] = QuoteHealth.STALE
         else:
-            states[code] = '等待行情'
+            states[code] = QuoteHealth.WAITING
     return states
+
+
+def market_quote_states(
+    markets: Mapping[str, ProjectionRecord], codes: Iterable[str], monitor: ProjectionRecord
+) -> dict[str, str]:
+    """Return localized per-contract quote status labels for display tables."""
+    return {
+        code: QUOTE_HEALTH_LABELS[health]
+        for code, health in market_quote_health(markets, codes, monitor).items()
+    }

@@ -513,7 +513,15 @@ class WorkbenchWindow(StatusWindow):
             return
         self._last_rendered_stale = self._stale
         v=self.view;c=v['connection']
-        self._tray.set_status(derive_tray_status(v, stale=self._stale))
+        self._tray.set_status(
+            derive_tray_status(
+                v,
+                stale=self._stale,
+                truncated=bool(v.get('truncated')),
+                owner_lifecycle=self.owner_lifecycle,
+                connection_recovery_source=self.connection_recovery_source,
+            )
+        )
         authority_label='人工开仓权限' if v['configuration'].get('manual_workbench') else '自动开仓权限'
         diagnostics = v['configuration'].get('strategy_diagnostics', {})
         diagnostic_notice = ''

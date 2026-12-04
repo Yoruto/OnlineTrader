@@ -917,7 +917,7 @@ class WorkbenchLayout:
         for (dot, label), (title, value, good, alert) in zip(self.toolbar_status, (
             ('行情', market_health, market_display.good, market_display.alert),
             ('交易', health, health == '已连接', health in {'重连中', '待核对', '状态未知'}),
-            ('策略', state, armed and available, state in {'状态待核对', '正在核对', '后台状态未知', '视图重连中'} or bool(w.connection_recovery_source)),
+            ('策略', state, conn_display.strategy_good, conn_display.strategy_alert),
             ('校时', clock, clock == '无已知异常', clock == '异常'),
         )):
             label.setText(f'{title} {value}')
