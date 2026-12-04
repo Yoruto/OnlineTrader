@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
 
 from online_trader.accounts import AccountStore
 from online_trader.configuration.dsv import DsvProfile
-from online_trader.contracts.codec import strict_loads
 from online_trader.desktop.app import StatusWindow
 from online_trader.desktop.dingtalk import WorkbenchDingTalk
 from online_trader.desktop.notifications import WorkbenchSounds
@@ -25,6 +24,7 @@ from online_trader.desktop.tray import WorkbenchTray
 from online_trader.desktop.workbench_layout import QUOTE_TIME_MESSAGES, WorkbenchLayout, format_reason_text
 from online_trader.desktop.workbench_shell import (
     RuntimeShutdownWorker as _RuntimeShutdownWorker,  # noqa: F401 - compatibility re-export
+    WorkbenchCommandsCoordinator,
     WorkbenchMaintenanceCoordinator,
 )
 from online_trader.desktop.workbench_ui.account_settings import AccountPickerState
@@ -325,6 +325,7 @@ class WorkbenchWindow(StatusWindow):
             from online_trader.desktop.update_ui import ManagedUpdateController
             self.update_controller = ManagedUpdateController(self, update_root, update_restart)
         self._maintenance = WorkbenchMaintenanceCoordinator(self)
+        self._commands = WorkbenchCommandsCoordinator(self)
         self.dashboard=WorkbenchLayout(self, dsv_config=dsv_config, require_reviewed_profile=use_desktop_dsv)
         # Compatibility for callers that inspect the existing Workbench table registry.
         self.tables.update(orders=self.dashboard.orders.current_table, trades=self.dashboard.orders.fills_table)
@@ -1172,32 +1173,7 @@ class WorkbenchWindow(StatusWindow):
             return  # A pending network result may arrive after the workbench closes.
 
     def pause_entries(self):
-        self.cancel_timed_start()
-        if self.view is None:
-            return
-        scope={'scope_type':'ACCOUNT','scope_ids':[]}
-        config=self.view['configuration']
-        if 'cancel_on_stop' not in config:
-            if self.view['entry_authority']=='ARMED':
-                self.send('PAUSE_NEW_ENTRIES',scope,{'cancel_owned_entry_remainders':False})
-            return
-        if config.get('strategy_stop_requested'):
-            return
-        params={}
-        review=config.get('native_cancel_review',{})
-        if (not self._stale and not self.published_snapshot_expired() and config['cancel_on_stop']
-                and review.get('eligible') and review.get('external_count')):
-            identity=self._command_binding()
-            contracts='、'.join(f'{code} {count} 笔' for code,count in sorted(review['by_contract'].items()))
-            message=f"停止策略时，是否同时撤销当前 {review['external_count']} 笔外部委托？\n{contracts}\n选择否仍会停止策略，并按设置处理自有委托。"
-            confirm=QMessageBox.question(self,'停止策略并撤单',message,QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
-            if self._stale or self.view is None or identity!=self._command_binding():
-                self.notice_label.setText('停止请求未发送。请刷新并核对当前账户。')
-                self.show_home_feedback(self.notice_label.text())
-                return
-            if confirm==QMessageBox.Yes:
-                params['evidence_hash']=review['evidence_hash']
-        self.send('STOP_DSV_STRATEGY',scope,params)
+        self._commands.pause_entries()
 
     def _show_receipt(self,receipt):
         notice=f"命令回执：{receipt['status']} · {receipt['error_code']} · {receipt['reason']}"
@@ -1513,444 +1489,89 @@ class WorkbenchWindow(StatusWindow):
         table=self.tables['markets'];term=self.filter_input.text().casefold()
         for row in range(table.rowCount()):table.setRowHidden(row,not any(term in table.item(row,col).text().casefold() for col in (0,1)))
 
-    def policy(self,kind):
-        if self.view is None:raise TraderError('E_NOT_READY','请先刷新状态')
-        items=[row['policy_id'] for row in self.view['policies'] if row['policy_kind']==kind]
-        if len(items)!=1:raise TraderError('E_RULE_UNAPPROVED','缺少唯一适用的执行政策')
-        return items[0]
+    def policy(self, kind):
+        return self._commands.policy(kind)
 
-    def send(self,operation,scope,parameters):
-        if self.view is None or ((self._stale or self.view['truncated']) and operation not in OWNER_RECHECK_OPERATIONS):
-            self.notice_label.setText('状态未知或已过期，请先刷新。')
-            self.show_home_feedback(self.notice_label.text())
-            return
-        self._control_notice=None
-        self.show_home_feedback('等待命令回执')
-        self._start_job('command',(operation,scope,parameters))
+    def send(self, operation, scope, parameters):
+        self._commands.send(operation, scope, parameters)
 
-    def _action(self,callback):
-        try:callback()
-        except TraderError as error:
-            self.notice_label.setText(str(error)+' · '+error.code)
-            self.show_home_feedback(self.notice_label.text())
-        except (OSError,KeyError,ValueError,TypeError):
-            self.notice_label.setText('输入文件或当前选中记录不完整，请重新核对。')
-            self.show_home_feedback(self.notice_label.text())
+    def _action(self, callback):
+        self._commands.run_action(callback)
 
     def start_strategy(self):
-        if self.view is None:
-            if self.selected_account is None and self.paired_launcher is None:
-                self.dashboard.show_account_settings()
-                self.notice_label.setText('请先在账户管理中选用模拟账户。')
-            else:
-                self.cancel_timed_start()
-                self.open_session()
-        elif not self._stale:
-            self.arm()
+        self._commands.start_strategy()
 
     def _command_binding(self):
-        config=self.view['configuration']
-        return (self.pipe_name,self.view['account_key'],self._boot,config['rule_set_id'],config['config_revision'])
+        return self._commands.command_binding()
 
     def arm(self):
-        def action():
-            identity=self._command_binding();policy=self.policy('AUTHORITY')
-            if self._stale or self.view is None or identity!=self._command_binding():
-                self.notice_label.setText('启动请求未发送。请刷新并重新核对账户与参数。')
-                self.show_home_feedback(self.notice_label.text())
-                return
-            if self.view['entry_authority']=='ARMED':return
-            config = self.view['configuration']
-            if config.get('strategy_stop_requested'):
-                self.show_home_feedback(config.get('strategy_stop_wait') or '正在核对原策略的退出条件。')
-                return
-            symbol_dirty = self.dashboard.parameters.has_unsaved_symbol_changes()
-            param_dirty = self.dashboard.parameters.has_unsaved_parameter_changes()
-            if symbol_dirty or param_dirty:
-                title = '存在未保存的品种草稿' if symbol_dirty and not param_dirty else '存在未保存的策略参数'
-                target_desc = (
-                    '「策略参数 → 监控合约」中有尚未保存生效的品种修改'
-                    if symbol_dirty and not param_dirty
-                    else '「策略参数」中有尚未保存生效的参数修改'
-                )
-                answer = QMessageBox.question(
-                    self,
-                    title,
-                    f'您在{target_desc}。\n\n'
-                    '如果直接启动策略，将按当前运行中的合约与参数执行。\n是否仍按当前运行配置启动策略？',
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
-                )
-                if answer != QMessageBox.StandardButton.Yes:
-                    self.dashboard.show_parameters(symbols=symbol_dirty and not param_dirty)
-                    return
-            self.send('ARM_ENTRIES',{'scope_type':'ACCOUNT','scope_ids':[]},
-                {'authority_policy_id':policy,'rule_set_id':identity[-2],'config_revision':identity[-1]})
-        self._action(action)
+        self._commands.arm()
 
     def _target_execution_core(self):
-        return (self.view is not None
-                and self.view.get('configuration', {}).get('execution_core') == 'DSV_TARGET_EXECUTION')
+        return self._commands.target_execution_core()
 
     def _cycle_target_revision(self, row):
-        rev = row.get('plan_revision')
-        if rev is None and isinstance(row.get('target_execution'), Mapping):
-            rev = row['target_execution'].get('target_revision')
-        if rev is None and self.view is not None:
-            cid = row.get('position_cycle_id')
-            for item in self.view.get('cycles', ()):
-                if item.get('position_cycle_id') == cid and item.get('plan_revision') is not None:
-                    rev = item['plan_revision']
-                    break
-            if rev is None:
-                records = (self.view.get('status_projection') or {}).get('records', ())
-                for rec in records:
-                    if rec.get('record_type') == 'CYCLE' and rec.get('position_cycle_id') == cid:
-                        rev = rec.get('plan_revision')
-                        break
-        return None if rev is None else str(rev)
+        return self._commands.cycle_target_revision(row)
 
     def _manual_close_params(self, cycle_id, quantity, row, *, include_price_mode=True):
-        target_rev = self._cycle_target_revision(row)
-        takeover_token = f'target-rev-{target_rev}' if self._target_execution_core() and target_rev is not None else None
-        params = {
-            'position_cycle_id': cycle_id, 'quantity': quantity,
-            'execution_policy_id': self.policy('EXECUTION'), 'external_takeover_id': takeover_token,
-        }
-        if include_price_mode and self.view is not None and 'manual_close_price_mode' in self.view['configuration']:
-            params['price_mode'] = self.dashboard.manual.price_mode()
-        return params
+        return self._commands.manual_close_params(cycle_id, quantity, row, include_price_mode=include_price_mode)
 
     def close_selected(self):
-        if self.view is not None and self.view.get('detail_unavailable'):
-            self._request_close_positions()
-            return
-
-        def action():
-            selected=self.cycles.selectionModel().selectedRows()
-            if len(selected)!=1:raise TraderError('E_SCOPE','请选择一个自有持仓周期')
-            i=selected[0].row()
-            # Base STATUS row identities, not a potentially different detail ordering.
-            cid=self._base_cycle_ids[i]
-            row=next(r for r in self.view['cycles'] if r['position_cycle_id']==cid)
-            if row['remaining_quantity']<=0:raise TraderError('E_SCOPE','所选周期没有可减持仓')
-            binding = self._command_binding()
-            params = self._manual_close_params(cid, 1, row, include_price_mode=False)
-            qty,ok=QInputDialog.getInt(self,'平选定自有仓',row['contract_id']+' · 平仓手数',1,1,row['remaining_quantity'])
-            if ok:
-                if self.view is None or binding != self._command_binding():
-                    raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新选择持仓。')
-                params['quantity'] = qty
-                self.send('MANUAL_CLOSE',{'scope_type':'CYCLE','scope_ids':[cid]},params)
-        self._action(action)
+        self._commands.close_selected()
 
     def close_manual_cycle(self, cycle_id, quantity=None):
-        def action():
-            if self.view is None:
-                raise TraderError('E_NOT_READY', '请先刷新持仓')
-            cycle = next((row for row in self.view['cycles'] if row['position_cycle_id'] == cycle_id), None)
-            if cycle is None or cycle['remaining_quantity'] <= 0:
-                raise TraderError('E_SCOPE', '所选周期没有可平的自有持仓')
-            remaining = cycle['remaining_quantity']
-            amount = remaining if quantity is None else min(quantity, remaining)
-            params = self._manual_close_params(cycle_id, amount, cycle, include_price_mode=True)
-            self.send('MANUAL_CLOSE', {'scope_type': 'CYCLE', 'scope_ids': [cycle_id]}, params)
-        self._action(action)
+        self._commands.close_manual_cycle(cycle_id, quantity)
 
     def manual_close_all(self):
-        def action():
-            if self.view is None or 'manual_close_price_mode' not in self.view['configuration']:
-                raise TraderError('E_NOT_READY','请先连接支持批量平仓的执行器')
-            if self.view.get('detail_unavailable'):
-                self._request_close_positions(bulk=True)
-                return
-            cycles = [row for row in self.view['cycles'] if row['remaining_quantity'] > 0
-                      and row.get('management_state') not in {'TAKEOVER_PENDING', 'TAKEN_OVER'}]
-            self._confirm_manual_close_all(cycles)
-        self._action(action)
+        self._commands.manual_close_all()
 
     def _request_close_positions(self, *, after=None, bulk=False):
-        if self._runtime_command_bus is not None and self.view is not None:
-            records = (self.view.get('status_projection') or {}).get('records', ())
-            rows = sorted(
-                ({'position_cycle_id': rec['position_cycle_id'], 'contract_id': rec['contract_id'],
-                  'direction': rec['direction'], 'remaining_quantity': rec['remaining_quantity'],
-                  'plan_revision': rec.get('plan_revision')}
-                 for rec in records
-                 if rec.get('record_type') == 'CYCLE' and int(rec.get('remaining_quantity', 0)) > 0
-                 and rec.get('takeover_state') not in {'TAKEOVER_PENDING', 'TAKEN_OVER'}
-                 and (after is None or rec['position_cycle_id'] > after)),
-                key=lambda item: item['position_cycle_id'],
-            )
-            page = {'positions': rows[:64], 'has_more': len(rows) > 64}
-            self._review_close_positions((self._command_binding(), after, bulk), page)
-            return
-        self.show_home_feedback('正在向执行器查询可平持仓。')
-        self._start_job('close_positions', (self._command_binding(), after, bulk))
+        self._commands.request_close_positions(after=after, bulk=bulk)
 
     def _review_close_positions(self, request, page):
-        binding, after, bulk = request
-        if self.view is None or binding != self._command_binding():
-            raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新查询持仓。')
-        rows = page['positions']
-        if bulk:
-            if page['has_more']:
-                raise TraderError('E_WORKBENCH_CAPACITY', '可平持仓超过单次批量平仓上限，请按持仓周期操作。')
-            self._confirm_manual_close_all(rows)
-            return
-        if not rows and after is None:
-            raise TraderError('E_SCOPE', '没有可平的自有持仓')
-        choices = [f"{row['contract_id']} · {display_cell('direction', row['direction'])} · "
-                   f"{row['remaining_quantity']} 手 · {row['position_cycle_id']}" for row in rows]
-        if page['has_more']:
-            choices.append('下一页')
-        if after is not None:
-            choices.append('返回第一页')
-        choice, ok = QInputDialog.getItem(self, '选择自有持仓', '持仓周期', choices, editable=False)
-        if not ok:
-            return
-        if self.view is None or binding != self._command_binding():
-            raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新查询持仓。')
-        if choice in {'下一页', '返回第一页'}:
-            self._request_close_positions(after=rows[-1]['position_cycle_id'] if choice == '下一页' else None)
-            return
-        cycle = rows[choices.index(choice)]
-        maximum = cycle['remaining_quantity']
-        cycle_id = cycle['position_cycle_id']
-        parameters = self._manual_close_params(cycle_id, 1, cycle, include_price_mode=True)
-        qty, ok = QInputDialog.getInt(self, '平选定自有仓', cycle['contract_id'] + ' · 平仓手数', 1, 1, maximum)
-        if not ok:
-            return
-        if self.view is None or binding != self._command_binding():
-            raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新查询持仓。')
-        parameters['quantity'] = qty
-        if 'manual_close_price_mode' in self.view['configuration']:
-            parameters['price_mode'] = self.dashboard.manual.price_mode()
-        self.send('MANUAL_CLOSE', {'scope_type': 'CYCLE', 'scope_ids': [cycle_id]}, parameters)
+        self._commands.review_close_positions(request, page)
 
     def _confirm_manual_close_all(self, cycles):
-        if not cycles:
-            raise TraderError('E_SCOPE', '没有可平的自有持仓')
-        if len(cycles) > 64:
-            raise TraderError('E_WORKBENCH_CAPACITY', '可平持仓超过单次批量平仓上限，请按持仓周期操作。')
-        target_core = self._target_execution_core()
-        positions = {}
-        for row in cycles:
-            cid = row['position_cycle_id']
-            rev = self._cycle_target_revision(row)
-            key = f'{cid}:rev:{rev}' if target_core and rev is not None else cid
-            positions[key] = row['remaining_quantity']
-        identity = self._command_binding()
-        mode = self.dashboard.manual.price_mode()
-        policy = self.policy('EXECUTION')
-        message = f"按{mode}平掉 {len(positions)} 个自有持仓周期，共 {sum(positions.values())} 手？"
-        if QMessageBox.question(self, '平所有自有持仓', message) != QMessageBox.Yes:
-            return
-        if self.view is None or identity != self._command_binding():
-            raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新查询持仓。')
-        self.send('MANUAL_CLOSE_ALL', {'scope_type': 'ACCOUNT', 'scope_ids': []},
-                  {'positions': positions, 'price_mode': mode, 'execution_policy_id': policy})
+        self._commands.confirm_manual_close_all(cycles)
 
-    def set_symbol_entries(self,enabled):
-        def action():
-            table=self.tables['markets']
-            selected=sorted({index.row() for index in table.selectedIndexes() if not table.isRowHidden(index.row())})
-            if not selected:raise TraderError('E_SCOPE','请在行情页选择要启停的品种')
-            codes=sorted({self.view['markets'][index]['contract_id'] for index in selected})
-            scope={'scope_type':'CONTRACT','scope_ids':codes}
-            if self._runtime_command_bus is not None:
-                if len(codes) != 1:
-                    raise TraderError('E_SCOPE', '请一次确认一个合约的开仓权限')
-                origin = 'MANUAL' if self.view['configuration'].get('manual_workbench') else 'STRATEGY'
-                state = self.view.get('entry_policies', {}).get(f'{origin}:{codes[0]}', {})
-                reason, confirmed = QInputDialog.getText(self, '调整开仓权限', '请输入操作原因')
-                if confirmed and reason.strip():
-                    self.send('SET_ENTRY_POLICY', scope, {'origin': origin, 'enabled': enabled,
-                        'expected_policy_revision': state.get('revision', '0'), 'reason': reason.strip(),
-                        'cancel_owned_entry_remainders': not enabled})
-                return
-            if enabled:
-                config=self.view['configuration']
-                self.send('ARM_ENTRIES',scope,{'authority_policy_id':self.policy('AUTHORITY'),
-                    'rule_set_id':config['rule_set_id'],'config_revision':config['config_revision']})
-            else:self.send('PAUSE_NEW_ENTRIES',scope,{'cancel_owned_entry_remainders':True})
-        self._action(action)
+    def set_symbol_entries(self, enabled):
+        self._commands.set_symbol_entries(enabled)
 
     def flatten(self):
-        def action():
-            policy=self.policy('EXECUTION')
-            is_standalone = bool(self.view and (self.view.get('connection') or {}).get('execution_mode') == 'STANDALONE')
-            prompt = ('将当前账户自有周期剩余目标设为0并停止策略？' if is_standalone
-                      else '将当前账户所有自有周期的统一剩余目标设为0，并停止新增？外部持仓不会认领。')
-            if QMessageBox.question(self,'平仓后停开',prompt)==QMessageBox.Yes:
-                self.send('FLATTEN_THEN_STOP',{'scope_type':'ACCOUNT','scope_ids':[]},{'execution_policy_id':policy})
-        self._action(action)
+        self._commands.flatten()
 
     def cancel_selected(self) -> None:
-        if self.view is None:
-            self.cancel_manual_children([])
-            return
-        binding = (self.view['account_key'], self.view['kernel_boot_id'])
-        selected = self.dashboard.orders.selected_order_ids(binding=binding)
-        if not selected and self._diagnostic_sink is not None:
-            snapshot_id = self.view.get('snapshot_id') or self.view.get('checkpoint_event_seq') or '0'
-            self._diagnostic_sink.record(
-                'WORKBENCH_COMMAND_BLOCKED',
-                component='COMMAND',
-                priority='HIGH',
-                reason_code='NO_VISIBLE_ORDER_SELECTION',
-                runtime_boot_id=self._boot,
-                account_pseudonym=self._diagnostic_account_pseudonym,
-                correlation={'snapshot_id': str(snapshot_id)},
-                payload={'operation': 'CANCEL_SELECTED'},
-            )
-        self.cancel_manual_children(selected)
+        self._commands.cancel_selected()
 
     def cancel_manual_children(self, ids):
-        if not ids:
-            self.notice_label.setText('请选择自有委托。')
-            return
-        available = {order['child_order_id'] for order in (self.view or {}).get('orders', [])}
-        if not set(ids) <= available:
-            self.notice_label.setText('所选自有委托已变化，请重新选择。')
-            return
-        self.send('CANCEL_SELECTED', {'scope_type': 'SELECTED_ORDERS', 'scope_ids': ids}, {'child_order_ids': ids})
+        self._commands.cancel_manual_children(ids)
 
-    def cancel_entries(self):self.send('CANCEL_OWNED',{'scope_type':'OWNED_ORDERS','scope_ids':[]},{'include_exits':False})
+    def cancel_entries(self):
+        self._commands.cancel_entries()
+
     def cancel_account(self):
-        def action():
-            review=self.view['configuration'].get('native_cancel_review',{})
-            if not review.get('eligible'):
-                raise TraderError('E_FACT_BARRIER','需要完整的柜台委托范围，且全部活动单必须在人工授权合约内')
-            binding = self._command_binding()
-            message=f"暂停新增，并撤销账户当前 {review['active_count']} 笔活动委托（含外部单和保护委托）？已有持仓的保护目标继续生效。"
-            message+='\n'+'、'.join(f'{code} {count} 笔' for code,count in sorted(review['by_contract'].items()))
-            if QMessageBox.question(self,'确认账户全部撤单',message)==QMessageBox.Yes:
-                if self.view is None or binding != self._command_binding():
-                    raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新核对委托。')
-                self.send('CANCEL_NATIVE_ACCOUNT',{'scope_type':'ACCOUNT','scope_ids':[]},{'evidence_hash':review['evidence_hash']})
-        self._action(action)
+        self._commands.cancel_account()
 
-    def reconcile(self):self.send('REQUEST_RECONCILIATION',{'scope_type':'ACCOUNT','scope_ids':[]},{'requested_scope':'FULL_ACCOUNT','position_cycle_id':None})
+    def reconcile(self):
+        self._commands.reconcile()
 
     def query_order_archive(self):
-        if QMessageBox.question(self,'查询原单留档','查找缺失原单已有的完整终态记录。核对通过后，原内核可以继续管理原退出。')==QMessageBox.Yes:
-            self.send('REQUEST_RECONCILIATION',{'scope_type':'ACCOUNT','scope_ids':[]},
-                {'requested_scope':'FULL_ACCOUNT','position_cycle_id':None,'query_order_archive':True})
+        self._commands.query_order_archive()
 
     def import_historical_orders(self):
-        def action():
-            filename,_=QFileDialog.getOpenFileName(self,'选择已核对的柜台终态证据','','JSON (*.json)')
-            if not filename:return
-            with Path(filename).open('rb') as stream:raw=stream.read(131073)
-            if len(raw)>131072:raise TraderError('E_SCHEMA','历史证据文件过大')
-            packet=strict_loads(raw)
-            if packet['account_key']!=self.view['account_key']:raise TraderError('E_SCOPE','文件账户与当前工作台不符')
-            message=f"柜台来源 {packet['statement_reference']}\n核对 {len(packet['orders'])} 笔历史原单及其逐笔成交。确认这些记录来自当前账户的柜台终态证据？"
-            if QMessageBox.question(self,'确认历史原单证据',message)==QMessageBox.Yes:
-                self.send('REQUEST_RECONCILIATION',{'scope_type':'ACCOUNT','scope_ids':[]},
-                    {'requested_scope':'FULL_ACCOUNT','position_cycle_id':None,'historical_orders':packet})
-        self._action(action)
+        self._commands.import_historical_orders()
+
     def receipt(self):
-        if self.receipt_identity is not None:self._start_job('status',self.receipt_identity)
+        self._commands.receipt()
 
-    def manual_open(self,direction):
-        def action():
-            config=self.view['configuration']
-            if config.get('manual_workbench'):
-                code,ok=QInputDialog.getItem(self,'人工开仓','合约',config['scoped_contracts'],0,False)
-                if not ok:return
-                qty,ok=QInputDialog.getInt(self,'人工开仓',code+' · 手数',1,1,2147483647)
-                if not ok:return
-                price,ok=QInputDialog.getText(self,'人工限价',f"{code} · {'开多' if direction=='LONG' else '开空'} {qty}手 · 限价")
-                if ok:self.send('MANUAL_OPEN',{'scope_type':'CONTRACT','scope_ids':[code]},{'contract_id':code,
-                    'direction':direction,'quantity':qty,'limit_price':price,'order_policy_id':self.policy('EXECUTION'),'protection_plan':None})
-                return
-            file,_=QFileDialog.getOpenFileName(self,'选择已审批的人工计划（不从预览参数生成权限）','','JSON (*.json)')
-            if not file:return
-            path=Path(file)
-            if path.stat().st_size>65536:raise TraderError('E_SCHEMA','计划文件过大')
-            plan=strict_loads(path.read_bytes())
-            if plan.get('direction')!=direction or plan.get('account_key')!=self.view['account_key']:raise TraderError('E_SCOPE','计划账户或方向不符')
-            binding = self._command_binding()
-            price,ok=QInputDialog.getText(self,'人工限价',f"{plan['contract_id']} · {plan['initial_open_quantity']}手 · 限价")
-            if ok:
-                if self.view is None or binding != self._command_binding():
-                    raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新核对人工开仓计划。')
-                self.send(
-                    'MANUAL_OPEN',
-                    {'scope_type': 'CONTRACT', 'scope_ids': [plan['contract_id']]},
-                    {
-                        'contract_id': plan['contract_id'], 'direction': direction,
-                        'quantity': plan['initial_open_quantity'], 'limit_price': price,
-                        'order_policy_id': self.policy('EXECUTION'), 'protection_plan': plan,
-                    },
-                )
-        self._action(action)
+    def manual_open(self, direction):
+        self._commands.manual_open(direction)
 
-    def submit_manual(self,code,direction,qty,price):
-        def action():
-            from online_trader.domain.values import decimal_value
-            if self._stale or not self.view or not self.view['configuration'].get('manual_workbench'):
-                raise TraderError('E_NOT_READY','当前执行范围未启用人工开仓')
-            if code not in self.view['configuration']['scoped_contracts']:
-                raise TraderError('E_SCOPE','请选择已授权的合约')
-            limit = price
-            if price in {'', '0', 'OPPONENT'}:
-                quote = next((row for row in self.view.get('markets', [])
-                              if row['contract_id'] == code and row.get('fresh')), None)
-                field = ('ask1' if direction == 'LONG' else 'bid1') if price == 'OPPONENT' else 'last'
-                if quote is None or quote.get(field) is None:
-                    raise TraderError('E_NOT_READY', '所选合约没有新鲜的下单报价')
-                limit = quote[field]
-            decimal_value(limit,positive=True)
-            binding = self._command_binding()
-            if QMessageBox.question(self,'确认人工开仓',
-                    f"{code} · {'开多' if direction=='LONG' else '开空'} {qty} 手 · 限价 {limit}")==QMessageBox.Yes:
-                if self.view is None or binding != self._command_binding():
-                    raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新确认开仓。')
-                self.send('MANUAL_OPEN',{'scope_type':'CONTRACT','scope_ids':[code]},{'contract_id':code,
-                    'direction':direction,'quantity':qty,'limit_price':limit,'order_policy_id':self.policy('EXECUTION'),
-                    'protection_plan':None})
-        self._action(action)
+    def submit_manual(self, code, direction, qty, price):
+        self._commands.submit_manual(code, direction, qty, price)
 
-    def adopt_selected(self,*,lot_review=False):
-        def action():
-            selected=self.tables['external_positions'].selectionModel().selectedRows()
-            if len(selected)!=1:raise TraderError('E_SCOPE','请选择一条柜台持仓')
-            index=selected[0].row()
-            rows=self.view.get('external_positions',[])
-            field='lot_review_available' if lot_review else 'eligible'
-            if not 0<=index<len(rows) or not rows[index].get(field,False):
-                raise TraderError('E_SCOPE','请选择一条当前可接管的柜台持仓')
-            row=rows[index];code=row['contract_id'];positions=[]
-            params={key:row[key] for key in ('contract_id','direction','evidence_hash')}
-            if lot_review:
-                filename,_=QFileDialog.getOpenFileName(self,'选择已审核的原批次存续明细','','JSON (*.json)')
-                if not filename:return
-                with Path(filename).open('rb') as stream:raw=stream.read(131073)
-                if len(raw)>131072:raise TraderError('E_SCHEMA','批次证据文件过大')
-                proof=strict_loads(raw)
-                if proof['contract_id']!=code or proof['account_key']!=self.view['account_key']:
-                    raise TraderError('E_SCOPE','文件与所选账户或合约不符')
-                params['lot_review']=proof
-                positions=[f"柜台来源 {proof['statement_reference']}"]
-                for item in proof['original_lots']:
-                    lot=row['original_lots'][item['lot_key']]
-                    if lot['quantity']!=item['remaining_quantity']:
-                        positions.append(f"原批次 {item['lot_key']} · {lot['quantity']} → {item['remaining_quantity']} 手")
-                positions.extend(f"替换成交 {item['trade_id']} · {item['remaining_quantity']} 手" for item in proof['replacement_lots'])
-            for side,bucket in row['additions'].items():
-                label='多' if side=='long' else '空'
-                positions.append(f"新增{label}仓周期 · 今 {bucket['today']} 手 · 昨 {bucket['historical']} 手 · 保护参考价 {bucket['reference_price']}")
-            for reduction in row['reductions']:
-                label='今' if reduction['bucket']=='today' else '昨'
-                positions.append(f"调减 {reduction['position_cycle_id']} · {label}仓 {reduction['quantity']} 手")
-            message=f"确认 {code} 的柜台持仓差异并暂停新增？\n"+'\n'.join(positions or ['持仓数量一致，仅确认本次外部委托变化。'])
-            if QMessageBox.question(self,'确认持仓归属调整',message)==QMessageBox.Yes:
-                self.send('ADOPT_EXTERNAL_POSITION',{'scope_type':'CONTRACT','scope_ids':[code]},
-                    params)
-        self._action(action)
+    def adopt_selected(self, *, lot_review=False):
+        self._commands.adopt_selected(lot_review=lot_review)
 
     def open_accounts(self):
         if self.store is None:self.notice_label.setText('请通过 --account-store 指定本产品账户目录。');return
@@ -2205,6 +1826,15 @@ class WorkbenchWindow(StatusWindow):
 
     def message_box_cls(self):
         return QMessageBox
+
+    def input_dialog_cls(self):
+        return QInputDialog
+
+    def file_dialog_cls(self):
+        return QFileDialog
+
+    def format_display_cell(self, key: str, value) -> str:
+        return display_cell(key, value)
 
     def reset_account_tables_for_switch(self) -> None:
         for grid in (*(self.tables[name] for name in TABLES), self.cycles):
