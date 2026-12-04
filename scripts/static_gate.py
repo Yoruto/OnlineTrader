@@ -40,6 +40,7 @@ PROHIBITED_TOP_LEVEL = {"v7_trader", "vnpy", "wt9_v7", "tqsdk", "qa", "tests", "
 WORKBENCH_SHELL_MODULES = (
     'online_trader.desktop.workbench',
     'online_trader.desktop.workbench_layout',
+    'online_trader.desktop.workbench_shell',
     'online_trader.desktop.runtime_client',
     'online_trader.desktop.runtime_bootstrap',
 )

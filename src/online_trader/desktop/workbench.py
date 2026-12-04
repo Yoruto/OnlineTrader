@@ -6,13 +6,14 @@ import os
 import sys
 import time
 import uuid
-from PySide6.QtCore import QEvent,QEventLoop,QItemSelectionModel,QSettings,QStandardPaths,Qt,QThread,QTimer,Signal
-from PySide6.QtWidgets import (QApplication,QCheckBox,QLabel,QLineEdit,QPushButton,QTableWidget,
-    QTableWidgetItem,QInputDialog,QFileDialog,QMessageBox,QProgressDialog)
+from PySide6.QtCore import QEvent, QItemSelectionModel, QSettings, QStandardPaths, Qt, QThread, QTimer, Signal
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QLabel, QLineEdit, QPushButton, QTableWidget,
+    QTableWidgetItem, QInputDialog, QFileDialog, QMessageBox,
+)
 
 from online_trader.accounts import AccountStore
-from online_trader.configuration.dsv import DsvProfile, MAX_SYMBOLS
-from online_trader.configuration.instrument_identity import validate_configured_contract
+from online_trader.configuration.dsv import DsvProfile
 from online_trader.contracts.codec import strict_loads
 from online_trader.desktop.app import StatusWindow
 from online_trader.desktop.dingtalk import WorkbenchDingTalk
@@ -22,6 +23,10 @@ from online_trader.desktop.runtime_client.state import OWNER_RECHECK_OPERATIONS
 from online_trader.desktop.settings import SettingsDialog
 from online_trader.desktop.tray import WorkbenchTray
 from online_trader.desktop.workbench_layout import QUOTE_TIME_MESSAGES, WorkbenchLayout, format_reason_text
+from online_trader.desktop.workbench_shell import (
+    RuntimeShutdownWorker as _RuntimeShutdownWorker,  # noqa: F401 - compatibility re-export
+    WorkbenchMaintenanceCoordinator,
+)
 from online_trader.desktop.workbench_ui.account_settings import AccountPickerState
 from online_trader.desktop.workbench_ui.market_status import ProjectionRecord
 from online_trader.desktop.workbench_ui.order_rows import position_cells
@@ -34,27 +39,6 @@ from online_trader.transport.workbench_snapshot import MAX_AGE_NS, read_workbenc
 
 RECONNECT_TIMEOUT_NS = 30_000_000_000
 CONNECTION_ERRORS = frozenset({'E_TIMEOUT', 'E_PIPE', 'E_PIPE_CLOSED'})
-
-
-class _RuntimeShutdownWorker(QThread):
-    completed = Signal(bool, object)
-
-    def __init__(self, shutdown_fn, pipe_name, *, pid, view, timeout):
-        super().__init__()
-        self._shutdown_fn = shutdown_fn
-        self._pipe_name = pipe_name
-        self._pid = pid
-        self._view = view
-        self._timeout = timeout
-
-    def run(self):
-        try:
-            ok, error = self._shutdown_fn(
-                self._pipe_name, pid=self._pid, view=self._view, timeout=self._timeout
-            )
-            self.completed.emit(bool(ok), error)
-        except Exception as error:
-            self.completed.emit(False, str(error))
 
 
 class _WorkbenchRequest(QThread):
@@ -340,6 +324,7 @@ class WorkbenchWindow(StatusWindow):
         if update_root is not None and update_restart is not None:
             from online_trader.desktop.update_ui import ManagedUpdateController
             self.update_controller = ManagedUpdateController(self, update_root, update_restart)
+        self._maintenance = WorkbenchMaintenanceCoordinator(self)
         self.dashboard=WorkbenchLayout(self, dsv_config=dsv_config, require_reviewed_profile=use_desktop_dsv)
         # Compatibility for callers that inspect the existing Workbench table registry.
         self.tables.update(orders=self.dashboard.orders.current_table, trades=self.dashboard.orders.fills_table)
@@ -2218,155 +2203,18 @@ class WorkbenchWindow(StatusWindow):
                     elif cell.text() != value:
                         cell.setText(value)
 
-    def _inspect_runtime_for_maintenance(self):
-        from online_trader.runtime.instance import runtime_owner_exists
-        from online_trader.runtime.shutdown import inspect_runtime_for_exit
-        view, pid, inspect_error = inspect_runtime_for_exit(self.pipe_name) if self.pipe_name else (None, None, None)
-        if view is None and (pid is not None or runtime_owner_exists()):
-            return None, pid, (inspect_error or '后台交易服务仍在运行或运行锁尚未释放，暂无法确认状态。')
-        return view, pid, None
+    def message_box_cls(self):
+        return QMessageBox
 
-    def switch_runtime_account(self, target_account_id):
-        if (self._closing or self._runtime_shutdown_in_progress
-                or self._runtime_bootstrap is not None
-                or (self._runtime_command_bus is not None and self._runtime_command_bus.has_inflight)):
-            QMessageBox.information(self, '切换交易账号', '请等待当前操作或连接步骤结束后再切换账号。')
-            return False
-        root = self._resolve_runtime_root()
-        if root is None:
-            QMessageBox.warning(self, '切换交易账号', '当前会话未绑定 runtime 目录，无法执行账号切换。')
-            return False
-        from online_trader.desktop.runtime_bootstrap import BootstrapController
-        from online_trader.runtime.portable_config import PortableAccountStore
-        from online_trader.runtime.shutdown import maintenance_stop_runtime_and_wait
-        try:
-            store = PortableAccountStore(root)
-            account = store.get(target_account_id)
-        except (TraderError, OSError, KeyError) as error:
-            QMessageBox.warning(self, '切换交易账号', f'所选账号配置无效：{error}')
-            self.dashboard.reload_accounts()
-            return False
-
-        if self.view is not None and self.view.get('account_key') == account['account_key']:
-            self.show_home_feedback('当前已连接到所选账号。')
-            self.dashboard.reload_accounts()
-            return True
-
-        view, pid, inspect_error = self._inspect_runtime_for_maintenance()
-        if inspect_error is not None:
-            QMessageBox.warning(
-                self,
-                '未能切换账号',
-                f'{inspect_error}\n\n为确保账户安全，未切换账号。',
-            )
-            self.dashboard.reload_accounts()
-            return False
-        if view is not None:
-            resp = view.get('responsibility')
-            if isinstance(resp, Mapping) and not resp.get('maintenance_allowed'):
-                blockers = '、'.join(str(code) for code in (resp.get('blockers') or ())) or '存在未结交易责任'
-                QMessageBox.warning(
-                    self,
-                    '当前不可切换账号',
-                    f'当前账户仍处于交易或保护收尾状态，不能安全切换（{blockers}）。\n\n'
-                    '请先停止策略并等待所有已激活持仓与在途委托结清后再试；系统不会自动强行平仓。',
-                )
-                self.dashboard.reload_accounts()
-                return False
-            ok, stop_error = self._run_runtime_shutdown(
-                lambda pipe, **kw: maintenance_stop_runtime_and_wait(
-                    pipe, reason='SWITCH_ACCOUNT', **kw,
-                ),
-                pid=pid,
-                view=view,
-                title='OnlineTrader · 切换交易账号',
-                label=f"正在安全停止当前会话并切换到 {account['alias']}…",
-            )
-            if not ok:
-                QMessageBox.critical(
-                    self,
-                    '当前会话未能安全停止',
-                    f'{stop_error or "未能确认原后台服务安全退出。"}\n\n原会话与状态保持不变。',
-                )
-                self.dashboard.reload_accounts()
-                return False
-
-        self._detach_runtime_client()
-        self.view = None
-        self._boot = None
-        self._stale = True
-        self._account_key = None
-        self.snapshot_published_ns = None
-        self._publication_after_ns = 0
-        self.receipt_identity = None
-        self._control_notice = None
-        self._last_account_record = {}
-        self._base_cycle_ids = []
-        self._runtime_account = account['account_id']
-        self.pipe_name = store.pipe_name(account)
-        self.home_issue = ''
-        if self._reports_window is not None:
-            self._reports_window.close()
-            self._reports_window = None
+    def reset_account_tables_for_switch(self) -> None:
         for grid in (*(self.tables[name] for name in TABLES), self.cycles):
             grid.setRowCount(0)
-        self.funds_label.setText('资金未知 · 等待所选账号同步')
-        self.connection_label.setText('等待所选账户同步')
-        self.connection_detail.setText('尚未连接 · 等待柜台同步')
-        self.kernel_label.setText('内核：未知 · 新仓权限：未知')
-        self.dashboard.reset_account_view(preserve_logs=True)
-        self.dashboard.render_home()
-        self.dashboard.reload_accounts()
-        self.show_home_feedback(f"正在切换到 {account['alias']}（仅监控，不自动开仓）…")
 
-        controller = BootstrapController(
-            store.directory,
-            account=account['account_id'],
-            attach_policy='attach-exact',
-            expected_account_key=account['account_key'],
-            parent=self,
-        )
-        self._runtime_bootstrap = controller
+    def _inspect_runtime_for_maintenance(self):
+        return self._maintenance.inspect_runtime_for_maintenance()
 
-        def cleanup():
-            if self._runtime_bootstrap is controller:
-                self._runtime_bootstrap = None
-            controller.deleteLater()
-
-        def on_ready(new_pipe):
-            cleanup()
-            if self._closing:
-                return
-            self._attach_runtime_pipe(new_pipe)
-            try:
-                store.select_saved_account(account['account_id'])
-                self.show_home_feedback(f"已切换到 {account['alias']}（监控模式，新增开仓保持关闭）。")
-            except (TraderError, OSError):
-                self.show_home_feedback(
-                    f"已连接到 {account['alias']}（监控模式），但未能保存默认启动选择，可稍后重试。",
-                )
-            self.dashboard.reload_accounts()
-
-        def on_failed(error):
-            cleanup()
-            code = getattr(error, 'code', 'E_RUNTIME_START')
-            self.home_issue = f'{error}\n\n错误代码：{code}'
-            self.show_home_feedback(f'切换账号失败（{code}）；当前未连接，可重新选择账号或检查配置。')
-            self.dashboard.render_home()
-            self.dashboard.reload_accounts()
-            QMessageBox.critical(self, '切换交易账号失败', self.home_issue)
-
-        def on_cancelled():
-            cleanup()
-            self.show_home_feedback('已取消等待新账号连接；当前处于未连接状态。')
-            self.dashboard.render_home()
-            self.dashboard.reload_accounts()
-
-        controller.ready.connect(on_ready)
-        controller.failed.connect(on_failed)
-        controller.cancelled.connect(on_cancelled)
-        controller.start()
-        return True
+    def switch_runtime_account(self, target_account_id):
+        return self._maintenance.switch_runtime_account(target_account_id)
 
     def attach_selected(self):
         if self.store is None or self.paired_launcher is not None:return
@@ -2604,388 +2452,23 @@ class WorkbenchWindow(StatusWindow):
             self._tray.on_minimized()
 
     def _confirm_and_stop_runtime(self):
-        if (not self._runtime_mode or not self.pipe_name
-                or self._runtime_shutdown_verified or self._update_restart_in_progress):
-            return True
-        from online_trader.runtime.shutdown import inspect_runtime_for_exit, shutdown_runtime_and_wait
-
-        view, pid, inspect_error = inspect_runtime_for_exit(self.pipe_name)
-        if view is None and pid is None:
-            self._runtime_shutdown_verified = True
-            return True
-        if view is None:
-            QMessageBox.warning(
-                self,
-                '交易服务仍在运行',
-                f'{inspect_error or "无法读取后台交易服务状态。"}\n\n为确保账户安全，桌面工作台未关闭；请恢复连接后再试。',
-            )
-            return False
-
-        open_cycles = [row for row in view.get('cycles', ()) if row.get('remaining_quantity', 0) > 0]
-        active_orders = [row for row in view.get('orders', ()) if row.get('potential_remaining', 0) > 0]
-        external_positions = view.get('external_positions') or []
-        connection = view.get('connection') or {}
-        recovery_required = bool(connection.get('recovery_required'))
-        clock_fault = bool(connection.get('clock_fault'))
-        if open_cycles or active_orders or external_positions or recovery_required or clock_fault:
-            total_lots = sum(int(row.get('remaining_quantity', 0)) for row in open_cycles)
-            detail = (
-                f'当前后台交易服务仍在运行：\n'
-                f'· 自有持仓周期：{len(open_cycles)} 个（共 {total_lots} 手）\n'
-                f'· 未完结委托：{len(active_orders)} 笔\n'
-                f'· 外部持仓差异：{len(external_positions)} 项'
-            )
-            if recovery_required or clock_fault:
-                detail += '\n· 当前存在连接/持仓核对或时钟异常'
-            detail += (
-                '\n\n严格安全停机需先执行「全部平仓并停止」，等待所有自有持仓平清、活动撤单确认且后台 '
-                'Runtime 与视图进程完全退出后才会关闭界面。\n\n是否执行全部平仓并安全退出？'
-            )
-            answer = QMessageBox.warning(
-                self,
-                '确认安全平仓并退出 OnlineTrader',
-                detail,
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return False
-
-        ok, stop_error = self._run_runtime_shutdown(
-            shutdown_runtime_and_wait, pid=pid, view=view,
-            title='OnlineTrader · 安全退出',
-            label='正在停止后台交易服务并等待进程完全退出…',
-        )
-        if not ok:
-            QMessageBox.critical(
-                self,
-                '交易服务仍在运行，未完成退出',
-                f'{stop_error or "未能确认后台交易服务退出。"}\n\n为确保账户和持仓安全，桌面工作台保持打开，请检查实时持仓与状态后再试。',
-            )
-            return False
-        self._runtime_shutdown_verified = True
-        return True
+        return self._maintenance.confirm_and_stop_runtime()
 
     def _run_runtime_shutdown(self, shutdown_fn, *, pid=None, view=None, title, label):
-        progress = QProgressDialog(label, '', 0, 0, self)
-        progress.setWindowTitle(title)
-        progress.setCancelButton(None)
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.show()
-        self._runtime_shutdown_in_progress = True
-        outcome = [False, None]
-        done = [False]
-        loop = QEventLoop(self)
-        worker = _RuntimeShutdownWorker(
-            shutdown_fn, self.pipe_name, pid=pid, view=view, timeout=20.0
+        return self._maintenance.run_runtime_shutdown(
+            shutdown_fn, pid=pid, view=view, title=title, label=label,
         )
-
-        def finished(ok, stop_error):
-            outcome[0] = ok
-            outcome[1] = stop_error
-            done[0] = True
-            loop.quit()
-
-        worker.completed.connect(finished)
-        worker.finished.connect(loop.quit)
-        try:
-            worker.start()
-            while not done[0]:
-                loop.exec()
-                if not done[0] and worker.isFinished():
-                    QApplication.processEvents()
-                    if not done[0]:
-                        break
-            worker.wait()
-        finally:
-            self._runtime_shutdown_in_progress = False
-            progress.close()
-        return tuple(outcome)
 
     def save_runtime_parameters(self, candidate_profile):
-        if not isinstance(candidate_profile, DsvProfile):
-            return False
-        settings = candidate_profile.to_record()['settings']
-        symbols = settings['symbols']
-        if not 1 <= len(symbols) <= MAX_SYMBOLS:
-            message = f'监控合约数量必须在 1 到 {MAX_SYMBOLS} 个之间，请调整后再保存。'
-            self.dashboard.parameters.set_parameter_feedback(message, error=True)
-            QMessageBox.warning(self, '保存策略参数', message)
-            return False
-        if settings['trade']['max_volume'] <= 0 or not 0 < settings['trade']['max_daily_orders'] <= 2147483647:
-            message = '请在交易参数中设置有效的最大手数和每品种最大报单数。'
-            self.dashboard.parameters.set_parameter_feedback(message, error=True)
-            QMessageBox.warning(self, '保存策略参数', message)
-            return False
-        today = datetime.now(timezone(timedelta(hours=8))).date()
-        invalid_codes = []
-        for row in symbols:
-            for key in ('code', 'code_new'):
-                code_value = row.get(key)
-                if not code_value:
-                    continue
-                try:
-                    validate_configured_contract(code_value, today=today)
-                except TraderError:
-                    invalid_codes.append(code_value)
-        if invalid_codes:
-            message = f'以下合约代码无效、交易所归属不符或已过期：{"、".join(dict.fromkeys(invalid_codes))}。请修改或移除后再保存。'
-            self.dashboard.parameters.set_parameter_feedback(message, error=True)
-            QMessageBox.warning(self, '保存策略参数', message)
-            return False
-
-        from online_trader.runtime.instance import runtime_owner_exists
-        runtime_not_running = (
-            self._runtime_mode and self.view is None
-            and self._runtime_coordinator is None
-            and not runtime_owner_exists()
-        )
-        current_profile = self.dashboard.parameters.profile
-        current_settings = current_profile.to_record()['settings']
-        new_codes = [row['code'] for row in symbols]
-        old_codes = [row['code'] for row in current_settings['symbols']]
-        added = [row for row in symbols if row['code'] not in set(old_codes)]
-        removed = [row for row in current_settings['symbols'] if row['code'] not in set(new_codes)]
-        startup_only_changed = (
-            settings['schedule'] != current_settings['schedule']
-            or any(settings['trade'][field] != current_settings['trade'][field]
-                   for field in ('holidays', 'night_session_close'))
-        )
-
-        if not added and not removed and not startup_only_changed and not runtime_not_running:
-            if candidate_profile.content_hash == current_profile.content_hash:
-                if self.dashboard.parameters.has_saved_next_boot_profile:
-                    try:
-                        store, _ = self._portable_store_and_account()
-                        if store is None:
-                            raise TraderError('E_RUNTIME_CONFIG', '当前未挂载可写配置存储。')
-                        store.save_profile(candidate_profile)
-                    except (TraderError, OSError) as error:
-                        message = f'未能恢复启动配置：{error}'
-                        self.dashboard.parameters.set_parameter_feedback(message, error=True)
-                        QMessageBox.critical(self, '保存配置失败', message)
-                        return False
-                    self.dashboard.parameters.clear_next_boot_saved(candidate_profile)
-                    self.dashboard.parameters.set_parameter_feedback('已将启动配置恢复为当前运行配置。')
-                    return True
-                self.dashboard.parameters.set_parameter_feedback('当前参数与运行中一致，无需重复保存。')
-                return True
-            self.send('SAVE_DSV_PARAMETERS', {'scope_type': 'ACCOUNT', 'scope_ids': []},
-                      {'profile': candidate_profile.to_record()})
-            return True
-
-        view = self.view
-        fresh_view = (self._runtime_mode and bool(self.pipe_name) and view is not None
-                      and not self._stale and not self.published_snapshot_expired()
-                      and not view.get('truncated'))
-        live_allowed = bool(view and (view.get('configuration') or {}).get('live_parameter_save'))
-        if (added and not removed and not startup_only_changed and fresh_view
-                and live_allowed and self._runtime_command_bus is not None):
-            self._pending_focus_contracts = tuple(row['code'] for row in added)
-            self._pending_hot_add_profile = candidate_profile
-            self.send('SAVE_DSV_PARAMETERS', {'scope_type': 'ACCOUNT', 'scope_ids': []},
-                      {'profile': candidate_profile.to_record()})
-            return True
-
-        try:
-            store, _ = self._portable_store_and_account()
-        except (TraderError, OSError) as error:
-            message = f'无法读取 Runtime 配置存储：{error}'
-            self.dashboard.parameters.set_parameter_feedback(message, error=True)
-            QMessageBox.critical(self, '保存配置失败', message)
-            return False
-        if store is None:
-            message = '当前连接未绑定可写 Runtime 配置目录，无法保存新增合约。\n请通过带 runtime 目录的正常入口启动工作台。'
-            self.dashboard.parameters.set_parameter_feedback('未绑定可写 Runtime 目录，无法持久化启动配置。', error=True)
-            QMessageBox.warning(self, '保存策略参数', message)
-            return False
-
-        changes = []
-        if added:
-            changes.append('新增合约：' + '、'.join(f"{row['name']}({row['code']})" for row in added))
-        if removed:
-            changes.append('移除合约：' + '、'.join(f"{row['name']}({row['code']})" for row in removed))
-        if startup_only_changed:
-            changes.append('已修改交易日历或定时设置')
-        summary = '\n'.join(f'· {line}' for line in changes)
-
-        resp = (view or {}).get('responsibility')
-        busy_reasons = []
-        if not runtime_not_running:
-            if not fresh_view:
-                busy_reasons.append('当前后台状态快照未就绪或已过期')
-            if isinstance(resp, Mapping):
-                if not resp.get('maintenance_allowed'):
-                    blockers = [str(code) for code in (resp.get('blockers') or ())]
-                    busy_reasons.append('存在未结交易责任或异常：' + '、'.join(blockers or ['NOT_READY']))
-            else:
-                open_cycles = [row for row in (view or {}).get('cycles', ()) if row.get('remaining_quantity', 0) > 0]
-                active_orders = [row for row in (view or {}).get('orders', ()) if row.get('potential_remaining', 0) > 0]
-                external_positions = (view or {}).get('external_positions') or []
-                conn = (view or {}).get('connection') or {}
-                unaligned_positions = [
-                    row for row in (conn.get('account_positions') or ())
-                    if (not row.get('configured') and (row.get('actual_long') or row.get('actual_short')))
-                    or row.get('excess_long') or row.get('excess_short')
-                ]
-                armed = bool(view and view.get('entry_authority') == 'ARMED')
-                if armed:
-                    busy_reasons.append('策略当前已启用开仓（请先按 F6 停止策略）')
-                if open_cycles:
-                    busy_reasons.append(f'存在 {len(open_cycles)} 个未平仓持仓周期')
-                if active_orders:
-                    busy_reasons.append(f'存在 {len(active_orders)} 笔未终结委托')
-                if external_positions or unaligned_positions or conn.get('recovery_required') or conn.get('clock_fault'):
-                    busy_reasons.append('存在未收敛持仓或连接/时钟异常')
-
-        if busy_reasons:
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Icon.Question)
-            box.setWindowTitle('保存为下次启动配置')
-            box.setText(
-                f'{summary}\n\n由于{"、".join(busy_reasons)}，当前不能立即重启后台服务。\n'
-                '是否先将以上修改保存到本地启动配置（OnlineTrader-overrides.json），待下次安全重启后生效？'
-            )
-            save_btn = box.addButton('保存为下次启动配置', QMessageBox.ButtonRole.AcceptRole)
-            box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
-            box.exec()
-            if box.clickedButton() is not save_btn:
-                return False
-            return self._persist_next_boot_profile(store, candidate_profile)
-
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        if runtime_not_running:
-            box.setWindowTitle('保存并启动后台服务')
-            header = f'{summary}\n\n' if summary else ''
-            box.setText(
-                f'{header}当前后台交易服务尚未运行。是否保存最新参数配置并立即启动后台服务？'
-            )
-            restart_btn = box.addButton('保存并立即启动后台服务', QMessageBox.ButtonRole.AcceptRole)
-        else:
-            box.setWindowTitle('保存并应用合约变更')
-            box.setText(
-                f'{summary}\n\n以上变更需要重启后台交易服务，以重新加载完整交易日历并订阅行情。\n'
-                '当前处于安全停开且空仓状态，建议立即重启使其在监控面板生效。'
-            )
-            restart_btn = box.addButton('保存并立即重启生效', QMessageBox.ButtonRole.AcceptRole)
-        later_btn = box.addButton('仅保存，下次启动生效', QMessageBox.ButtonRole.ActionRole)
-        box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked is later_btn:
-            return self._persist_next_boot_profile(store, candidate_profile)
-        if clicked is not restart_btn:
-            return False
-        return self._restart_runtime_with_profile(
-            store, candidate_profile, focus_contracts=[row['code'] for row in added]
-        )
+        return self._maintenance.save_runtime_parameters(candidate_profile)
 
     def _persist_next_boot_profile(self, store, candidate_profile):
-        try:
-            store.save_profile(candidate_profile)
-        except (TraderError, OSError) as error:
-            message = f'未能保存启动配置：{error}'
-            self.dashboard.parameters.set_parameter_feedback(message, error=True)
-            QMessageBox.critical(self, '保存配置失败', message)
-            return False
-        self.dashboard.parameters.mark_next_boot_saved(candidate_profile)
-        self.show_home_feedback('已保存新合约到启动配置（OnlineTrader-overrides.json），重启后台服务后生效。')
-        return True
+        return self._maintenance.persist_next_boot_profile(store, candidate_profile)
 
     def _restart_runtime_with_profile(self, store, candidate_profile, *, focus_contracts=()):
-        if self._runtime_shutdown_in_progress or self._runtime_bootstrap is not None:
-            return False
-        from online_trader.desktop.runtime_bootstrap import BootstrapController
-        from online_trader.runtime.shutdown import maintenance_stop_runtime_and_wait
-
-        view, pid, inspect_error = self._inspect_runtime_for_maintenance()
-        if inspect_error is not None:
-            QMessageBox.warning(
-                self,
-                '后台服务状态待核对',
-                f'{inspect_error}\n\n为确保账户安全，原配置与监控状态保持不变。',
-            )
-            return False
-        if view is not None or self.pipe_name:
-            ok, stop_error = self._run_runtime_shutdown(
-                lambda pipe, **kw: maintenance_stop_runtime_and_wait(
-                    pipe, reason='RESTART_CONFIG', **kw,
-                ),
-                pid=pid, view=view or self.view,
-                title='OnlineTrader · 应用新合约配置',
-                label='正在安全停止当前后台服务并保存新合约配置…',
-            )
-            if not ok:
-                QMessageBox.critical(
-                    self,
-                    '后台服务未能安全停止',
-                    f'{stop_error or "未能确认原后台服务安全退出。"}\n\n为确保账户安全，原配置与监控状态保持不变。',
-                )
-                return False
-        try:
-            store.save_profile(candidate_profile)
-        except (TraderError, OSError) as error:
-            QMessageBox.critical(
-                self,
-                '保存新配置失败',
-                f'后台服务已停止，但写入本地配置失败：{error}',
-            )
-            return False
-
-        self._detach_runtime_client()
-        self.view = None
-        self._boot = None
-        self._stale = True
-        self.snapshot_published_ns = None
-        self._publication_after_ns = 0
-        self.receipt_identity = None
-        self._control_notice = None
-        self._last_account_record = {}
-        self._base_cycle_ids = []
-        self._pending_focus_contracts = tuple(focus_contracts)
-        self.dashboard.reset_account_view(preserve_logs=True)
-        self.dashboard.parameters.set_parameter_feedback('配置已保存，正在重启后台服务并同步最新合约…')
-        self.show_home_feedback('正在重启后台交易服务并初始化新合约订阅…')
-
-        controller = BootstrapController(store.directory, account=self._runtime_account, parent=self)
-        self._runtime_bootstrap = controller
-
-        def cleanup():
-            if self._runtime_bootstrap is controller:
-                self._runtime_bootstrap = None
-            controller.deleteLater()
-
-        def on_ready(new_pipe):
-            cleanup()
-            if self._closing:
-                return
-            self.home_issue = ''
-            self._attach_runtime_pipe(new_pipe)
-            self.dashboard.parameters.set_parameter_feedback('后台服务已重启，新合约已同步到监控面板。')
-            self.show_home_feedback('新合约配置已生效，正在获取最新行情。')
-
-        def on_failed(error):
-            cleanup()
-            code = getattr(error, 'code', 'E_RUNTIME_START')
-            text = str(error)
-            message = text if f'错误码：{code}' in text else f'{text}\n\n错误代码：{code}'
-            self.home_issue = message
-            self.dashboard.render_home()
-            self.dashboard.parameters.set_parameter_feedback('后台重启失败，请核对合约代码或网络后重试。', error=True)
-            QMessageBox.critical(self, '重启交易服务失败', message)
-
-        def on_cancelled():
-            cleanup()
-            self.dashboard.parameters.set_parameter_feedback('已取消等待后台重启；新配置已保存，下次启动生效。')
-            self.show_home_feedback('已取消等待重启；新合约配置已保存，下次启动时生效。')
-
-        controller.ready.connect(on_ready)
-        controller.failed.connect(on_failed)
-        controller.cancelled.connect(on_cancelled)
-        controller.start()
-        return True
+        return self._maintenance.restart_runtime_with_profile(
+            store, candidate_profile, focus_contracts=focus_contracts,
+        )
 
     def _stop_window_timers(self) -> None:
         if self._session_dialog is not None:
@@ -3068,41 +2551,7 @@ class WorkbenchWindow(StatusWindow):
             clean_shutdown=clean_shutdown, snapshot_available=self.view is not None, timeout=1.0)
 
     def prepare_update_restart(self):
-        if (self._startup_in_progress or self._worker is not None
-                or self._runtime_bootstrap is not None
-                or self._runtime_shutdown_in_progress
-                or (self._runtime_command_bus is not None and self._runtime_command_bus.has_inflight)
-                or (self._strategy_starter is not None and self._strategy_starter.is_preparing())
-                or (self._session_dialog is not None
-                    and getattr(self._session_dialog, 'is_preparing', lambda: False)())):
-            raise TraderError('E_ACCOUNT_BUSY', '请等待当前账户操作结束后再更新')
-        if not self._runtime_mode:
-            return
-        from online_trader.runtime.shutdown import maintenance_stop_runtime_and_wait
-        view, pid, inspect_error = self._inspect_runtime_for_maintenance()
-        if inspect_error is not None:
-            raise TraderError('E_RUNTIME_STOP', inspect_error)
-        if view is not None:
-            resp = view.get('responsibility')
-            if isinstance(resp, Mapping) and not resp.get('maintenance_allowed'):
-                blockers = '、'.join(str(code) for code in (resp.get('blockers') or ())) or '存在未结交易责任'
-                raise TraderError(
-                    'E_NOT_READY',
-                    f'当前存在未结交易责任或策略仍在运行（{blockers}），请先停止策略并结清持仓/委托后再更新',
-                )
-            ok, stop_error = self._run_runtime_shutdown(
-                lambda pipe, **kw: maintenance_stop_runtime_and_wait(
-                    pipe, reason='UPDATE', **kw,
-                ),
-                pid=pid,
-                view=view,
-                title='OnlineTrader · 准备软件更新',
-                label='正在核对账户无未结责任并安全退出后台服务…',
-            )
-            if not ok:
-                raise TraderError('E_RUNTIME_STOP', stop_error or '未能确认后台交易服务安全退出')
-        self._update_restart_in_progress = True
-        self._runtime_shutdown_verified = True
+        return self._maintenance.prepare_update_restart()
 
 
 def run(pipe_name,*,store=None,account_id=None,paired_launcher=None,dsv_config=None,autostart=False,
