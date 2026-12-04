@@ -15,6 +15,7 @@ from online_trader.desktop.workbench_shell.runtime_bridge import (
     WorkbenchRequest,
     WorkbenchRuntimeBridge,
 )
+from online_trader.desktop.workbench_shell.session_tools import WorkbenchSessionToolsCoordinator
 
 __all__ = [
     'CONNECTION_ERRORS',
@@ -24,4 +25,5 @@ __all__ = [
     'WorkbenchMaintenanceCoordinator',
     'WorkbenchRequest',
     'WorkbenchRuntimeBridge',
+    'WorkbenchSessionToolsCoordinator',
 ]

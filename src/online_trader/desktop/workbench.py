@@ -1,10 +1,8 @@
 """Trading workbench over the original owner IPC. Closing is local only."""
-from collections.abc import Callable, Mapping
-from datetime import datetime, timedelta, timezone
+from collections.abc import Callable
 from pathlib import Path
 import os
 import sys
-import time
 import uuid
 from PySide6.QtCore import QEvent, QItemSelectionModel, QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (
@@ -29,6 +27,7 @@ from online_trader.desktop.workbench_shell import (
     WorkbenchMaintenanceCoordinator,
     WorkbenchRequest as _WorkbenchRequest,  # noqa: F401 - compatibility re-export
     WorkbenchRuntimeBridge,
+    WorkbenchSessionToolsCoordinator,
 )
 from online_trader.desktop.workbench_ui.account_settings import AccountPickerState
 from online_trader.desktop.workbench_ui.market_status import ProjectionRecord
@@ -90,6 +89,10 @@ class WorkbenchWindow(StatusWindow):
                  dsv_config=None, use_desktop_dsv=False, autostart=False, notification=None, runtime_view=False,
                  update_root=None, update_restart=None, runtime_root=None, runtime_account=None):
         super().__init__(pipe_name,client_factory=client_factory)
+        self._maintenance = WorkbenchMaintenanceCoordinator(self)
+        self._commands = WorkbenchCommandsCoordinator(self)
+        self._bridge = WorkbenchRuntimeBridge(self)
+        self._session_tools = WorkbenchSessionToolsCoordinator(self)
         self._runtime_mode = runtime_view
         self._runtime_root = Path(runtime_root).resolve() if runtime_root is not None else None
         self._runtime_account = runtime_account
@@ -233,9 +236,6 @@ class WorkbenchWindow(StatusWindow):
         if update_root is not None and update_restart is not None:
             from online_trader.desktop.update_ui import ManagedUpdateController
             self.update_controller = ManagedUpdateController(self, update_root, update_restart)
-        self._maintenance = WorkbenchMaintenanceCoordinator(self)
-        self._commands = WorkbenchCommandsCoordinator(self)
-        self._bridge = WorkbenchRuntimeBridge(self)
         self.dashboard=WorkbenchLayout(self, dsv_config=dsv_config, require_reviewed_profile=use_desktop_dsv)
         # Compatibility for callers that inspect the existing Workbench table registry.
         self.tables.update(orders=self.dashboard.orders.current_table, trades=self.dashboard.orders.fills_table)
@@ -270,69 +270,16 @@ class WorkbenchWindow(StatusWindow):
         self._bridge.detach_runtime_client()
 
     def _resolve_runtime_root(self):
-        if self._runtime_root is not None:
-            return self._runtime_root
-        run_dir = (self.view or {}).get('configuration', {}).get('run_directory')
-        if isinstance(run_dir, str) and run_dir:
-            candidate = Path(run_dir).resolve()
-            if (candidate.parent.parent.name == 'desktop-starts'
-                    and (candidate.parent.parent.parent / 'runtime.json').is_file()):
-                return candidate.parent.parent.parent
-        return None
+        return self._session_tools.resolve_runtime_root()
 
     def _portable_store_and_account(self):
-        root = self._resolve_runtime_root()
-        if root is None:
-            return None, None
-        from online_trader.runtime.portable_config import PortableAccountStore
-        store = PortableAccountStore(root, self._runtime_account)
-        state = store.read()
-        account_id = state['selected_id']
-        if self.view is not None:
-            account_key = self.view.get('account_key')
-            matched = next((row['account_id'] for row in state['accounts']
-                            if row['account_key'] == account_key), None)
-            if matched is not None and matched != account_id:
-                store = PortableAccountStore(root, matched)
-                account_id = matched
-        return store, account_id
+        return self._session_tools.portable_store_and_account()
 
     def _read_account_login(self):
-        account = self.selected_account
-        try:
-            if account is not None:
-                value = self.store.credential_reference(account['account_id']).resolve()
-                return value.get('simnow_username') or value['username']
-            packet = getattr(self.paired_launcher, 'packet', None)
-            if packet is not None:
-                from online_trader.gateway.simnow import account_fingerprint, credentials
-                username = credentials(packet / 'simnow-credentials.json')['simnow_username']
-                if self.paired_account_key == 'SIM:SIMNOW:' + account_fingerprint(username):
-                    return username
-        except (TraderError, OSError):
-            pass
-        return account['masked_login'] if account is not None else None
+        return self._session_tools.read_account_login()
 
     def display_account(self):
-        key = self.view['account_key'] if self.view else self.paired_account_key
-        display = self.view.get('account_display') if self.view else None
-        if isinstance(display, Mapping):
-            provider = {'TQ_SIMNOW': 'SimNow 模拟', 'TQKQ': '快期模拟'}.get(
-                display.get('provider'), display.get('provider'))
-            masked = display.get('masked_login')
-            if provider and masked:
-                return provider, masked
-        account = self.selected_account
-        if account and key in (None, account['account_key']):
-            environment = account['environment']
-            return {'ONLINE_SIM': '模拟账户', 'LIVE': '正常账户'}.get(environment, '账户类型未知'), self._account_login or account['masked_login']
-        if key:
-            account_type = '模拟账户' if key.startswith('SIM:') else '正常账户' if key.startswith('LIVE:') else '账户类型未知'
-            login = self._account_login if key == self.paired_account_key else None
-            return account_type, login or '未提供'
-        if self._runtime_mode and self.view is None:
-            return '未连接', '未同步'
-        return '', '未选择'
+        return self._session_tools.display_account()
 
     def show_home_feedback(self, message):
         self.home_feedback = message
@@ -729,94 +676,20 @@ class WorkbenchWindow(StatusWindow):
         self._commands.adopt_selected(lot_review=lot_review)
 
     def open_accounts(self):
-        if self.store is None:self.notice_label.setText('请通过 --account-store 指定本产品账户目录。');return
-        if self.paired_launcher is not None:return
-        from online_trader.desktop.accounts import AccountDialog
-        dialog = AccountDialog(self.store, self, use_account=self.use_account)
-        try:
-            dialog.exec()
-        finally:
-            dialog.deleteLater()
-        self.dashboard.reload_accounts()
+        self._session_tools.open_accounts()
 
     def select_account(self):
-        if self._runtime_mode:
-            account_id = self.dashboard.accounts.selected_account_id()
-            if account_id is not None:
-                self.switch_runtime_account(account_id)
-            return
-        if self.store is None or self.paired_launcher is not None:
-            return
-        account_id = self.dashboard.accounts.selected_account_id()
-        if account_id is None:
-            return
-        try:
-            self.use_account(account_id)
-        except TraderError as error:
-            self.notice_label.setText(f'账号未切换 · {error} · {error.code}')
-            self.dashboard.reload_accounts()
+        self._session_tools.select_account()
 
     @staticmethod
     def _account_picker_options(rows: list[dict]) -> tuple[tuple[str, str], ...]:
-        options = []
-        for account in sorted(rows, key=lambda item: item['provider'] != 'TQ_SIMNOW'):
-            provider = 'SimNow' if account['provider'] == 'TQ_SIMNOW' else '快期模拟'
-            options.append((f"{provider} · {account['alias']} · {account['masked_login']}", account['account_id']))
-        return tuple(options)
+        return WorkbenchSessionToolsCoordinator.account_picker_options(rows)
 
     def account_picker_state(self) -> AccountPickerState:
-        if self._runtime_mode:
-            return self._runtime_account_picker_state()
-        state = self.store.read() if self.store is not None else None
-        rows = state.get('accounts', []) if isinstance(state, dict) else []
-        choices = self._account_picker_options(rows)
-        if not choices:
-            choices = (('SimNow（已绑定）' if self.paired_launcher else '请先添加模拟账号', None),)
-        ready = self.paired_launcher is None and not self._startup_in_progress
-        return AccountPickerState(
-            choices=choices,
-            selected_id=self.selected_account['account_id'] if self.selected_account is not None else None,
-            can_switch=bool(rows) and ready,
-            can_manage=self.store is not None and ready,
-            can_attach=self.store is not None and ready,
-        )
+        return self._session_tools.account_picker_state()
 
     def _runtime_account_picker_state(self) -> AccountPickerState:
-        root = self._resolve_runtime_root()
-        if root is not None:
-            from online_trader.runtime.portable_config import PortableAccountStore
-
-            try:
-                state = PortableAccountStore(root, self._runtime_account).read()
-                rows = state.get('accounts', [])
-            except (TraderError, OSError, ValueError, TypeError) as error:
-                rows = []
-                if self._diagnostic_sink is not None:
-                    self._diagnostic_sink.record(
-                        'WORKBENCH_ACCOUNT_PICKER_FALLBACK',
-                        component='LIFECYCLE',
-                        severity='WARNING',
-                        runtime_boot_id=self._boot,
-                        payload={'reason': getattr(error, 'code', type(error).__name__)},
-                    )
-            if rows:
-                active_key = self.view.get('account_key') if self.view is not None else None
-                selected = next((item['account_id'] for item in rows if item['account_key'] == active_key), None)
-                busy = self._closing or self._runtime_shutdown_in_progress or self._runtime_bootstrap is not None
-                return AccountPickerState(
-                    choices=self._account_picker_options(rows),
-                    selected_id=selected or state.get('selected_id'),
-                    can_switch=not busy,
-                )
-        display = self.view.get('account_display') if self.view is not None else None
-        if not isinstance(display, Mapping):
-            return AccountPickerState(choices=(('等待 Runtime 账号投影', None),))
-        provider = {'TQ_SIMNOW': 'SimNow', 'TQKQ': '快期模拟'}.get(
-            display.get('provider'), display.get('provider') or '运行时账号'
-        )
-        alias = display.get('alias') or '已绑定'
-        masked = display.get('masked_login') or '未提供'
-        return AccountPickerState(choices=((f'{provider} · {alias} · {masked}', self.view['account_key']),))
+        return self._session_tools.runtime_account_picker_state()
 
     @property
     def runtime_mode(self) -> bool:
@@ -948,19 +821,7 @@ class WorkbenchWindow(StatusWindow):
         )
 
     def open_legacy_daily_report(self) -> None:
-        self.open_reports()
-        reports = self._reports_window
-        if reports is None or reports.is_busy():
-            return
-        binding = None
-        if self.paired_launcher is not None:
-            binding = self.paired_launcher.packet/'ledger.db', self.paired_account_key
-        elif self.store is not None and self.selected_account is not None:
-            account = self.selected_account
-            binding = self.store.ledger_path(account), account['account_key']
-        if binding is not None:
-            reports.bind_source(*binding)
-        reports.request_daily_export(allow_offline=binding is not None)
+        self._session_tools.open_legacy_daily_report()
 
     def _render_position_details(self, view: ProjectionRecord) -> None:
         positions = {item['position_cycle_id']:item for item in view['cycles']}
@@ -1001,216 +862,35 @@ class WorkbenchWindow(StatusWindow):
     def switch_runtime_account(self, target_account_id):
         return self._maintenance.switch_runtime_account(target_account_id)
 
+    def _open_status_reports(self) -> None:
+        super().open_reports()
+
     def attach_selected(self):
-        if self.store is None or self.paired_launcher is not None:return
-        try:
-            self.use_account()
-        except TraderError as error:
-            self.notice_label.setText(f'账号未切换 · {error} · {error.code}')
+        self._session_tools.attach_selected()
 
     def use_account(self, account_id=None, expected_revision=None):
-        if (self._closing or self._worker is not None or self._startup_in_progress
-                or (self._strategy_starter is not None and self._strategy_starter.is_preparing())):
-            raise TraderError('E_ACCOUNT_BUSY', '请等待当前账户操作结束')
-        state = self.store.read()
-        if expected_revision is not None and state['revision'] != expected_revision:
-            raise TraderError('E_REVISION_CONFLICT', '账户目录已变化，请刷新')
-        if account_id is None:
-            account_id = state['selected_id']
-        if account_id is None:
-            self.notice_label.setText('请先在账户管理中选择账户。')
-            return
-        attached_id = self.selected_account['account_id'] if self.selected_account else None
-        if state['selected_id'] != account_id or attached_id not in (None, account_id):
-            state = self.store.change('select', expected_revision=state['revision'], account_id=account_id,
-                                      attached_account_id=attached_id)
-        account = next(row for row in state['accounts'] if row['account_id'] == account_id)
-        if attached_id == account_id and self.pipe_name == self.store.pipe_name(account):
-            self.selected_account = account
-            self._account_login = self._read_account_login()
-            self.dashboard.reload_accounts()
-            self.refresh()
-            return
-        self._attach_account(account)
+        self._session_tools.use_account(account_id, expected_revision)
 
     def _attach_account(self, account):
-        self.cancel_timed_start()
-        self.selected_account=account;self.pipe_name=self.store.pipe_name(account)
-        if self._strategy_starter is not None:
-            self._strategy_starter.status_timer.stop()
-            self._strategy_starter.deleteLater()
-            self._strategy_starter = None
-        if self._session_dialog is not None:
-            self._session_dialog.status_timer.stop()
-            self._session_dialog.close()
-            self._session_dialog.deleteLater()
-            self._session_dialog = None
-        self._account_login = self._read_account_login()
-        self._boot=None;self.view=None;self.receipt_identity=None;self._stale=True;self._account_key=None
-        self.snapshot_published_ns = None
-        self._publication_after_ns = 0
-        self._observe_connection_recovery(None)
-        self._finished_run = None
-        self._control_notice=None
-        self.home_feedback = self.home_issue = ''
-        self._last_account_record = {}
-        self._base_cycle_ids = []
-        self.monitor_diagnostics = None
-        self._diagnostic_write_failed = False
-        for grid in (*(self.tables[name] for name in TABLES), self.cycles):
-            grid.setRowCount(0)
-        self.account_label.setText('账户 · ' + self.display_account()[1])
-        self.funds_label.setText('资金未知 · 等待所选账号同步')
-        self.connection_label.setText('等待所选账户同步')
-        self.connection_detail.setText('尚未连接 · 等待柜台同步')
-        self.kernel_label.setText('内核：未知 · 新仓权限：未知')
-        self.dashboard.reload_accounts()
-        self.dashboard.reset_account_view()
-        self._enable_commands(False)
-        self._tray.set_status('idle')
-        # Child report windows are account-bound and must not silently follow.
-        if self._reports_window is not None:
-            self._reports_window.close()
-            self._reports_window = None
-        self.refresh()
+        self._session_tools.attach_account(account)
 
     def open_reports(self):
-        if not self._runtime_mode:
-            super().open_reports()
-            return
-        from online_trader.desktop.reports import StandaloneReportsWindow
-        self.dashboard.account_history.ensure_account_history()
-        if self._reports_window is None or not isinstance(self._reports_window, StandaloneReportsWindow):
-            if self._reports_window is not None:
-                self._reports_window.close()
-            self._reports_window = StandaloneReportsWindow(
-                self.dashboard.account_history.standalone_report_data,
-                refresh_history=lambda: self.dashboard.account_history.request_account_history(force=True),
-            )
-        else:
-            self._reports_window.refresh()
-        self._reports_window.show()
-        self._reports_window.raise_()
-        self._reports_window.activateWindow()
+        self._session_tools.open_reports()
 
     def open_data(self):
-        if self.store is None:
-            self.notice_label.setText('请通过 --account-store 指定本产品账户目录，或使用 data desktop。');return
-        from online_trader.marketdata import ReferenceStore
-        from online_trader.desktop.data import DataDialog
-        self._data_dialog=DataDialog(ReferenceStore(self.store.directory/'reference'),self);self._data_dialog.show()
+        self._session_tools.open_data()
 
     def arrange_timed_start(self):
-        if self._scheduled_start is not None:
-            self.cancel_timed_start()
-            return
-        if self.store is None or self.selected_account is None or self.paired_launcher is not None:
-            self.show_home_feedback('请先选择要定时启动的模拟账户。')
-            return
-        def arrange():
-            from online_trader.scheduling.reference import CalibratedClock
-            profile = self.current_start_profile()
-            settings = profile.to_record()['settings']
-            schedule = settings['schedule']
-            on_launch = settings['trade']['auto_start_on_launch']
-            if not (schedule['enabled'] or on_launch):
-                self.show_home_feedback('当前参数未启用定时启动或软件启动时自动启动。')
-                return
-            message = (f"模拟账户 {self.selected_account['masked_login']}，{len(settings['symbols'])} 个品种。\n"
-                       f"北京时间日盘 {schedule['day_start_time']}、夜盘 {schedule['night_start_time']}，"
-                       f"补启动 {schedule['catch_up_minutes']} 分钟。\n"
-                       "确认后仅启动一次，有效至授时当日北京时间 24:00。")
-            if QMessageBox.question(self, '安排定时启动', message) != QMessageBox.Yes:
-                return
-            self._scheduled_start = {'account_id':self.selected_account['account_id'],
-                                     'profile_hash':profile.content_hash, 'ends':None, 'on_launch':on_launch}
-            self._schedule_clock = CalibratedClock(lazy=True)
-            self.dashboard.parameters.set_timed_start_scheduled(True)
-            self.pause_button.setEnabled(True)
-            self.show_home_feedback('已安排本次定时启动。')
-            self.schedule_timer.start()
-            self.check_timed_start(on_launch=on_launch)
-        self._action(arrange)
+        self._session_tools.arrange_timed_start()
 
     def cancel_timed_start(self, *, message='已取消本次定时启动。'):
-        if self._scheduled_start is not None:
-            self._scheduled_start = None
-            self._schedule_clock = None
-            self.schedule_timer.stop()
-            self.dashboard.parameters.set_timed_start_scheduled(False)
-            self.show_home_feedback(message)
-            if self.view is None:
-                self.pause_button.setEnabled(False)
+        self._session_tools.cancel_timed_start(message=message)
 
     def check_timed_start(self, now=None, *, on_launch=False):
-        scheduled = self._scheduled_start
-        if scheduled is None:
-            if self._guard_launch:
-                self.show_home_feedback('守护已打开工作台，请安排本次策略启动。')
-                self._guard_launch = False
-            return
-        if self._closing or self.selected_account is None or (
-                self.selected_account['account_id'] != scheduled['account_id']):
-            self.cancel_timed_start()
-            return
-        if self.view is not None:
-            self.cancel_timed_start()
-            self.show_home_feedback('原执行器已连接，请在主控核对策略状态。')
-            return
-        if self._startup_in_progress or self._worker is not None:
-            return
-        if now is None:
-            clock = self._schedule_clock
-            if clock is None:
-                return
-            clock.poll()
-            if not clock.entry_ready():
-                self.show_home_feedback('等待应用授时后开始核对定时启动。')
-                return
-            now = clock.now()
-        if scheduled['ends'] is None:
-            from online_trader.strategy.entry import CHINA_TIME
-            local = now.astimezone(CHINA_TIME)
-            scheduled['ends'] = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-        if now >= scheduled['ends']:
-            self.cancel_timed_start()
-            return
-        on_launch = scheduled.pop('on_launch', on_launch)
-        from online_trader.runtime.desktop_bootstrap import timed_start_trigger
-        try:
-            profile = self.current_start_profile()
-            if profile.content_hash != scheduled['profile_hash']:
-                raise TraderError('E_REVISION_CONFLICT', '已安排的账号或策略参数发生变化。')
-            trigger = timed_start_trigger(profile, now, on_launch=on_launch)
-        except TraderError as error:
-            self.cancel_timed_start()
-            self.show_home_feedback(str(error))
-            return
-        if trigger:
-            self.cancel_timed_start(message=f'定时启动已触发 · {trigger}')
-            self.open_session(timed_trigger=trigger, now=now)
+        self._session_tools.check_timed_start(now, on_launch=on_launch)
 
     def open_session(self, *, timed_trigger=None, now=None):
-        if self.paired_launcher is not None:
-            if self._session_dialog is not None and self._session_dialog.scheduled_request is not None:
-                self._session_dialog.show()
-                self._session_dialog.raise_()
-                return
-            from online_trader.desktop.session import SessionDialog
-            self._session_dialog=SessionDialog(None,None,self,paired_launcher=self.paired_launcher);self._session_dialog.show()
-            return
-        if self.store is None or self.selected_account is None:
-            self.notice_label.setText('请先通过本产品账户管理选择模拟账户。');return
-        if self.view is not None:
-            self.start_strategy()
-            return
-        def start_current():
-            from online_trader.desktop.startup import StrategyStarter
-            if self._strategy_starter is None:
-                self._strategy_starter = StrategyStarter(self.store, self.selected_account['account_id'],
-                                                        self.dashboard.parameters.profile, self)
-            self._strategy_starter.start(timed_trigger=timed_trigger, now=now)
-        self._action(start_current)
+        self._session_tools.open_session(timed_trigger=timed_trigger, now=now)
 
     def open_settings(self) -> None:
         self.dashboard.parameters.open_parameters()

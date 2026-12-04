@@ -232,3 +232,78 @@ class RuntimeBridgeHost(Protocol):
     def _job_result(self, result: Mapping[str, Any]) -> None: ...
     def _job_failed(self, error: Mapping[str, Any]) -> None: ...
     def _finished(self) -> None: ...
+
+
+class SessionToolsHost(Protocol):
+    """Surface of WorkbenchWindow required by WorkbenchSessionToolsCoordinator."""
+
+    pipe_name: str | None
+    view: dict[str, Any] | None
+    store: Any
+    selected_account: dict[str, Any] | None
+    paired_launcher: Any
+    paired_account_key: str | None
+    receipt_identity: Any
+    snapshot_published_ns: int | None
+    home_feedback: str
+    home_issue: str
+    monitor_diagnostics: Any
+    dashboard: Any
+    schedule_timer: Any
+    pause_button: Any
+    notice_label: Any
+    account_label: Any
+    funds_label: Any
+    connection_label: Any
+    connection_detail: Any
+    kernel_label: Any
+
+    _closing: bool
+    _runtime_mode: bool
+    _runtime_root: Path | None
+    _runtime_account: str | None
+    _runtime_shutdown_in_progress: bool
+    _runtime_bootstrap: Any
+    _startup_in_progress: bool
+    _worker: Any
+    _boot: str | None
+    _stale: bool
+    _account_key: str | None
+    _account_login: str | None
+    _publication_after_ns: int
+    _finished_run: Any
+    _control_notice: str | None
+    _last_account_record: dict[str, Any]
+    _base_cycle_ids: list[str]
+    _diagnostic_sink: Any
+    _diagnostic_write_failed: bool
+    _tray: Any
+    _strategy_starter: Any
+    _session_dialog: Any
+    _reports_window: Any
+    _data_dialog: Any
+    _scheduled_start: dict[str, Any] | None
+    _schedule_clock: Any
+    _guard_launch: bool
+
+    def message_box_cls(self) -> type[Any]: ...
+    def reset_account_tables_for_switch(self) -> None: ...
+    def _open_status_reports(self) -> None: ...
+    def _resolve_runtime_root(self) -> Path | None: ...
+    def _read_account_login(self) -> str | None: ...
+    def display_account(self) -> tuple[str, str]: ...
+    def show_home_feedback(self, message: str) -> None: ...
+    def _enable_commands(self, enabled: bool) -> None: ...
+    def _observe_connection_recovery(self, source: str | None) -> None: ...
+    def _action(self, callback: Callable[[], None]) -> None: ...
+    def refresh(self) -> None: ...
+    def start_strategy(self) -> None: ...
+    def current_start_profile(self) -> Any: ...
+    def switch_runtime_account(self, target_account_id: str) -> bool: ...
+    def use_account(self, account_id: str | None = None, expected_revision: int | None = None) -> None: ...
+    def _attach_account(self, account: dict[str, Any]) -> None: ...
+    def open_reports(self) -> None: ...
+    def cancel_timed_start(self, *, message: str = '已取消本次定时启动。') -> None: ...
+    def check_timed_start(self, now: Any = None, *, on_launch: bool = False) -> None: ...
+    def open_session(self, *, timed_trigger: Any = None, now: Any = None) -> None: ...
+
