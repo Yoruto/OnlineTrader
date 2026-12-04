@@ -307,3 +307,30 @@ class SessionToolsHost(Protocol):
     def check_timed_start(self, now: Any = None, *, on_launch: bool = False) -> None: ...
     def open_session(self, *, timed_trigger: Any = None, now: Any = None) -> None: ...
 
+
+class MarketLayoutHost(Protocol):
+    """Surface of WorkbenchLayout required by WorkbenchMarketCoordinator."""
+
+    window: Any
+    manual: Any
+    parameters: Any
+    diagnostics: Any
+    instrument_rules: Any
+    market_reads: Any
+    quote_reference: dict[str, Any]
+    rendered_view: dict[str, Any] | None
+    names: dict[str, str]
+
+    def add_activity(self, message: str, *, category: str | None = None) -> None: ...
+    def start_market_read(
+        self,
+        account_id: str,
+        codes: Sequence[str] = (),
+        *,
+        catalog: bool = False,
+        offset_query: Any = None,
+        store: Any = None,
+    ) -> None: ...
+    def reference_quotes_failed(self, kind: Any, code: str) -> None: ...
+    def load_manual_catalog(self) -> bool: ...
+

@@ -9,6 +9,7 @@ from online_trader.desktop.workbench_shell.maintenance import (
     RuntimeShutdownWorker,
     WorkbenchMaintenanceCoordinator,
 )
+from online_trader.desktop.workbench_shell.market_reads_coordinator import WorkbenchMarketCoordinator
 from online_trader.desktop.workbench_shell.runtime_bridge import (
     CONNECTION_ERRORS,
     RECONNECT_TIMEOUT_NS,
@@ -23,6 +24,7 @@ __all__ = [
     'RuntimeShutdownWorker',
     'WorkbenchCommandsCoordinator',
     'WorkbenchMaintenanceCoordinator',
+    'WorkbenchMarketCoordinator',
     'WorkbenchRequest',
     'WorkbenchRuntimeBridge',
     'WorkbenchSessionToolsCoordinator',
