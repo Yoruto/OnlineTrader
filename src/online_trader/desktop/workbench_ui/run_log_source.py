@@ -85,6 +85,22 @@ class RunLogContext:
 RunLogBinding = tuple[tuple[str, str] | None, str | None, str | None, tuple[Path, ...], tuple[str, str, Path] | None]
 
 
+class ReasonDeduplicator:
+    """Main-thread pure-memory deduplicator for per-contract activity reasons."""
+
+    def __init__(self) -> None:
+        self._last_reasons: dict[str, list[str]] = {}
+
+    def reset(self) -> None:
+        self._last_reasons.clear()
+
+    def reasons_changed(self, contract: str, reasons: Sequence[str]) -> bool:
+        if list(reasons) == self._last_reasons.get(contract):
+            return False
+        self._last_reasons[contract] = list(reasons)
+        return True
+
+
 class RunLogSource:
     def __init__(self, get_context: Callable[[], RunLogContext | None]) -> None:
         self._get_context = get_context
@@ -95,7 +111,7 @@ class RunLogSource:
         self.log_comparison: Path | None = None
         self._executor_log_cache = None
         self._strategy_reasons_cache = None
-        self._last_reasons: dict[str, list[str]] = {}
+        self._reason_dedupe = ReasonDeduplicator()
 
     def reset(self) -> None:
         self.log_binding = None
@@ -107,13 +123,10 @@ class RunLogSource:
         self.reset_reason_deduplication()
 
     def reset_reason_deduplication(self) -> None:
-        self._last_reasons.clear()
+        self._reason_dedupe.reset()
 
     def reasons_changed(self, contract: str, reasons: Sequence[str]) -> bool:
-        if reasons == self._last_reasons.get(contract):
-            return False
-        self._last_reasons[contract] = list(reasons)
-        return True
+        return self._reason_dedupe.reasons_changed(contract, reasons)
 
     def latest_run(self) -> Path | None:
         context = self._get_context()
@@ -124,11 +137,12 @@ class RunLogSource:
         identity = (view['account_key'], view['kernel_boot_id']) if view is not None else None
         if finished is not None:
             identity = finished[:2]
+        candidates = tuple(path.resolve() for path in context.candidates)
         binding = (
             identity,
             view['configuration'].get('run_directory') if view is not None else None,
             context.account_id,
-            context.candidates,
+            candidates,
             finished,
         )
         now = time.monotonic()
@@ -145,7 +159,7 @@ class RunLogSource:
                 return self.log_directory
         elif same_binding and now - self.log_resolution_at < 2.5:
             return self.log_directory
-        directory = resolve_run(view, context.candidates, context.account_root, context.paired_root, finished=finished)
+        directory = resolve_run(view, candidates, context.account_root, context.paired_root, finished=finished)
         archive = comparison_file(directory, identity) if directory is not None and identity is not None else None
         if (
             directory != self.log_directory
@@ -153,7 +167,7 @@ class RunLogSource:
             or (self.log_binding and self.log_binding[0] != identity)
         ):
             self.log_tails.clear()
-            self._last_reasons.clear()
+            self._reason_dedupe.reset()
         self.log_binding, self.log_directory = binding, directory
         self.log_comparison = archive
         self.log_resolution_at = now

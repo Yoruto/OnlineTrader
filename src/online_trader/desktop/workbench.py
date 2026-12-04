@@ -802,7 +802,7 @@ class WorkbenchWindow(StatusWindow):
             if launcher is not None and launcher.run_directory is not None and (
                     (selected is not None and launcher.account_id == selected['account_id'])
                     or (self.paired_launcher is not None and launcher is self._session_dialog)):
-                candidates.append(Path(launcher.run_directory).resolve())
+                candidates.append(Path(launcher.run_directory))
         finished = self._finished_run
         account = selected['account_key'] if selected else self.paired_account_key
         if (view is not None or finished is None or finished[0] != account

@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
 import re
+from types import MappingProxyType
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from online_trader.desktop.workbench_ui.formatting import BEIJING
+from online_trader.desktop.workbench_ui.log_worker import EMPTY_LOG_SNAPSHOT, LogSnapshot
 from online_trader.desktop.workbench_ui.market_status import ProjectionRecord
 from online_trader.desktop.workbench_ui.run_log_source import RunLogSource, WorkbenchLogLine
 from online_trader.desktop.workbench_ui.tables import fill_selectable, table
@@ -49,6 +51,10 @@ class DiagnosticsPanel:
         get_view: Callable[[], ProjectionRecord | None],
         get_contracts: Callable[[], Iterable[str]],
         open_daily_report: Callable[[], None],
+        request_refresh: Callable[..., None] | None = None,
+        request_clear: Callable[[], None] | None = None,
+        run_export: Callable[..., bool] | None = None,
+        notify: Callable[[str], None] | None = None,
     ) -> None:
         self._parent = parent
         self._source = source
@@ -56,6 +62,11 @@ class DiagnosticsPanel:
         self._get_view = get_view
         self._get_contracts = get_contracts
         self._open_daily_report = open_daily_report
+        self._request_refresh = request_refresh
+        self._request_clear = request_clear
+        self._run_export = run_export
+        self._notify = notify
+        self._snapshot: LogSnapshot = EMPTY_LOG_SNAPSHOT
         self._activity: deque[WorkbenchLogLine] = deque(maxlen=200)
         self._activity_version = 0
         self._last_log_update_signature = None
@@ -72,11 +83,11 @@ class DiagnosticsPanel:
         self._log_update_pending_timer = QTimer(parent)
         self._log_update_pending_timer.setSingleShot(True)
         self._log_update_pending_timer.setInterval(0)
-        self._log_update_pending_timer.timeout.connect(self.update_logs)
+        self._log_update_pending_timer.timeout.connect(self.render_snapshot)
         self._log_search_timer = QTimer(parent)
         self._log_search_timer.setSingleShot(True)
         self._log_search_timer.setInterval(200)
-        self._log_search_timer.timeout.connect(self.schedule_update)
+        self._log_search_timer.timeout.connect(self.render_snapshot)
 
     def start(self) -> None:
         self._log_poll_timer.start()
@@ -88,6 +99,7 @@ class DiagnosticsPanel:
     def reset(self) -> None:
         self._log_update_pending_timer.stop()
         self._log_search_timer.stop()
+        self._snapshot = EMPTY_LOG_SNAPSHOT
         self._activity.clear()
         self._activity_version += 1
         self._last_log_update_signature = None
@@ -103,6 +115,11 @@ class DiagnosticsPanel:
         self.log_records.setRowCount(0)
         self.render_log_detail()
         self.log_count.setText('0 行')
+
+    def apply_snapshot(self, snapshot: LogSnapshot) -> None:
+        self._snapshot = snapshot
+        if self._is_active():
+            self.render_snapshot()
 
     def add_activity(self, message: str, *, category: str | None = None) -> None:
         moment = datetime.now(BEIJING)
@@ -121,16 +138,16 @@ class DiagnosticsPanel:
     def build(self, layout: QVBoxLayout) -> None:
         self.log_filter = QComboBox()
         self.log_filter.addItems(['全部', '执行器', '工作台', 'DSV 对照'])
-        self.log_filter.currentTextChanged.connect(self.update_logs)
+        self.log_filter.currentTextChanged.connect(self.render_snapshot)
         self.log_event_filter = QComboBox()
         self.log_event_filter.addItems(['全部事件', *LOG_EVENT_FILTERS, '警告'])
-        self.log_event_filter.currentTextChanged.connect(self.update_logs)
+        self.log_event_filter.currentTextChanged.connect(self.render_snapshot)
         self.log_time_filter = QComboBox()
         self.log_time_filter.addItems(['全部时间', '最近 15 分钟', '最近 1 小时'])
-        self.log_time_filter.currentIndexChanged.connect(self.update_logs)
+        self.log_time_filter.currentIndexChanged.connect(self.render_snapshot)
         self.log_contract_filter = QComboBox()
         self.log_contract_filter.addItem('全部合约')
-        self.log_contract_filter.currentTextChanged.connect(self.update_logs)
+        self.log_contract_filter.currentTextChanged.connect(self.render_snapshot)
         self.log_search = QLineEdit()
         self.log_search.setPlaceholderText('搜索已加载日志')
         self.log_search.textChanged.connect(self._log_search_timer.start)
@@ -197,12 +214,12 @@ class DiagnosticsPanel:
         self.log_event_detail.setText(f'发生时间    {time_text}\n级别    {severity}\n合约    {contract}\n\n{summary}')
 
     def copy_log(self):
-        self.update_logs()
+        self.render_snapshot()
         if self.visible_log_lines:
             QApplication.clipboard().setText('\n'.join(self.visible_log_lines))
 
     def export_log(self):
-        self.update_logs()
+        self.render_snapshot()
         if not self.visible_log_lines:
             QMessageBox.information(self._parent, '导出日志', '当前筛选下没有日志可导出')
             return
@@ -211,47 +228,81 @@ class DiagnosticsPanel:
         )
         if not name:
             return
-        self.update_logs()
+        self.render_snapshot()
         if not self.visible_log_lines:
             return
-        try:
-            if Path(name).suffix.lower() == '.txt':
-                payload = ('\n'.join(self.visible_log_lines) + '\n').encode('utf-8')
+        lines = list(self.visible_log_lines)
+        target = str(name)
+
+        def _write_task() -> Path:
+            if Path(target).suffix.lower() == '.txt':
+                payload = ('\n'.join(lines) + '\n').encode('utf-8')
             else:
                 from online_trader.reconciliation_export import tabular_workbook
 
                 rows = [('序号', '时间', '类型', '内容')]
-                for index, line in enumerate(self.visible_log_lines, 1):
+                for index, line in enumerate(lines, 1):
                     match = re.match(r'^\[(\d\d:\d\d:\d\d)\] \[([^\]]+)\]\s*(.*)$', line)
                     rows.append((index, *match.groups()) if match else (index, '', '', line))
                 payload = tabular_workbook([('运行日志', rows, [6, 11, 10, 110])])
             from online_trader.runtime.export import write_export_bytes
 
-            write_export_bytes(payload, name, overwrite=True)
+            return write_export_bytes(payload, target, overwrite=True)
+
+        if self._run_export is not None:
+            self._run_export(
+                _write_task,
+                on_success=lambda saved: self._notify(f'已导出日志：{saved.name}') if self._notify else None,
+                on_error=lambda _code, message: QMessageBox.warning(self._parent, '导出日志', message),
+                on_busy=lambda: self._notify('已有导出任务正在进行，请稍候。') if self._notify else None,
+            )
+            return
+        try:
+            _write_task()
         except TraderError as error:
             QMessageBox.warning(self._parent, '导出日志', str(error))
 
     def clear_log(self) -> None:
         if QMessageBox.question(self._parent, '清空运行日志', '清空当前显示的运行日志？') != QMessageBox.Yes:
             return
-        run = self._source.latest_run()
-        if run is not None:
-            for path in self._source.log_paths(run):
-                self._source.log_tail(path).clear(path)
         self._activity.clear()
         self._activity_version = getattr(self, '_activity_version', 0) + 1
         self._last_log_update_signature = None
-        self.update_logs()
+        current = self._snapshot
+        self._snapshot = LogSnapshot(
+            identity=current.identity,
+            binding=current.binding,
+            generation=current.generation,
+            version=current.version + 1,
+            run_directory=current.run_directory,
+            comparison_path=current.comparison_path,
+            strategy_reasons=MappingProxyType({}),
+            executor_lines=(),
+            comparison_product=(),
+            comparison_dsv=(),
+            full_loaded=True,
+            source_available=current.source_available,
+        )
+        self.render_snapshot()
+        if self._request_clear is not None:
+            self._request_clear()
+        else:
+            run = self._source.latest_run()
+            if run is not None:
+                for path in self._source.log_paths(run):
+                    self._source.log_tail(path).clear(path)
 
     def schedule_update(self, *_: object) -> None:
         if not self._is_active():
             return
+        if self._request_refresh is not None:
+            self._request_refresh(include_full_logs=True)
         timer = getattr(self, '_log_update_pending_timer', None)
         if timer is not None:
             if not timer.isActive():
                 timer.start()
         else:
-            self.update_logs()
+            self.render_snapshot()
 
     def _render_log_text(self):
         content = '\n'.join(self.visible_log_lines) or '当前没有可显示的运行记录'
@@ -289,9 +340,17 @@ class DiagnosticsPanel:
     def update_logs(self, *_: object) -> None:
         if not self._is_active():
             return
+        if self._request_refresh is not None:
+            self._request_refresh(include_full_logs=True, force=True)
+        self.render_snapshot()
+
+    def render_snapshot(self, *_: object) -> None:
+        if not self._is_active():
+            return
         mode = self.log_filter.currentIndex()
-        run = self._source.latest_run()
-        archive = self._source.log_comparison
+        snapshot = self._snapshot
+        run = snapshot.run_directory
+        archive = snapshot.comparison_path
         event_filter = self.log_event_filter.currentText()
         query = self.log_search.text().strip().casefold()
         view = self._get_view() or {}
@@ -311,12 +370,6 @@ class DiagnosticsPanel:
             self.log_contract_filter.blockSignals(blocked)
         code_filter = self.log_contract_filter.currentText()
         minutes = (None, 15, 60)[self.log_time_filter.currentIndex()]
-        tail_versions = ()
-        if run is not None and mode != 2:
-            paths = self._source.log_paths(run)
-            for path in paths:
-                self._source.log_tail(path).read(path)
-            tail_versions = tuple((str(path), self._source.log_tail(path).version) for path in paths)
         time_bucket = int(datetime.now(BEIJING).timestamp() // 15) if minutes else None
         update_signature = (
             mode,
@@ -329,24 +382,21 @@ class DiagnosticsPanel:
             minutes,
             time_bucket,
             getattr(self, '_activity_version', 0) if mode in (0, 2) else None,
-            tail_versions,
+            snapshot.generation,
+            snapshot.version,
         )
         if update_signature == getattr(self, '_last_log_update_signature', None):
             return
-        lines = []
-        product, dsv = self._source.comparison_logs(run) if run and mode in (0, 1, 3) else ([], [])
-        if run and mode in (0, 1):
-            lines.extend(self._source.executor_log(run) + product)
+        lines: list[WorkbenchLogLine] = []
+        if run is not None and mode in (0, 1):
+            lines.extend(snapshot.executor_lines)
+            lines.extend(snapshot.comparison_product)
         if mode in (0, 3):
+            dsv = snapshot.comparison_dsv
             if event_filter == '平仓':
                 # The original archive reload and export use close/auto.
-                dsv = [line for line in dsv if line.category in {'close', 'auto'}]
+                dsv = tuple(line for line in dsv if line.category in {'close', 'auto'})
             lines.extend(dsv)
-        if run and mode != 2 and not self._source.log_source_matches(run, archive):
-            self._source.latest_run()
-            run = None
-            lines.clear()
-            update_signature = None
         self.log_source_status.setVisible(run is None and mode != 2)
         if mode in (0, 2):
             lines.extend(self._activity)

@@ -52,6 +52,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
             window.view = view
             window.render_view()
             window.dashboard.show_details(window.dashboard.log_tab)
+            window.dashboard.flush_log_worker()
             window.dashboard.log_view_tabs.setCurrentWidget(window.dashboard.log_text)
             window.dashboard.log_filter.setCurrentText('工作台')
             self.assertIn('日内振幅超出开仓上限', window.dashboard.log_text.toPlainText())
@@ -151,6 +152,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
                 self.assertIn('当日行情已越过多头不追价线',dashboard.status_labels[0].text())
                 dashboard.add_activity('本地连接诊断')
                 dashboard.show_details(dashboard.log_tab)
+                dashboard.flush_log_worker()
                 dashboard.log_view_tabs.setCurrentWidget(dashboard.log_text)
                 dashboard.log_filter.setCurrentText('工作台')
                 self.assertIn('本地连接诊断',dashboard.log_text.toPlainText())
@@ -165,6 +167,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
                 exported = run/'export.txt'
                 with patch('online_trader.desktop.workbench_layout.QFileDialog.getSaveFileName',return_value=(str(exported),'')):
                     dashboard.export_log()
+                dashboard.wait_for_exports()
                 self.assertEqual(exported.read_text(encoding='utf-8').splitlines(),expected)
                 dashboard.log_event_filter.setCurrentText('错误')
                 dashboard.log_filter.setCurrentText('工作台')
@@ -172,6 +175,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
                 dashboard.add_activity('DCE.p2701 状态刷新失败',category='error')
                 dashboard.log_search.setText('shfe.AG2702')
                 dashboard.update_logs()
+                dashboard.flush_log_worker()
                 self.assertEqual(len(dashboard.visible_log_lines),1)
                 self.assertIn('SHFE.ag2702',dashboard.visible_log_lines[0])
                 dashboard.log_search.clear()
@@ -179,16 +183,19 @@ class DsvWorkbenchParityTests(unittest.TestCase):
                 dashboard.log_filter.setCurrentText('执行器')
                 with patch('online_trader.desktop.workbench_layout.QMessageBox.question',return_value=QMessageBox.Yes):
                     dashboard.clear_log()
+                dashboard.flush_log_worker()
                 self.assertEqual(dashboard.visible_log_lines,[])
                 self.assertEqual(strategy.read_bytes(),records)
                 with strategy.open('ab') as stream:
                     stream.write(canonical_bytes({'observed_at_utc':'2026-11-12T06:50:00Z','tag':'执行',
                                                   'message':'棕榈油(DCE.p2701) 距收盘不足 10 分钟，不再开新仓'})+b'\n')
                 dashboard.update_logs()
+                dashboard.flush_log_worker()
                 self.assertEqual(dashboard.visible_log_lines,['[14:50:00] [执行] 棕榈油(DCE.p2701) 距收盘不足 10 分钟，不再开新仓'])
                 window.selected_account = {'account_id': 'different-account', 'account_key': 'different-account-key',
                                            'environment': 'ONLINE_SIM', 'masked_login': '****16'}
                 dashboard.update_logs()
+                dashboard.flush_log_worker()
                 self.assertEqual(dashboard.visible_log_lines,[])
             finally:
                 dispose_widget(window)
@@ -218,6 +225,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
             (comparison/'events.jsonl').write_bytes(b''.join(canonical_bytes(row)+b'\n' for row in rows))
             dashboard = window.dashboard
             dashboard.show_details(dashboard.log_tab)
+            dashboard.flush_log_worker()
             dashboard.log_filter.setCurrentText('DSV 对照')
             for category in ('开仓','平仓','手动'):
                 dashboard.log_event_filter.setCurrentText(category)
@@ -247,6 +255,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
             window.view = view
             dashboard = window.dashboard
             dashboard.show_details(dashboard.log_tab)
+            dashboard.flush_log_worker()
             dashboard.log_view_tabs.setCurrentWidget(dashboard.log_text)
             dashboard.log_filter.setCurrentText('执行器')
             self.assertEqual(dashboard.visible_log_lines, [])
@@ -269,6 +278,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
             window.view = view
             dashboard = window.dashboard
             dashboard.show_details(dashboard.log_tab)
+            dashboard.flush_log_worker()
             dashboard.log_view_tabs.setCurrentWidget(dashboard.log_text)
             dashboard.log_filter.setCurrentText('执行器')
             self.assertIn('current owner log', dashboard.log_text.toPlainText())
@@ -282,6 +292,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
                 return read(path)
             with patch.object(log_reader, 'read', side_effect=add_foreign_archive):
                 dashboard.update_logs()
+                dashboard.flush_log_worker()
             self.assertEqual(dashboard.visible_log_lines, [])
             self.assertIsNone(dashboard.latest_run())
 
@@ -310,6 +321,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
             window.view = view
             dashboard = window.dashboard
             dashboard.show_details(dashboard.log_tab)
+            dashboard.flush_log_worker()
             dashboard.log_view_tabs.setCurrentWidget(dashboard.log_text)
             dashboard.log_filter.setCurrentText('执行器')
             self.assertIn('操作日志降级', dashboard.log_text.toPlainText())
@@ -319,6 +331,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
                     failure.write_bytes(canonical_bytes(identity | {'message': '启动回执中的异常',
                         'error_code': 'E_STARTUP_TEST', 'exception': exception}))
                     dashboard.update_logs()
+                    dashboard.flush_log_worker()
                     displayed = dashboard.log_text.toPlainText()
                     self.assertIn('启动回执中的异常', displayed)
                     self.assertIn('操作日志降级', displayed)
@@ -330,6 +343,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
             other = record | {'account_key': 'other-owner', 'message': '其他账户的报单'}
             (run/'strategy-log.jsonl').write_bytes(canonical_bytes(record)+b'\n'+canonical_bytes(other)+b'\n')
             dashboard.update_logs()
+            dashboard.flush_log_worker()
             self.assertIn('已从账本补回操作日志', dashboard.log_text.toPlainText())
             self.assertIn('已补回报单', dashboard.log_text.toPlainText())
             self.assertNotIn('其他账户的报单', dashboard.log_text.toPlainText())
@@ -337,6 +351,7 @@ class DsvWorkbenchParityTests(unittest.TestCase):
             publish_log_recovery(path, recovery | {'kernel_boot_id': 'foreign-boot'})
             failure.write_bytes(canonical_bytes(identity | {'account_key': 'foreign-owner', 'message': '其他账户启动失败'}))
             dashboard.update_logs()
+            dashboard.flush_log_worker()
             self.assertNotIn('操作日志降级', dashboard.log_text.toPlainText())
             self.assertNotIn('已从账本补回操作日志', dashboard.log_text.toPlainText())
             self.assertNotIn('其他账户启动失败', dashboard.log_text.toPlainText())
@@ -668,7 +683,9 @@ class DsvWorkbenchParityTests(unittest.TestCase):
             self.assertEqual(window.dashboard.dashboard_markets.item(0, 4).text(), '已停止开仓')
 
             window.dashboard.show_details(window.dashboard.log_tab)
+            window.dashboard.flush_log_worker()
             window.dashboard.update_logs()
+            window.dashboard.flush_log_worker()
             self.assertFalse(window.dashboard.log_source_status.isVisible())
             joined = '\n'.join(window.dashboard.visible_log_lines)
             self.assertIn('Target Owner 已同步就绪', joined)

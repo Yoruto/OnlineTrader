@@ -122,6 +122,7 @@ class AccountHistoryPanel:
         reconcile: Callable[[], None],
         notify: Callable[[str], None],
         on_updated: Callable[[], None],
+        run_export: Callable[..., bool] | None = None,
     ) -> None:
         self._parent = parent
         self.settings = settings
@@ -133,6 +134,7 @@ class AccountHistoryPanel:
         self._reconcile = reconcile
         self._notify = notify
         self._on_updated = on_updated
+        self._run_export = run_export
         self.equity_history_status = QLabel('账号历史尚未读取。')
         self.equity_history_status.setWordWrap(True)
         self.account_history_binding: HistoryBinding | None = None
@@ -568,8 +570,10 @@ class AccountHistoryPanel:
         headers = [label for _, label, _ in spec]
         numeric_cols = [label for _, label, is_num in spec if is_num]
         rows = [[item.get(field) for field, _, _ in spec] for item in records]
-        try:
-            saved = export_table(
+        row_count = len(rows)
+
+        def _export_task():
+            return export_table(
                 headers,
                 rows,
                 path,
@@ -577,10 +581,27 @@ class AccountHistoryPanel:
                 numeric_columns=numeric_cols,
                 overwrite=True,
             )
+
+        def _on_success(saved) -> None:
             self._notify(f'已导出：{saved.name}')
-            QMessageBox.information(self._parent, title, f'已成功导出 {len(rows)} 条记录：\n{saved}')
+            QMessageBox.information(self._parent, title, f'已成功导出 {row_count} 条记录：\n{saved}')
+
+        def _on_error(code: str, message: str) -> None:
+            QMessageBox.warning(self._parent, title, f'{message}（{code}）')
+
+        if self._run_export is not None:
+            self._run_export(
+                _export_task,
+                on_success=_on_success,
+                on_error=_on_error,
+                on_busy=lambda: self._notify('已有导出任务正在进行，请稍候。'),
+            )
+            return
+        try:
+            saved = _export_task()
+            _on_success(saved)
         except TraderError as error:
-            QMessageBox.warning(self._parent, title, f'{error}（{error.code}）')
+            _on_error(error.code, str(error))
 
     def export_standalone_daily_report_dialog(self) -> None:
         from online_trader.runtime.export import _validate_day, export_standalone_daily_report
@@ -608,12 +629,30 @@ class AccountHistoryPanel:
         target, _ = QFileDialog.getSaveFileName(self._parent, '保存日报', f'日报_{day}.xlsx', 'Excel (*.xlsx)')
         if not target:
             return
-        try:
-            saved = export_standalone_daily_report(report, target, day, allow_empty=True, overwrite=True)
+
+        def _daily_task():
+            return export_standalone_daily_report(report, target, day, allow_empty=True, overwrite=True)
+
+        def _on_daily_success(saved) -> None:
             self._notify(f'已导出日报：{saved.name}')
             QMessageBox.information(self._parent, '导出日报', f'已成功导出 {day} 交易日报：\n{saved}')
+
+        def _on_daily_error(code: str, message: str) -> None:
+            QMessageBox.warning(self._parent, '导出日报', f'{message}（{code}）')
+
+        if self._run_export is not None:
+            self._run_export(
+                _daily_task,
+                on_success=_on_daily_success,
+                on_error=_on_daily_error,
+                on_busy=lambda: self._notify('已有导出任务正在进行，请稍候。'),
+            )
+            return
+        try:
+            saved = _daily_task()
+            _on_daily_success(saved)
         except TraderError as error:
-            QMessageBox.warning(self._parent, '导出日报', f'{error}（{error.code}）')
+            _on_daily_error(error.code, str(error))
 
     def equity_daily(self) -> list[ProjectionRecord]:
         """Merge broker-observed funds history with the current owner projection by trading day."""

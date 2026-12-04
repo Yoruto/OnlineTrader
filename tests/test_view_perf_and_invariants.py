@@ -1,0 +1,576 @@
+"""PR 01 View layout regression, trading-safety invariants, and perf baseline smoke tests."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+from types import MappingProxyType
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtWidgets import QHeaderView, QScrollArea  # noqa: E402
+
+from online_trader.desktop.workbench_ui.log_worker import LogSnapshot  # noqa: E402
+from online_trader.desktop.workbench_ui.order_rows import ORDER_HEADERS, TRADE_HEADERS  # noqa: E402
+from online_trader.desktop.workbench_ui.run_log_source import WorkbenchLogLine  # noqa: E402
+from online_trader.transport.runtime_view import MAX_AGE_NS  # noqa: E402
+from qa.view_perf_baseline import (  # noqa: E402
+    SCHEMA_VERSION,
+    FakeRuntimeSnapshotBuilder,
+    create_synthetic_run_directory,
+    headless_workbench,
+    run_view_perf_baseline,
+)
+
+
+def _tab_titles(tabs) -> list[str]:
+    return [tabs.tabText(index) for index in range(tabs.count())]
+
+
+def _header_labels(grid) -> list[str]:
+    return [grid.horizontalHeaderItem(col).text() for col in range(grid.columnCount())]
+
+
+def _find_row_by_role(grid, identity: object) -> int:
+    for row in range(grid.rowCount()):
+        item = grid.item(row, 0)
+        if item is not None and item.data(Qt.UserRole) == identity:
+            return row
+    return -1
+
+
+class ViewLayoutRegressionTests(unittest.TestCase):
+    def test_navigation_sections_and_tabs_structure_frozen(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=4)
+        with headless_workbench(profile=builder.profile) as (window, _app, _tmp):
+            dashboard = window.dashboard
+            self.assertEqual(
+                _tab_titles(dashboard.tabs),
+                ['交易工作台', '订单与成交', '策略参数', '日志与诊断', '账户与设置'],
+            )
+            self.assertEqual(_tab_titles(dashboard.home_sections), ['行情监控', '持仓与监控'])
+            self.assertEqual(
+                _tab_titles(dashboard.order_sections),
+                ['当前委托', '自有成交', '自有历史订单', '账号委托历史', '账号成交历史', '对账与报表', '手动下单'],
+            )
+            self.assertEqual(
+                _tab_titles(dashboard.parameter_sections),
+                ['监控合约', '交易参数与模板', '偏移计算', '算法执行'],
+            )
+            self.assertEqual(_tab_titles(dashboard.diagnostic_sections), ['运行事件', '命令回执'])
+            account_tabs = [title for title in _tab_titles(dashboard.account_sections) if title != '软件更新']
+            self.assertEqual(account_tabs, ['账户', '系统设置', '品种信息'])
+
+    def test_required_command_buttons_and_table_headers_preserved(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=4)
+        with headless_workbench(profile=builder.profile) as (window, _app, _tmp):
+            expected_buttons = {
+                'arm',
+                'close',
+                'flatten',
+                'cancel',
+                'cancel_entries',
+                'buy',
+                'sell',
+                'reconcile',
+                'receipt',
+                'adopt',
+                'lot_review',
+                'cancel_account',
+                'historical_orders',
+                'order_archive',
+                'symbol_enable',
+                'symbol_pause',
+            }
+            self.assertTrue(expected_buttons.issubset(window.command_buttons.keys()))
+            self.assertIsNotNone(window.pause_button)
+
+            dashboard = window.dashboard
+            self.assertEqual(
+                _header_labels(dashboard.market_overview.grid),
+                ['合约', '最新价', '当前关注', '持仓', '状态'],
+            )
+            self.assertEqual(_header_labels(dashboard.orders.current_table), list(ORDER_HEADERS))
+            self.assertEqual(_header_labels(dashboard.orders.fills_table), list(TRADE_HEADERS))
+            self.assertEqual(
+                _header_labels(dashboard.diagnostics.log_records),
+                ['时间', '级别', '合约', '事件'],
+            )
+
+    def test_anti_jitter_layout_invariants(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=4)
+        with headless_workbench(profile=builder.profile) as (window, _app, _tmp):
+            dashboard = window.dashboard
+            self.assertNotIsInstance(dashboard.symbol_tab, QScrollArea)
+            self.assertNotIsInstance(dashboard.parameter_sections.widget(1), QScrollArea)
+
+            for grid in (dashboard.market_overview.grid, dashboard.symbol_grid):
+                header = grid.horizontalHeader()
+                modes = {header.sectionResizeMode(col) for col in range(grid.columnCount())}
+                self.assertFalse(
+                    QHeaderView.ResizeToContents in modes and QHeaderView.Stretch in modes,
+                    f'Mixed ResizeToContents and Stretch modes found: {modes}',
+                )
+
+
+class ViewSafetyAndPermissionInvariantTests(unittest.TestCase):
+    def test_disarmed_vs_armed_command_button_states(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3, entry_authority='DISARMED')
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            state_disarmed, cursor1, pub1 = builder.make_state(step=0, entry_authority='DISARMED', seq=1)
+            window._runtime_client_store.apply(state_disarmed, cursor1, pub1)
+            app.processEvents()
+
+            self.assertTrue(window.command_buttons['arm'].isEnabled())
+            self.assertFalse(window.command_buttons['buy'].isEnabled())
+            self.assertFalse(window.command_buttons['sell'].isEnabled())
+            self.assertFalse(window.dashboard.manual.submit_button.isEnabled())
+
+            state_armed, cursor2, pub2 = builder.make_state(step=1, entry_authority='ARMED', seq=2)
+            window._runtime_client_store.apply(state_armed, cursor2, pub2)
+            window.dashboard.manual.manual_code.setCurrentText(builder.contracts[0])
+            app.processEvents()
+
+            self.assertFalse(window.command_buttons['arm'].isEnabled())
+            self.assertTrue(window.pause_button.isEnabled())
+            self.assertTrue(window.command_buttons['buy'].isEnabled())
+            self.assertTrue(window.command_buttons['sell'].isEnabled())
+            self.assertTrue(window.dashboard.manual.submit_button.isEnabled())
+
+    def test_stale_projection_blocks_new_risk_and_preserves_owner_recheck_without_storage_fault(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3, entry_authority='ARMED')
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            state, cursor, pub = builder.make_state(step=0, entry_authority='ARMED', seq=1)
+            store = window._runtime_client_store
+            store.apply(state, cursor, pub)
+            window.snapshot_published_ns = time.monotonic_ns() - (MAX_AGE_NS + 1_000_000_000)
+            store.mark_stale('E_RUNTIME_VIEW_STALE')
+            app.processEvents()
+
+            self.assertTrue(window.projection_stale)
+            for op in ('ARM_ENTRIES', 'MANUAL_OPEN', 'SAVE_DSV_PARAMETERS'):
+                self.assertFalse(store.capability(op)[0], f'{op} must be blocked when STALE')
+            self.assertFalse(window.command_buttons['arm'].isEnabled())
+            self.assertFalse(window.command_buttons['buy'].isEnabled())
+
+            for op in (
+                'STOP_DSV_STRATEGY',
+                'CANCEL_SELECTED',
+                'MANUAL_CLOSE',
+                'FLATTEN_THEN_STOP',
+                'REQUEST_RECONCILIATION',
+            ):
+                self.assertTrue(store.capability(op)[0], f'{op} must remain allowed when STALE')
+            for btn in ('close', 'flatten', 'cancel', 'cancel_entries', 'reconcile'):
+                self.assertTrue(window.command_buttons[btn].isEnabled(), f'{btn} must stay enabled when STALE')
+            self.assertTrue(window.pause_button.isEnabled())
+
+            # Storage fault must NOT be bypassed by stale OWNER_RECHECK passthrough.
+            ops = [
+                {
+                    'operation': 'MANUAL_CLOSE',
+                    'scope_type': 'ACCOUNT',
+                    'allowed': False,
+                    'reason': 'E_STORAGE',
+                },
+                {
+                    'operation': 'STOP_DSV_STRATEGY',
+                    'scope_type': 'ACCOUNT',
+                    'allowed': False,
+                    'reason': 'E_STORAGE',
+                },
+            ]
+            state_storage, cursor2, pub2 = builder.make_state(
+                step=1,
+                entry_authority='ARMED',
+                capabilities=ops,
+                connection_overrides={'storage_failed': True},
+                seq=2,
+            )
+            store.apply(state_storage, cursor2, pub2)
+            window.snapshot_published_ns = time.monotonic_ns() - (MAX_AGE_NS + 1_000_000_000)
+            store.mark_stale('E_RUNTIME_VIEW_STALE')
+            app.processEvents()
+
+            self.assertEqual(store.capability('MANUAL_CLOSE'), (False, 'E_STORAGE'))
+            self.assertEqual(store.capability('STOP_DSV_STRATEGY'), (False, 'E_STORAGE'))
+            self.assertFalse(window.command_buttons['close'].isEnabled())
+
+    def test_owner_crashed_and_ipc_disconnected_are_distinct(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3, entry_authority='ARMED')
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            state, cursor, pub = builder.make_state(step=0, entry_authority='ARMED', seq=1)
+            window._runtime_client_store.apply(state, cursor, pub)
+            app.processEvents()
+
+            window._runtime_lifecycle_changed({'state': 'VIEW_RECONNECTING', 'runtime_boot_id': builder.boot_id})
+            app.processEvents()
+            self.assertEqual(window.dashboard.home_state.text(), '视图重连中')
+            self.assertNotIn('后台已异常退出', window.dashboard.home_state.text())
+
+            window._runtime_lifecycle_changed(
+                {
+                    'state': 'OWNER_CRASHED',
+                    'runtime_boot_id': builder.boot_id,
+                    'error_code': 'E_RUNTIME_OWNER_EXITED',
+                }
+            )
+            app.processEvents()
+            self.assertEqual(window.dashboard.home_state.text(), '后台已异常退出')
+            for btn in ('arm', 'close', 'flatten', 'cancel', 'cancel_entries', 'reconcile'):
+                self.assertFalse(window.command_buttons[btn].isEnabled())
+            self.assertFalse(window.pause_button.isEnabled())
+
+    def test_stale_projection_does_not_mislabel_owner_quote_staleness(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3, entry_authority='ARMED')
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            state, cursor, pub = builder.make_state(step=0, entry_authority='ARMED', seq=1)
+            window._runtime_client_store.apply(state, cursor, pub)
+            window.snapshot_published_ns = time.monotonic_ns() - (MAX_AGE_NS + 2_000_000_000)
+            window._runtime_client_store.mark_stale('E_RUNTIME_VIEW_STALE')
+            app.processEvents()
+
+            market_toolbar_text = window.dashboard.toolbar_status[0][1].text()
+            self.assertIn('界面未更新', market_toolbar_text)
+            self.assertNotIn('行情已滞后', market_toolbar_text)
+            row_status = window.dashboard.market_overview.grid.item(0, 4).text()
+            self.assertIn(row_status, {'上次快照已过期', '无法确认后台状态'})
+
+
+class ViewSelectionAndIsolationInvariantTests(unittest.TestCase):
+    def test_orders_panel_never_auto_selects_other_order_when_selected_disappears(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3, order_count=6, trade_count=2, cycle_count=2)
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            state1, cursor1, pub1 = builder.make_state(step=0, seq=1)
+            window._runtime_client_store.apply(state1, cursor1, pub1)
+            app.processEvents()
+
+            orders_panel = window.dashboard.orders
+            binding = (builder.account_key, builder.boot_id)
+            target_row = _find_row_by_role(orders_panel.current_table, 'ord-2')
+            self.assertGreaterEqual(target_row, 0)
+            orders_panel.current_table.selectRow(target_row)
+            self.assertEqual(orders_panel.selected_order_ids(binding=binding), ['ord-2'])
+
+            state2, cursor2, pub2 = builder.make_state(step=1, drop_order_ids={'ord-2'}, seq=2)
+            window._runtime_client_store.apply(state2, cursor2, pub2)
+            app.processEvents()
+
+            self.assertEqual(orders_panel.selected_order_ids(binding=binding), [])
+
+    def test_manual_panel_never_auto_selects_other_order_or_cycle_when_selected_disappears(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3, order_count=6, trade_count=2, cycle_count=3)
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            state1, cursor1, pub1 = builder.make_state(step=0, seq=1)
+            window._runtime_client_store.apply(state1, cursor1, pub1)
+            app.processEvents()
+
+            manual = window.dashboard.manual
+            order_row = _find_row_by_role(manual.manual_tables['orders'], 'ord-2')
+            cycle_row = _find_row_by_role(manual.manual_tables['cycles'], 'cyc-2')
+            self.assertGreaterEqual(order_row, 0)
+            self.assertGreaterEqual(cycle_row, 0)
+            manual.manual_tables['orders'].selectRow(order_row)
+            manual.manual_tables['cycles'].selectRow(cycle_row)
+            self.assertEqual(manual.selected_manual_ids('orders'), ['ord-2'])
+            self.assertEqual(manual.selected_manual_ids('cycles'), ['cyc-2'])
+
+            state2, cursor2, pub2 = builder.make_state(
+                step=1,
+                drop_order_ids={'ord-2'},
+                drop_cycle_ids={'cyc-2'},
+                seq=2,
+            )
+            window._runtime_client_store.apply(state2, cursor2, pub2)
+            app.processEvents()
+
+            self.assertEqual(manual.selected_manual_ids('orders'), [])
+            self.assertEqual(manual.selected_manual_ids('cycles'), [])
+
+    def test_account_switch_and_boot_restart_isolate_state_and_reject_stale_history(self) -> None:
+        builder1 = FakeRuntimeSnapshotBuilder(symbol_count=3, order_count=4, trade_count=2, cycle_count=2, boot_id='boot-1')
+        with headless_workbench(profile=builder1.profile) as (window, app, _tmp):
+            state1, cursor1, pub1 = builder1.make_state(step=0, seq=1)
+            window._runtime_client_store.apply(state1, cursor1, pub1)
+            app.processEvents()
+
+            orders_panel = window.dashboard.orders
+            target_row = _find_row_by_role(orders_panel.current_table, 'ord-1')
+            self.assertGreaterEqual(target_row, 0)
+            orders_panel.current_table.selectRow(target_row)
+            self.assertEqual(orders_panel.selected_order_ids(binding=(builder1.account_key, 'boot-1')), ['ord-1'])
+
+            history = window.dashboard.account_history
+            history.account_history_binding = (builder1.account_key, 'boot-1', '2026-11-24')
+            history.account_history_generation = 3
+            history.account_history_pending.add('3:1')
+
+            window.dashboard.reset_account_view()
+            self.assertEqual(orders_panel.selected_order_ids(binding=(builder1.account_key, 'boot-1')), [])
+            self.assertFalse(
+                history._accepts_response(
+                    {
+                        'kind': 'history',
+                        'request_id': '3:1',
+                        'history_generation': 3,
+                        'history_binding': (builder1.account_key, 'boot-1', '2026-11-24'),
+                    }
+                )
+            )
+
+            builder2 = FakeRuntimeSnapshotBuilder(
+                symbol_count=3,
+                order_count=4,
+                trade_count=2,
+                cycle_count=2,
+                boot_id='boot-2',
+            )
+            state2, cursor2, pub2 = builder2.make_state(step=0, seq=1)
+            window._runtime_client_store.apply(state2, cursor2, pub2)
+            app.processEvents()
+
+            self.assertEqual(orders_panel.selected_order_ids(binding=(builder2.account_key, 'boot-2')), [])
+            self.assertFalse(
+                history._accepts_response(
+                    {
+                        'kind': 'history',
+                        'request_id': '4:1',
+                        'history_generation': history.account_history_generation - 1,
+                        'history_binding': (builder1.account_key, 'boot-1', '2026-11-24'),
+                    }
+                )
+            )
+
+    def test_log_source_handles_missing_truncated_and_unreadable_files_gracefully(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = create_synthetic_run_directory(
+                Path(tmp) / 'run-edge',
+                account_key='TQKQ:perf-sim',
+                boot_id='boot-perf-1',
+                contracts=['DCE.p2701', 'SHFE.ag2702'],
+                strategy_log_lines=10,
+                blocking_log_lines=4,
+            )
+            builder = FakeRuntimeSnapshotBuilder(symbol_count=2, run_directory=run_dir)
+            with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+                state, cursor, pub = builder.make_state(step=0, seq=1)
+                window._runtime_client_store.apply(state, cursor, pub)
+                app.processEvents()
+
+                # Truncated / rotated log file: shrinks and changes content.
+                strategy_log = run_dir / 'strategy-log.jsonl'
+                strategy_log.write_text('{"incomplete_json":\n', encoding='utf-8')
+                window._runtime_client_store.apply(*builder.make_state(step=1, mutate_quotes=True, seq=2))
+                app.processEvents()
+
+                # Locked log file raising PermissionError only for that path.
+                orig_open = Path.open
+                locked_target = strategy_log.resolve()
+
+                def guarded_open(path_self: Path, *args, **kwargs):
+                    if path_self.resolve() == locked_target:
+                        raise PermissionError('simulated Windows file lock')
+                    return orig_open(path_self, *args, **kwargs)
+
+                with patch.object(Path, 'open', guarded_open):
+                    window._runtime_client_store.apply(*builder.make_state(step=2, mutate_quotes=True, seq=3))
+                    app.processEvents()
+
+                # Missing log file.
+                strategy_log.unlink()
+                window._runtime_client_store.apply(*builder.make_state(step=3, mutate_quotes=True, seq=4))
+                app.processEvents()
+                window.dashboard.flush_log_worker()
+                self.assertIsNotNone(window.view)
+
+    def test_render_hotpath_performs_zero_main_thread_disk_io(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = create_synthetic_run_directory(
+                Path(tmp) / 'run-hotpath',
+                account_key='TQKQ:perf-sim',
+                boot_id='boot-perf-1',
+                contracts=['SHFE.ag2702', 'SHFE.cu2701', 'SHFE.rb2701'],
+                strategy_log_lines=500,
+                blocking_log_lines=100,
+            )
+            builder = FakeRuntimeSnapshotBuilder(symbol_count=3, run_directory=run_dir)
+            with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+                window._runtime_client_store.apply(*builder.make_state(step=0, mutate_quotes=True, seq=1))
+                app.processEvents()
+                window.dashboard.flush_log_worker()
+
+                main_tid = threading.get_ident()
+                disk_io_calls = 0
+                orig_stat = os.stat
+                orig_open = Path.open
+                orig_glob = Path.glob
+
+                def counted_stat(path, *args, **kwargs):
+                    nonlocal disk_io_calls
+                    if threading.get_ident() == main_tid:
+                        disk_io_calls += 1
+                    return orig_stat(path, *args, **kwargs)
+
+                def counted_open(path_self, *args, **kwargs):
+                    nonlocal disk_io_calls
+                    if threading.get_ident() == main_tid:
+                        disk_io_calls += 1
+                    return orig_open(path_self, *args, **kwargs)
+
+                def counted_glob(path_self, *args, **kwargs):
+                    nonlocal disk_io_calls
+                    if threading.get_ident() == main_tid:
+                        disk_io_calls += 1
+                    return orig_glob(path_self, *args, **kwargs)
+
+                with (
+                    patch('os.stat', counted_stat),
+                    patch.object(Path, 'open', counted_open),
+                    patch.object(Path, 'glob', counted_glob),
+                ):
+                    for step in range(1, 16):
+                        window._runtime_client_store.apply(
+                            *builder.make_state(step=step, mutate_quotes=True, seq=step + 1)
+                        )
+                        app.processEvents()
+
+                self.assertEqual(disk_io_calls, 0)
+
+    def test_log_worker_rejects_stale_generation_and_cross_account_snapshots(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=2)
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            window._runtime_client_store.apply(*builder.make_state(step=0, seq=1))
+            app.processEvents()
+            window.dashboard.flush_log_worker()
+            window.dashboard.show_details(window.dashboard.log_tab)
+            window.dashboard.flush_log_worker()
+
+            baseline_snapshot = window.dashboard._log_snapshot
+            baseline_lines = list(window.dashboard.visible_log_lines)
+            stale_gen_snapshot = LogSnapshot(
+                identity=(builder.account_key, builder.boot_id),
+                binding=None,
+                generation=window.dashboard._log_generation + 99,
+                version=999,
+                run_directory=Path('Z:/stale/run'),
+                comparison_path=None,
+                strategy_reasons=MappingProxyType({}),
+                executor_lines=(WorkbenchLogLine('[10:00:00] [执行器] stale gen line', None, None),),
+                comparison_product=(),
+                comparison_dsv=(),
+                full_loaded=True,
+                source_available=True,
+            )
+            cross_account_snapshot = LogSnapshot(
+                identity=('OTHER:acct', 'other-boot'),
+                binding=None,
+                generation=window.dashboard._log_generation,
+                version=1000,
+                run_directory=Path('Z:/other/run'),
+                comparison_path=None,
+                strategy_reasons=MappingProxyType({}),
+                executor_lines=(WorkbenchLogLine('[10:00:00] [执行器] foreign acct line', None, None),),
+                comparison_product=(),
+                comparison_dsv=(),
+                full_loaded=True,
+                source_available=True,
+            )
+            window.dashboard._on_log_snapshot(stale_gen_snapshot)
+            window.dashboard._on_log_snapshot(cross_account_snapshot)
+
+            self.assertEqual(window.dashboard._log_snapshot, baseline_snapshot)
+            self.assertEqual(window.dashboard.visible_log_lines, baseline_lines)
+
+    def test_async_export_runs_off_main_thread_and_writes_output(self) -> None:
+        import online_trader.runtime.export as export_mod
+
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=2)
+        with headless_workbench(profile=builder.profile) as (window, app, tmp_path):
+            window._runtime_client_store.apply(*builder.make_state(step=0, seq=1))
+            app.processEvents()
+            dashboard = window.dashboard
+            dashboard.add_activity('异步导出测试记录')
+            dashboard.show_details(dashboard.log_tab)
+            dashboard.flush_log_worker()
+            dashboard.diagnostics.render_snapshot()
+
+            export_path = tmp_path / 'async_log_export.xlsx'
+            main_tid = threading.get_ident()
+            write_threads: list[int] = []
+            orig_write = export_mod.write_export_bytes
+
+            def spy_write(payload: bytes, path: str | Path, *, overwrite: bool = False):
+                write_threads.append(threading.get_ident())
+                return orig_write(payload, path, overwrite=overwrite)
+
+            with (
+                patch('online_trader.desktop.workbench_ui.diagnostics.QFileDialog.getSaveFileName', return_value=(str(export_path), '')),
+                patch('online_trader.runtime.export.write_export_bytes', side_effect=spy_write),
+            ):
+                dashboard.export_log()
+                self.assertTrue(dashboard.wait_for_exports(5_000))
+
+            self.assertTrue(export_path.is_file())
+            self.assertGreater(export_path.stat().st_size, 0)
+            self.assertEqual(len(write_threads), 1)
+            self.assertNotEqual(write_threads[0], main_tid)
+
+
+class ViewBaselineHarnessTests(unittest.TestCase):
+    def test_repeated_open_close_cleans_up_threads_and_timers(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3, order_count=4, trade_count=4, cycle_count=1)
+        for step in range(3):
+            with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+                state, cursor, pub = builder.make_state(step=step, mutate_quotes=True, seq=step + 1)
+                window._runtime_client_store.apply(state, cursor, pub)
+                app.processEvents()
+                hang_thread = window.dashboard.hang_monitor._thread
+                log_worker = window.dashboard.log_worker
+                export_manager = window.dashboard.export_manager
+                timers = (
+                    window.dashboard.diagnostics._log_poll_timer,
+                    window.dashboard.account_history.sync_schedule_timer,
+                    window.dashboard._workspace_clock_timer,
+                    window.timer,
+                    window.monitor_timer,
+                    window.connection_retry_timer,
+                )
+            if hang_thread is not None:
+                self.assertFalse(hang_thread.is_alive())
+            self.assertFalse(log_worker.isRunning())
+            self.assertFalse(export_manager.is_busy())
+            for timer in timers:
+                try:
+                    self.assertFalse(timer.isActive())
+                except RuntimeError:
+                    pass
+
+    def test_view_perf_baseline_quick_smoke(self) -> None:
+        report = run_view_perf_baseline(quick=True)
+        self.assertEqual(report['schema_version'], SCHEMA_VERSION)
+        by_name = {item['scenario']: item for item in report['scenarios']}
+        self.assertEqual(
+            set(by_name),
+            {
+                'steady_11_identical',
+                'quote_ticks_11',
+                'quote_ticks_64_with_logs',
+                'diagnostics_log_refresh',
+                'open_close_lifecycle',
+            },
+        )
+        steady = by_name['steady_11_identical']
+        self.assertGreater(steady['render_view_ms']['count'], 0)
+        self.assertEqual(steady['hang_dump_count'], 0)
+        self.assertIn('markets_changed', steady['domain_signal_counts'])
+        self.assertEqual(by_name['open_close_lifecycle']['leak_count'], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

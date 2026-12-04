@@ -3,6 +3,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
@@ -33,10 +34,12 @@ from online_trader.desktop.workbench_ui.account_settings import AccountSettingsP
 from online_trader.desktop.workbench_ui.connection_monitor import ConnectionMonitorPanel
 from online_trader.desktop.workbench_ui.diagnostics import DiagnosticsPanel
 from online_trader.desktop.workbench_ui.equity import EquityPanel
+from online_trader.desktop.workbench_ui.export_worker import AsyncExportManager
 from online_trader.desktop.workbench_ui.home_attention import (
     Attention, HomeAttentionPanel, attention_summary, describe_owner_risk as _describe_owner_risk,
 )
 from online_trader.desktop.workbench_ui.formatting import BEIJING, beijing, detail_markup, display_value
+from online_trader.desktop.workbench_ui.log_worker import EMPTY_LOG_SNAPSHOT, LogSnapshot, RunLogWorker
 from online_trader.desktop.workbench_ui.manual import ManualTradeActions, ManualTradingPanel
 from online_trader.desktop.workbench_ui.market_reads import MarketReads, OffsetQuery, ReadKind
 from online_trader.desktop.workbench_ui.market_overview import MarketOverview
@@ -52,7 +55,13 @@ from online_trader.desktop.workbench_ui.parameters import (
 from online_trader.desktop.workbench_ui.reasons import (
     ACTIVATION_MESSAGES, ENTRY_MESSAGES, format_reason_text,
 )
-from online_trader.desktop.workbench_ui.run_log_source import RunLogBinding, RunLogSource, WorkbenchLogLine
+from online_trader.desktop.workbench_ui.run_log_source import (
+    ReasonDeduplicator,
+    RunLogBinding,
+    RunLogContext,
+    RunLogSource,
+    WorkbenchLogLine,
+)
 from online_trader.desktop.workbench_ui.session_hours import SessionHoursPanel
 from online_trader.desktop.workbench_ui.strategy_positions import PositionRow, position_rows
 from online_trader.desktop.workbench_ui.styles import STYLE
@@ -170,6 +179,7 @@ class WorkbenchLayout:
         )
         self.add_page(self.order_sections, '自有成交', self.orders.build_fills)
         self.history_tab = self.add_page(self.order_sections, '自有历史订单', self.orders.build_history)
+        self.export_manager = AsyncExportManager(window)
         self.account_history = AccountHistoryPanel(
             window,
             settings=self.settings,
@@ -181,6 +191,7 @@ class WorkbenchLayout:
             reconcile=window.reconcile,
             notify=window.show_home_feedback,
             on_updated=self._history_updated,
+            run_export=self.export_manager.submit,
         )
         self.add_page(self.order_sections, '账号委托历史', self.account_history.build_orders)
         self.add_page(self.order_sections, '账号成交历史', self.account_history.build_trades)
@@ -238,6 +249,16 @@ class WorkbenchLayout:
 
         _, self.diagnostic_sections = self.section('日志与诊断')
         self.log_source = RunLogSource(window.workbench_log_context)
+        self._reason_dedupe = ReasonDeduplicator()
+        self._log_generation = 0
+        self._log_snapshot: LogSnapshot = EMPTY_LOG_SNAPSHOT
+        self._log_directory_override: Path | None = None
+        self._log_last_poll_key: tuple[object, ...] | None = None
+        self._log_last_poll_at: float = 0.0
+        self._pending_activity_reasons: dict[str, tuple[str | None, tuple[str, ...]]] = {}
+        self.log_worker = RunLogWorker(window)
+        self.log_worker.snapshot_ready.connect(self._on_log_snapshot)
+        self.log_worker.start()
         self.diagnostics = DiagnosticsPanel(
             window,
             source=self.log_source,
@@ -245,6 +266,10 @@ class WorkbenchLayout:
             get_view=lambda: window.view,
             get_contracts=lambda: self.names,
             open_daily_report=self.open_daily_report,
+            request_refresh=self._request_log_refresh,
+            request_clear=self._request_log_clear,
+            run_export=self.export_manager.submit,
+            notify=window.show_home_feedback,
         )
         self.log_tab = self.add_page(self.diagnostic_sections, '运行事件', self.diagnostics.build)
         self.receipts_tab = self.add_page(self.diagnostic_sections, '命令回执', self.receipts_page)
@@ -350,7 +375,7 @@ class WorkbenchLayout:
             pass
 
     def _hang_diagnostic_directory(self) -> Path | None:
-        return self.log_source.log_directory or self.window.workbench_diagnostic_directory()
+        return self.log_directory or self.window.workbench_diagnostic_directory()
 
     def _parameter_section_changed(self, _index: int) -> None:
         self.parameters.sync_draft(update_calculator=True)
@@ -796,11 +821,18 @@ class WorkbenchLayout:
         self.home_updated_at = None
         self._projection_account = None
         self.last_state = None
-        self.log_source.reset_reason_deduplication()
+        self._reason_dedupe.reset()
+        self._pending_activity_reasons.clear()
+        self._log_last_poll_key = None
+        self._log_last_poll_at = 0.0
+        self._log_generation += 1
         self.dashboard_alerts.clear()
         self.dashboard_alert_owner = None
         if not preserve_logs:
+            self._log_snapshot = EMPTY_LOG_SNAPSHOT
+            self._log_directory_override = None
             self.log_source.reset()
+            self.log_worker.request_reset(self._log_generation)
         self.account_history.reset()
         self.equity_display.reset()
         self.market_overview.reset()
@@ -1191,15 +1223,27 @@ class WorkbenchLayout:
         if not path:
             return
         from online_trader.runtime.export import export_table
-        try:
-            saved = export_table(
+        row_count = len(rows)
+
+        def _export_task():
+            return export_table(
                 headers, rows, path, sheet_name=sheet_name,
                 numeric_columns=numeric_columns, overwrite=True,
             )
+
+        def _on_success(saved) -> None:
             self.window.show_home_feedback(f'已导出：{saved.name}')
-            QMessageBox.information(self.window, title, f'已成功导出 {len(rows)} 条记录：\n{saved}')
-        except TraderError as error:
-            QMessageBox.warning(self.window, title, f'{error}（{error.code}）')
+            QMessageBox.information(self.window, title, f'已成功导出 {row_count} 条记录：\n{saved}')
+
+        def _on_error(code: str, message: str) -> None:
+            QMessageBox.warning(self.window, title, f'{message}（{code}）')
+
+        self.export_manager.submit(
+            _export_task,
+            on_success=_on_success,
+            on_error=_on_error,
+            on_busy=lambda: self.window.show_home_feedback('已有导出任务正在进行，请稍候。'),
+        )
 
     current_trading_day = staticmethod(current_trading_day)
 
@@ -1264,7 +1308,132 @@ class WorkbenchLayout:
         else:
             self.window.open_legacy_daily_report()
 
+    @staticmethod
+    def _context_may_have_logs(context: RunLogContext | None) -> bool:
+        if context is None:
+            return False
+        if context.view is not None:
+            config = context.view.get('configuration') or {}
+            if isinstance(config, Mapping) and config.get('run_directory'):
+                return True
+        return bool(context.candidates or context.account_root or context.paired_root or context.finished)
+
+    @staticmethod
+    def _context_poll_key(generation: int, context: RunLogContext | None) -> tuple[object, ...]:
+        if context is None:
+            return (generation, None)
+        view = context.view
+        finished = context.finished
+        identity = (view['account_key'], view['kernel_boot_id']) if view is not None else None
+        if finished is not None:
+            identity = finished[:2]
+        run_dir = (view.get('configuration') or {}).get('run_directory') if view is not None else None
+        return (
+            generation,
+            identity,
+            run_dir,
+            context.account_id,
+            tuple(str(p) for p in context.candidates),
+            context.account_root,
+            context.paired_root,
+            finished,
+        )
+
+    def _snapshot_matches_context(self, snapshot: LogSnapshot, context: RunLogContext | None) -> bool:
+        if snapshot.generation != self._log_generation or snapshot.generation <= 0 or context is None:
+            return False
+        view = context.view
+        finished = context.finished
+        if view is not None:
+            expected_id = (view['account_key'], view['kernel_boot_id'])
+            if snapshot.identity != expected_id:
+                return False
+            expected_dir = (view.get('configuration') or {}).get('run_directory')
+            return snapshot.binding is not None and snapshot.binding[1] == expected_dir
+        if finished is not None:
+            return snapshot.identity == finished[:2]
+        return (
+            snapshot.identity is None
+            and snapshot.binding is not None
+            and snapshot.binding[2] == context.account_id
+            and len(snapshot.binding[3]) == len(context.candidates)
+        )
+
+    def _schedule_log_poll_for_render(self, context: RunLogContext | None) -> None:
+        if context is None:
+            return
+        poll_key = self._context_poll_key(self._log_generation, context)
+        now = time.monotonic()
+        if poll_key != self._log_last_poll_key or now - self._log_last_poll_at >= 1.0:
+            self._log_last_poll_key = poll_key
+            self._log_last_poll_at = now
+            self.log_worker.request_refresh(
+                self._log_generation,
+                context,
+                include_full_logs=self._log_is_active(),
+            )
+
+    def _request_log_refresh(self, *, include_full_logs: bool = True, force: bool = False) -> None:
+        context = self.window.workbench_log_context()
+        self._log_last_poll_key = self._context_poll_key(self._log_generation, context)
+        self._log_last_poll_at = time.monotonic()
+        self.log_worker.request_refresh(
+            self._log_generation,
+            context,
+            include_full_logs=include_full_logs,
+            force=force,
+        )
+
+    def _request_log_clear(self) -> None:
+        context = self.window.workbench_log_context()
+        self.log_worker.request_clear(self._log_generation, context)
+
+    def _emit_activity_reasons(
+        self,
+        code: str,
+        trading_day: str | None,
+        reasons: Sequence[str],
+        strategy_records: Mapping[tuple[str, str], frozenset[str]],
+    ) -> None:
+        covered = strategy_records.get((code, trading_day), frozenset())
+        activity_reasons = [
+            reason for reason in reasons if reason not in covered and reason not in QUIET_ENTRY_REASONS
+        ]
+        if self._reason_dedupe.reasons_changed(code, activity_reasons) and activity_reasons:
+            self.add_activity(f'{code} · {" / ".join(self.entry_reason_text(reason) for reason in activity_reasons)}')
+
+    def _on_log_snapshot(self, snapshot: LogSnapshot) -> None:
+        if snapshot.generation != self._log_generation:
+            return
+        view = self.window.view
+        if view is not None and snapshot.identity is not None:
+            if snapshot.identity != (view['account_key'], view['kernel_boot_id']):
+                return
+        self._log_snapshot = snapshot
+        if self._pending_activity_reasons and self._snapshot_matches_context(
+            snapshot, self.window.workbench_log_context()
+        ):
+            pending = dict(self._pending_activity_reasons)
+            self._pending_activity_reasons.clear()
+            before = len(self.diagnostics._activity)
+            for code, (trading_day, reasons) in pending.items():
+                self._emit_activity_reasons(code, trading_day, reasons, snapshot.strategy_reasons)
+            if view is not None and len(self.diagnostics._activity) != before:
+                self.render_dashboard_events(view)
+        self.diagnostics.apply_snapshot(snapshot)
+
+    def flush_log_worker(self, timeout_ms: int = 3000) -> bool:
+        ok = self.log_worker.flush(timeout_ms)
+        QApplication.processEvents()
+        return ok
+
+    def wait_for_exports(self, timeout_ms: int = 5000) -> bool:
+        return self.export_manager.wait_for_idle(timeout_ms)
+
     def latest_run(self) -> Path | None:
+        context = self.window.workbench_log_context()
+        if self._snapshot_matches_context(self._log_snapshot, context):
+            return self._log_snapshot.run_directory
         return self.log_source.latest_run()
 
     def add_activity(self, message: str, *, category: str | None = None) -> None:
@@ -1287,11 +1456,13 @@ class WorkbenchLayout:
         self.account_history.stop()
         self._workspace_clock_timer.stop()
         self.hang_monitor.stop()
+        self.log_worker.stop()
+        self.export_manager.stop()
 
     # Compatibility access for existing desktop inspection callers.
     @property
     def log_binding(self) -> RunLogBinding | None:
-        return self.log_source.log_binding
+        return self._log_snapshot.binding or self.log_source.log_binding
 
     @log_binding.setter
     def log_binding(self, binding: RunLogBinding | None) -> None:
@@ -1299,10 +1470,13 @@ class WorkbenchLayout:
 
     @property
     def log_directory(self) -> Path | None:
-        return self.log_source.log_directory
+        if self._log_directory_override is not None:
+            return self._log_directory_override
+        return self._log_snapshot.run_directory or self.log_source.log_directory
 
     @log_directory.setter
     def log_directory(self, directory: Path | None) -> None:
+        self._log_directory_override = directory
         self.log_source.log_directory = directory
 
     @property
@@ -1343,7 +1517,7 @@ class WorkbenchLayout:
         self.diagnostics.export_log()
 
     def log_tail(self, path: Path) -> JsonLogTail:
-        return self.log_source.log_tail(path)
+        return self.log_worker.inspect_tail(path)
 
     def executor_log(self, run: Path) -> list[WorkbenchLogLine]:
         return self.log_source.executor_log(run)
@@ -1492,7 +1666,13 @@ class WorkbenchLayout:
         if owner != self._projection_account:
             self._projection_account = owner
             self.market_overview.clear_native_bars()
-            self.log_source.reset_reason_deduplication()
+            self._reason_dedupe.reset()
+            self._pending_activity_reasons.clear()
+            self._log_last_poll_key = None
+            self._log_last_poll_at = 0.0
+            self._log_generation += 1
+            self._log_snapshot = EMPTY_LOG_SNAPSHOT
+            self.log_worker.request_reset(self._log_generation)
             mf_panel = getattr(self, 'market_feed_panel', None)
             if mf_panel is not None:
                 mf_panel.reset()
@@ -1512,8 +1692,11 @@ class WorkbenchLayout:
             self.market_overview.show_native_bars(
                 view.get('minute_bars', {}) | view['configuration'].get('native_minute_bars', {})
             )
-        run = self.latest_run()
-        strategy_records = self.log_source.logged_strategy_reasons(run)
+        log_context = self.window.workbench_log_context()
+        self._schedule_log_poll_for_render(log_context)
+        snapshot_ready = self._snapshot_matches_context(self._log_snapshot, log_context)
+        strategy_records = self._log_snapshot.strategy_reasons if snapshot_ready else {}
+        defer_activity = not snapshot_ready and self._context_may_have_logs(log_context)
         waiting, blocked, pending = [], [], []
         monitor = view['configuration'].get('strategy_monitor')
         projection_current = self.market_view_current(view)
@@ -1526,11 +1709,10 @@ class WorkbenchLayout:
             market = markets.get(code,{})
             name = f'{self.names.get(code,code)} ({code})'
             reasons = market.get('entry_reasons',[])
-            covered = strategy_records.get((code,market.get('trading_day')), set())
-            activity_reasons = [reason for reason in reasons
-                                if reason not in covered and reason not in QUIET_ENTRY_REASONS]
-            if self.log_source.reasons_changed(code, activity_reasons) and activity_reasons:
-                self.add_activity(f'{code} · {" / ".join(self.entry_reason_text(reason) for reason in activity_reasons)}')
+            if defer_activity:
+                self._pending_activity_reasons[code] = (market.get('trading_day'), tuple(reasons))
+            else:
+                self._emit_activity_reasons(code, market.get('trading_day'), reasons, strategy_records)
             stop_reason = market.get('day_stop_reason')
             if stop_reason:
                 blocked.append(f'● {name}  {self.entry_reason_text(stop_reason)}')
