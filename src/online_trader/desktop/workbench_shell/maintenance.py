@@ -56,9 +56,19 @@ class WorkbenchMaintenanceCoordinator:
 
         host = self._host
         view, pid, inspect_error = inspect_runtime_for_exit(host.pipe_name) if host.pipe_name else (None, None, None)
-        if view is None and (pid is not None or runtime_owner_exists()):
-            return None, pid, (inspect_error or '后台交易服务仍在运行或运行锁尚未释放，暂无法确认状态。')
-        return view, pid, None
+        if inspect_error is not None:
+            return None, pid, inspect_error
+        if view is not None:
+            return view, pid, None
+        if pid is not None:
+            return None, pid, '后台交易服务仍在运行或运行锁尚未释放，暂无法确认状态。'
+        try:
+            if runtime_owner_exists():
+                return None, None, '后台交易服务仍在运行或运行锁尚未释放，暂无法确认状态。'
+        except (TraderError, OSError) as error:
+            code = getattr(error, 'code', type(error).__name__)
+            return None, None, f'无法确认后台交易服务运行锁状态（{code}：{error}）。'
+        return None, None, None
 
     def switch_runtime_account(self, target_account_id: str) -> bool:
         host = self._host
@@ -212,7 +222,7 @@ class WorkbenchMaintenanceCoordinator:
 
         message_box = host.message_box_cls()
         view, pid, inspect_error = inspect_runtime_for_exit(host.pipe_name)
-        if view is None and pid is None:
+        if view is None and pid is None and inspect_error is None:
             host._runtime_shutdown_verified = True
             return True
         if view is None:
@@ -349,10 +359,14 @@ class WorkbenchMaintenanceCoordinator:
             return False
 
         from online_trader.runtime.instance import runtime_owner_exists
+        try:
+            owner_exists = bool(runtime_owner_exists())
+        except (TraderError, OSError):
+            owner_exists = True
         runtime_not_running = (
             host._runtime_mode and host.view is None
             and host._runtime_coordinator is None
-            and not runtime_owner_exists()
+            and not owner_exists
         )
         current_profile = host.dashboard.parameters.profile
         current_settings = current_profile.to_record()['settings']

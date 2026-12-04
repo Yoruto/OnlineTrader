@@ -814,7 +814,7 @@ def _write_bundle(runtime_root: Path, request: dict):
             "report_reason": request["report_reason"],
             "trigger_key": request.get("trigger_key"),
             "application_version": __version__,
-            "build_manifest_hash": _build_manifest_hash(runtime_root),
+            "build_manifest_hash": build_identity.get("manifest_sha256"),
             "build_identity": build_identity,
             "coverage_start": coverage_start,
             "coverage_end": coverage_end,

@@ -124,6 +124,26 @@ def matching_runtime_instance(pipe_name: str | None) -> dict | None:
     return record
 
 
+def _probe_runtime_owner_lock() -> tuple[bool | None, str | None]:
+    """Safely probe the host Runtime lock without raising on non-existence errors."""
+    try:
+        return bool(runtime_owner_exists()), None
+    except (TraderError, OSError) as error:
+        code = getattr(error, 'code', type(error).__name__)
+        return None, f'无法确认后台交易服务运行锁状态（{code}：{error}）。'
+
+
+def _unverified_exit_state(pid: int | None, running_message: str) -> tuple[None, int | None, str | None]:
+    if pid is not None and pid_alive(pid):
+        return None, pid, running_message
+    owner_locked, lock_error = _probe_runtime_owner_lock()
+    if lock_error is not None:
+        return None, None, lock_error
+    if owner_locked:
+        return None, None, '后台交易服务运行锁仍被占用，但无法读取状态快照，暂无法确认已安全停机。'
+    return None, None, None
+
+
 def inspect_runtime_for_exit(pipe_name: str) -> tuple[dict | None, int | None, str | None]:
     """Inspect whether the Runtime attached to ``pipe_name`` is still alive and its state."""
     record = matching_runtime_instance(pipe_name)
@@ -133,19 +153,13 @@ def inspect_runtime_for_exit(pipe_name: str) -> tuple[dict | None, int | None, s
     try:
         response = RuntimeViewClient(pipe_name).read()
     except (OSError, TraderError):
-        if pid is not None and pid_alive(pid):
-            return None, pid, '无法读取后台交易服务状态，进程仍在运行。'
-        return None, None, None
+        return _unverified_exit_state(pid, '无法读取后台交易服务状态，进程仍在运行。')
     kind = response.get('kind')
     if kind == 'UNAVAILABLE' or not isinstance(response.get('body'), dict):
-        if pid is not None and pid_alive(pid):
-            return None, pid, '后台交易服务状态不可用，进程仍在运行。'
-        return None, None, None
+        return _unverified_exit_state(pid, '后台交易服务状态不可用，进程仍在运行。')
     view = response['body'].get('view')
     if not isinstance(view, dict):
-        if pid is not None and pid_alive(pid):
-            return None, pid, '后台交易服务返回了无效状态快照，进程仍在运行。'
-        return None, None, None
+        return _unverified_exit_state(pid, '后台交易服务返回了无效状态快照，进程仍在运行。')
     return view, pid, None
 
 
@@ -159,18 +173,23 @@ def _wait_runtime_exit(pipe_name: str, *, pid: int | None = None, timeout: float
     while time.monotonic() < deadline:
         live = matching_runtime_instance(pipe_name)
         live_pid = live.get('pid') if live is not None else None
-        if (live is None or not pid_alive(live_pid)) and not runtime_owner_exists():
+        owner_locked, lock_error = _probe_runtime_owner_lock()
+        lock_clear = lock_error is None and owner_locked is False
+        if (live is None or not pid_alive(live_pid)) and lock_clear:
             return True, None
         try:
             response = RuntimeViewClient(pipe_name).read()
-            if response.get('kind') == 'UNAVAILABLE' and not runtime_owner_exists():
+            if response.get('kind') == 'UNAVAILABLE' and lock_clear:
                 return True, None
         except (OSError, TraderError):
-            if not runtime_owner_exists():
+            if lock_clear:
                 return True, None
         time.sleep(0.15)
 
-    if runtime_owner_exists():
+    owner_locked, lock_error = _probe_runtime_owner_lock()
+    if lock_error is not None:
+        return False, lock_error
+    if owner_locked:
         return False, '后台交易服务或视图进程仍在运行，请确认所有持仓与撤单已结清。'
     return True, None
 
@@ -191,8 +210,11 @@ def shutdown_runtime_and_wait(
         if pid is None:
             pid = detected_pid
         if view is None:
-            if pid is None:
-                return True, None
+            if pid is None and error is None:
+                owner_locked, lock_error = _probe_runtime_owner_lock()
+                if lock_error is None and owner_locked is False:
+                    return True, None
+                return False, lock_error or '后台交易服务运行锁仍被占用，暂无法确认已安全停机。'
             return False, error or f'后台交易服务（PID {pid}）仍在运行。'
 
     config = view.get('configuration') or {}
@@ -213,7 +235,8 @@ def shutdown_runtime_and_wait(
             'binding': binding,
         })
     except (OSError, TraderError) as error:
-        if (pid is None or not pid_alive(pid)) and not runtime_owner_exists():
+        owner_locked, lock_error = _probe_runtime_owner_lock()
+        if (pid is None or not pid_alive(pid)) and lock_error is None and owner_locked is False:
             return True, None
         code = getattr(error, 'code', 'E_RUNTIME_STOP')
         return False, f'安全停机请求被拒绝或超时：{error}（{code}）'
@@ -290,7 +313,9 @@ def _wait_maintenance_exit(
         live_pid = live.get('pid') if live is not None else None
         pid_done = pid is None or not pid_alive(pid, expected_started_ns=expected_started_ns)
         live_done = live is None or not pid_alive(live_pid)
-        if pid_done and live_done and not runtime_owner_exists():
+        owner_locked, lock_error = _probe_runtime_owner_lock()
+        lock_clear = lock_error is None and owner_locked is False
+        if pid_done and live_done and lock_clear:
             return True, None
         try:
             response = RuntimeViewClient(pipe_name).read()
@@ -301,10 +326,10 @@ def _wait_maintenance_exit(
                 if (isinstance(comp, dict) and comp.get('command_id') == command_id
                         and comp.get('state') == 'ABORTED'):
                     return False, _format_aborted_message(comp.get('blockers'))
-            if response.get('kind') == 'UNAVAILABLE' and pid_done and not runtime_owner_exists():
+            if response.get('kind') == 'UNAVAILABLE' and pid_done and lock_clear:
                 return True, None
         except (OSError, TraderError):
-            if pid_done and not runtime_owner_exists():
+            if pid_done and lock_clear:
                 return True, None
         time.sleep(0.05)
 
@@ -313,7 +338,10 @@ def _wait_maintenance_exit(
         return False, _format_aborted_message((completion.get('responsibility') or {}).get('blockers'))
     if pid is not None and pid_alive(pid, expected_started_ns=expected_started_ns):
         return False, f'后台交易服务（PID {pid}）在 {int(timeout)} 秒内仍未退出，未确认安全停机。'
-    if runtime_owner_exists():
+    owner_locked, lock_error = _probe_runtime_owner_lock()
+    if lock_error is not None:
+        return False, lock_error
+    if owner_locked:
         return False, '后台交易服务或视图进程仍在运行，未确认安全停机。'
     return False, '等待维护停机超时，未能确认安全停机完成。'
 
@@ -337,8 +365,11 @@ def maintenance_stop_runtime_and_wait(
         if pid is None:
             pid = detected_pid
         if view is None:
-            if pid is None and not runtime_owner_exists() and matching_runtime_instance(pipe_name) is None:
-                return True, None
+            if error is None and pid is None and matching_runtime_instance(pipe_name) is None:
+                owner_locked, lock_error = _probe_runtime_owner_lock()
+                if lock_error is None and owner_locked is False:
+                    return True, None
+                return False, lock_error or '后台交易服务仍在运行或运行锁尚未释放，无法确认无责任安全停机。'
             return False, error or '后台交易服务仍在运行或状态不可用，无法确认无责任安全停机。'
 
     config = view.get('configuration') or {}

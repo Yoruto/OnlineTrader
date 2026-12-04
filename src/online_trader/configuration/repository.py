@@ -117,17 +117,28 @@ class ParameterConfigRepository:
         except (OSError, TraderError):
             return
 
-    def _quarantine_overrides(self) -> Path | None:
+    def _copy_corrupt_overrides(self) -> Path | None:
         current = self.overrides_path()
-        if not current.exists():
+        if not current.is_file():
             return None
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
         dest = current.with_name(f'{_OVERRIDES_FILE}.corrupt-{stamp}')
         try:
-            current.replace(dest)
+            dest.write_bytes(current.read_bytes())
         except OSError as error:
             raise TraderError('E_CONFIG_FILE', 'Cannot quarantine the corrupted parameter overrides') from error
         return dest
+
+    def _publish_overrides_with_quarantine(self, raw: bytes, quarantined: Path | None) -> None:
+        try:
+            publish_replace_bytes(raw, self.overrides_path())
+        except BaseException:
+            if quarantined is not None:
+                try:
+                    quarantined.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
 
     def has_valid_backup(self) -> bool:
         if not self.backup_overrides_path().is_file() or not self.defaults_path().is_file():
@@ -138,6 +149,9 @@ class ParameterConfigRepository:
         except TraderError:
             return False
 
+    def overrides_missing_with_backup(self) -> bool:
+        return not self.overrides_path().exists() and self.has_valid_backup()
+
     def restore_overrides_from_backup(self) -> DsvProfile:
         backup = self.backup_overrides_path()
         if not backup.is_file():
@@ -147,13 +161,22 @@ class ParameterConfigRepository:
             raw = backup.read_bytes()
         except OSError as error:
             raise TraderError('E_CONFIG_FILE', '无法读取本地配置备份。') from error
-        self._quarantine_overrides()
-        publish_replace_bytes(raw, self.overrides_path())
+        quarantined = self._copy_corrupt_overrides()
+        self._publish_overrides_with_quarantine(raw, quarantined)
         return profile
 
     def reset_overrides_to_defaults(self) -> DsvProfile:
         baseline = load_profile(self.defaults_path(), dsv=True)
-        self._quarantine_overrides()
+        quarantined: Path | None = None
+        if self.overrides_path().is_file():
+            try:
+                self._validate_overrides_file(_OVERRIDES_FILE, baseline=baseline)
+            except TraderError:
+                quarantined = self._copy_corrupt_overrides()
+            else:
+                self._backup_current_overrides_if_valid(baseline)
+        empty_raw = canonical_bytes({'schema_version': _OVERRIDES_SCHEMA, 'overrides': {}})
+        self._publish_overrides_with_quarantine(empty_raw, quarantined)
         return baseline
 
     def load_effective(self, defaults_path: Path | None = None) -> DsvProfile:

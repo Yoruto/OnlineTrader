@@ -166,23 +166,52 @@ def _tree_hashes(directory):
     return files
 
 
-def pending_candidate(root, current):
-    cache = root / 'updates'
+def _quarantine_corrupt_pending(root: Path, pending: Path, *, current: str | None = None) -> None:
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    try:
+        pending.replace(pending.with_name(f'pending.json.corrupt-{stamp}'))
+    except OSError:
+        pass
+    write_update_status(
+        root,
+        'FAILED',
+        '检测到损坏的待安装更新元数据，已隔离并继续使用当前版本',
+        current=current,
+    )
+
+
+def pending_candidate(root, current, *, quarantine_corrupt: bool = False):
+    root_path = Path(root)
+    cache = root_path / 'updates'
     pending = cache / 'pending.json'
     if not pending.exists():
         return None
-    candidate = Candidate(**json.loads(pending.read_text(encoding='utf-8')))
+    try:
+        with pending.open('rb') as stream:
+            raw = stream.read(65_537)
+        if len(raw) > 65_536:
+            raise ValueError('pending metadata too large')
+        payload = json.loads(raw.decode('utf-8-sig'))
+        if not isinstance(payload, dict) or payload.keys() != {'version', 'size', 'sha256'}:
+            raise ValueError('invalid pending metadata keys')
+        candidate = Candidate(**payload)
+        version_key(candidate.version)
+        if (type(candidate.size) is not int or not 0 < candidate.size <= MAX_BUNDLE
+                or not isinstance(candidate.sha256, str) or not SHA256.fullmatch(candidate.sha256)):
+            raise UpdateError('待安装更新信息无效')
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError, UpdateError):
+        if quarantine_corrupt:
+            _quarantine_corrupt_pending(root_path, pending, current=current)
+            return None
+        raise UpdateError('待安装更新信息无效') from None
     if (version_key(candidate.version) <= version_key(current)
             or (cache / f'{candidate.version}.failed').exists()):
         return None
-    if (type(candidate.size) is not int or not 0 < candidate.size <= MAX_BUNDLE
-            or not isinstance(candidate.sha256, str) or not SHA256.fullmatch(candidate.sha256)):
-        raise UpdateError('待安装更新信息无效')
     return candidate
 
 
 def apply_pending(root, current):
-    candidate = pending_candidate(root, current)
+    candidate = pending_candidate(root, current, quarantine_corrupt=True)
     if candidate is None:
         return current
     cache = root / 'updates'
@@ -273,7 +302,7 @@ def write_update_status(root, stage, message, *, current=None, channel=None, can
 
 def startup_check_and_download(root, current, *, on_progress=None):
     root = Path(root)
-    if pending_candidate(root, current) is not None:
+    if pending_candidate(root, current, quarantine_corrupt=True) is not None:
         return None
     channel = None
     try:
@@ -308,7 +337,7 @@ def launch_managed(root, arguments, *, wait_for_previous=False, portable_version
                 atomic_json(root / 'active.json', {'version': portable_version})
         current = active_version(root)
         if (check_on_launch and (root / 'update-source.json').is_file()
-                and pending_candidate(root, current) is None):
+                and pending_candidate(root, current, quarantine_corrupt=True) is None):
             if startup_check_fn is not None:
                 startup_check_fn(root, current)
             else:

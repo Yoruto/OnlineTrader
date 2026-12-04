@@ -99,32 +99,35 @@ def _read_manifest(path: Path) -> tuple[dict[str, Any], str] | None:
 def _candidate_manifest_paths(
     runtime_root: Path | str | None,
     executable_path: Path | str | None,
-) -> list[Path]:
-    roots: list[Path] = []
-    if runtime_root is not None:
-        root = Path(runtime_root).resolve()
-        roots.append(root)
-        roots.append(root.parent)
+) -> list[tuple[Path, bool]]:
+    exe_dir: Path | None = None
     if executable_path is not None:
         exe = Path(executable_path).resolve()
         exe_dir = exe.parent if exe.suffix else exe
-        roots.append(exe_dir)
-        if exe_dir.parent.name.casefold() == 'versions':
-            roots.append(exe_dir.parent.parent)
     elif getattr(sys, 'frozen', False):
         exe_dir = Path(sys.executable).resolve().parent
-        roots.append(exe_dir)
-        if exe_dir.parent.name.casefold() == 'versions':
-            roots.append(exe_dir.parent.parent)
 
-    candidates: list[Path] = []
+    candidates: list[tuple[Path, bool]] = []
     seen: set[Path] = set()
-    for directory in roots:
-        for filename in ('base-build-manifest.json', 'update-payload.json'):
+
+    def _append_directory(directory: Path, *, from_exe_dir: bool) -> None:
+        for filename in ('update-payload.json', 'base-build-manifest.json'):
             candidate = directory / filename
             if candidate not in seen:
                 seen.add(candidate)
-                candidates.append(candidate)
+                candidates.append((candidate, from_exe_dir))
+
+    if exe_dir is not None:
+        _append_directory(exe_dir, from_exe_dir=True)
+
+    if runtime_root is not None:
+        root = Path(runtime_root).resolve()
+        _append_directory(root, from_exe_dir=False)
+        _append_directory(root.parent, from_exe_dir=False)
+
+    if exe_dir is not None and exe_dir.parent.name.casefold() == 'versions':
+        _append_directory(exe_dir.parent.parent, from_exe_dir=False)
+
     return candidates
 
 
@@ -137,12 +140,18 @@ def read_build_identity(
     manifest: dict[str, Any] = {}
     manifest_source: str | None = None
     manifest_sha256: str | None = None
-    for candidate in _candidate_manifest_paths(runtime_root, executable_path):
+    for candidate, from_exe_dir in _candidate_manifest_paths(runtime_root, executable_path):
         loaded = _read_manifest(candidate)
-        if loaded is not None:
-            manifest, manifest_sha256 = loaded
-            manifest_source = candidate.name
-            break
+        if loaded is None:
+            continue
+        document, digest = loaded
+        if not from_exe_dir:
+            manifest_version = _optional_text(document.get('version'))
+            if manifest_version is not None and manifest_version != __version__:
+                continue
+        manifest, manifest_sha256 = document, digest
+        manifest_source = candidate.name
+        break
 
     version = _optional_text(manifest.get('version')) or __version__
     git_sha = _optional_git_sha(manifest.get('git_sha'))

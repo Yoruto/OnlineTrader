@@ -39,6 +39,15 @@ from online_trader.errors import TraderError
 
 
 
+_CORRUPT_OVERRIDES_MSG = (
+    '本地启动配置（OnlineTrader-overrides.json）无效或已损坏，未自动覆盖；可点击上方按钮恢复备份或重置为默认配置。'
+)
+_MISSING_OVERRIDES_WITH_BACKUP_MSG = (
+    '未找到本地启动覆盖配置（OnlineTrader-overrides.json），但存在上次有效配置备份（OnlineTrader-overrides.bak.json）；'
+    '请核对后恢复备份或确认使用默认配置。'
+)
+
+
 def suggested_lots(
     symbol: ProjectionRecord,
     trade: ProjectionRecord,
@@ -441,6 +450,17 @@ class ParameterWorkspace:
         self._refresh_disk_config_recovery_banner()
         self.update_runtime_capabilities()
 
+    def _detect_disk_overrides_issue(self, repo: ParameterConfigRepository) -> str | None:
+        if not repo.defaults_path().is_file():
+            return None
+        if not repo.overrides_path().is_file():
+            return _MISSING_OVERRIDES_WITH_BACKUP_MSG if repo.has_valid_backup() else None
+        try:
+            repo.load_effective()
+        except TraderError:
+            return _CORRUPT_OVERRIDES_MSG
+        return None
+
     def _sync_saved_next_boot_from_disk(self, remote: DsvProfile) -> None:
         self._disk_config_error = None
         if not self._runtime_mode or self._saved_next_boot_hash is not None:
@@ -449,35 +469,29 @@ class ParameterWorkspace:
         if runtime_root is None:
             return
         repo = ParameterConfigRepository(runtime_root)
-        overrides_path = repo.directory / 'OnlineTrader-overrides.json'
-        if not repo.defaults_path().is_file() or not overrides_path.is_file():
+        if not repo.defaults_path().is_file():
+            return
+        if not repo.overrides_path().is_file():
+            if repo.has_valid_backup():
+                self._disk_config_error = _MISSING_OVERRIDES_WITH_BACKUP_MSG
             return
         try:
             disk_profile = repo.load_effective()
         except TraderError:
-            self._disk_config_error = (
-                '本地启动配置（OnlineTrader-overrides.json）无效或已损坏，未自动覆盖；可点击上方按钮恢复备份或重置为默认配置。'
-            )
+            self._disk_config_error = _CORRUPT_OVERRIDES_MSG
             return
         if disk_profile.content_hash != remote.content_hash:
             self._saved_next_boot_hash = disk_profile.content_hash
             self._saved_next_boot_profile = disk_profile
 
     def _inspect_disk_overrides_health(self) -> None:
+        self._disk_config_error = None
         if not self._runtime_mode:
             return
         runtime_root = self._resolve_runtime_root()
         if runtime_root is None:
             return
-        repo = ParameterConfigRepository(runtime_root)
-        if not repo.defaults_path().is_file() or not repo.overrides_path().is_file():
-            return
-        try:
-            repo.load_effective()
-        except TraderError:
-            self._disk_config_error = (
-                '本地启动配置（OnlineTrader-overrides.json）无效或已损坏，未自动覆盖；可点击上方按钮恢复备份或重置为默认配置。'
-            )
+        self._disk_config_error = self._detect_disk_overrides_issue(ParameterConfigRepository(runtime_root))
 
     def _refresh_disk_config_recovery_banner(self) -> None:
         banner = getattr(self, '_disk_config_recovery_frame', None)
@@ -506,7 +520,7 @@ class ParameterWorkspace:
         answer = QMessageBox.question(
             self._parent,
             '恢复上次有效配置备份',
-            '将把当前损坏的 OnlineTrader-overrides.json 另存隔离，并恢复为上一次保存的有效备份。\n\n'
+            '将从上一次保存的有效备份恢复 OnlineTrader-overrides.json（若原文件已损坏会先另存隔离副本）。\n\n'
             '此操作仅修复本地启动配置文件，不会修改当前运行中的持仓、委托或保护计划。是否继续？',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -528,7 +542,7 @@ class ParameterWorkspace:
         answer = QMessageBox.question(
             self._parent,
             '重置为默认基线配置',
-            '将把当前损坏的 OnlineTrader-overrides.json 另存隔离，并恢复为版本默认配置（OnlineTrader-parameters.json）。\n\n'
+            '将把本地启动配置（OnlineTrader-overrides.json）重置为显式的默认基线（空覆盖，必要时先另存损坏副本）。\n\n'
             '此操作仅修复本地启动配置文件，不会修改当前运行中的持仓、委托或保护计划。是否继续？',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,

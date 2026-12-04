@@ -34,7 +34,11 @@ def offline_smoke():
 def run_startup_update_check(root, current):
     """Check and download updates before launching the Runtime/Workbench."""
     root = Path(root)
-    if pending_candidate(root, current) is not None or not (root / 'update-source.json').is_file():
+    try:
+        has_pending = pending_candidate(root, current) is not None
+    except (OSError, ValueError, KeyError, TypeError, UpdateError):
+        has_pending = False
+    if has_pending or not (root / 'update-source.json').is_file():
         return None
     app = QApplication.instance() or QApplication([])
     dialog = QProgressDialog('正在检查软件更新…', '跳过本次', 0, 0)
