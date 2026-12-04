@@ -768,6 +768,31 @@
       ],
       "case_overrides": {}
     },
+    "test_delivery_security": {
+      "tier": "T1",
+      "domains": [
+        "delivery-security"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "PortableDeliverySecurityScanTests.test_prepare_update_payload_strips_optional_user_configs",
+        "PortableDeliverySecurityScanTests.test_scan_blocks_privileged_write_token_in_update_source_and_allows_read_token",
+        "PortableDeliverySecurityScanTests.test_scan_rejects_forbidden_directories_and_secret_files",
+        "UpdatePayloadForbiddenMembersTests.test_extract_bundle_rejects_algo_market_and_local_members"
+      ],
+      "case_overrides": {}
+    },
     "test_desktop": {
       "tier": "T2",
       "domains": [

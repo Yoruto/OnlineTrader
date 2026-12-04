@@ -107,7 +107,56 @@ def _runtime_files(directory, kind):
     return names
 
 
+_FORBIDDEN_BUNDLE_DIRS = frozenset({'.local', '.git', '.venv', '.agents', '.pytest_cache', '.ruff_cache'})
+_FORBIDDEN_BUNDLE_FILES = frozenset({'jihulab-release.json', 'sim-futures-accounts.txt', '.env'})
+_PRIVILEGED_LOCAL_TOKEN_FILES = ('jihulab-release.token', 'jihulab-owner.token')
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def scan_bundle_security(bundle, *, repo_root=_REPO_ROOT):
+    """Fail closed if a deliverable bundle contains dev directories, secret files, or a privileged write token."""
+    bundle_root = Path(bundle)
+    for path in sorted(bundle_root.rglob('*')):
+        rel = path.relative_to(bundle_root)
+        parts_lower = [part.casefold() for part in rel.parts]
+        if any(part in _FORBIDDEN_BUNDLE_DIRS for part in parts_lower):
+            raise ValueError(f'Delivery bundle contains forbidden development or local directory: {rel.as_posix()}')
+        if not path.is_file():
+            continue
+        name = path.name.casefold()
+        if (
+            name in _FORBIDDEN_BUNDLE_FILES
+            or name.endswith('.token')
+            or name.startswith('.env.')
+        ):
+            raise ValueError(f'Delivery bundle contains forbidden local secret file: {rel.as_posix()}')
+    source_path = bundle_root / 'update-source.json'
+    local_dir = Path(repo_root) / '.local' if repo_root is not None else None
+    if source_path.is_file() and local_dir is not None and local_dir.is_dir():
+        try:
+            doc = json.loads(source_path.read_text(encoding='utf-8-sig'))
+        except (OSError, UnicodeError, ValueError):
+            doc = None
+        read_token = doc.get('read_token') if isinstance(doc, dict) else None
+        if isinstance(read_token, str) and read_token.strip():
+            read_digest = hashlib.sha256(read_token.strip().encode('utf-8')).hexdigest()
+            for token_name in _PRIVILEGED_LOCAL_TOKEN_FILES:
+                token_file = local_dir / token_name
+                if not token_file.is_file():
+                    continue
+                try:
+                    secret = token_file.read_text(encoding='utf-8-sig').strip()
+                except (OSError, UnicodeError):
+                    continue
+                if secret and hashlib.sha256(secret.encode('utf-8')).hexdigest() == read_digest:
+                    raise ValueError(
+                        f'update-source.json read_token matches privileged local token ({token_name}); '
+                        'use a read-only token instead.',
+                    )
+
+
 def verify_bundle(bundle, directory, runtime_kind=None):
+    scan_bundle_security(bundle)
     if not all((bundle / name).is_file() for name in (*EXECUTABLES, *STARTUP_FILES)) or not (bundle / '_internal').is_dir():
         raise ValueError('Portable bundle is missing required executables, startup files or the shared runtime.')
     resources = bundle / '_internal' / 'online_trader' / 'resources'
@@ -141,6 +190,7 @@ def verify_bundle(bundle, directory, runtime_kind=None):
 
 
 def build_archive(bundle, destination, *, configured, output=None, important_members=(), metrics=None):
+    scan_bundle_security(bundle)
     if destination.exists():
         raise ValueError('Choose a new archive file.')
     named_configured = destination.name.casefold().endswith('-configured.zip')
@@ -225,6 +275,8 @@ def prepare_update_payload(bundle, version):
         'update-source.json',
         'active.json',
         'base-build-manifest.json',
+        'algo-execution.json',
+        'market-data.json',
         DEFAULTS,
         PARAMETERS,
         PARAMETER_OVERRIDES,
@@ -263,6 +315,7 @@ def prepare_update_payload(bundle, version):
         if path.relative_to(bundle).parts[0].casefold() == '_internal':
             continue
         ensure_readable_json(path.read_bytes(), path.relative_to(bundle).as_posix())
+    scan_bundle_security(bundle)
     return (PAYLOAD_MARKER,)
 
 

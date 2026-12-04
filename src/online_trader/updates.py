@@ -32,13 +32,15 @@ _FORBIDDEN_PAYLOAD_MEMBERS = frozenset({
     'onlinetrader-defaults.json',
     'onlinetrader-parameters.json',
     'onlinetrader-overrides.json',
+    'algo-execution.json',
+    'market-data.json',
     'update-source.json',
     'active.json',
     'onlinetrader.ini',
     'runtime.lock',
     'dsv-baseline-20261109.json',
 })
-_FORBIDDEN_PAYLOAD_TOP_DIRS = frozenset({'runtime', 'updates', 'versions'})
+_FORBIDDEN_PAYLOAD_TOP_DIRS = frozenset({'runtime', 'updates', 'versions', '.local', '.git', '.venv'})
 
 
 class UpdateError(RuntimeError):
