@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from dataclasses import replace
+import logging
 from pathlib import Path
 from queue import Empty, Full, Queue
 import time
@@ -14,11 +15,14 @@ from online_trader.errors import TraderError
 from online_trader.runtime.instance import runtime_owner_exists
 from online_trader.runtime.instance_registry import read_runtime_instance
 from online_trader.runtime.operator_api import RuntimeWorkbenchClient
+from online_trader.runtime.suppressed import log_suppressed
 from online_trader.transport.runtime_account import RuntimeAccountClient
 from online_trader.transport.runtime_view import RuntimeViewClient, ViewReplica
 from online_trader.desktop.runtime_client.pending_registry import PendingCommandRegistry
 from online_trader.desktop.runtime_client.state import PendingCommandState, PendingCommandStatus
 from online_trader.desktop.runtime_logs import read_record, supplied_run_directory
+
+_LOG = logging.getLogger(__name__)
 
 
 class RuntimeSubscriptionWorker(QThread):
@@ -48,8 +52,8 @@ class RuntimeSubscriptionWorker(QThread):
                 rt_root = inst.get('runtime_root')
                 if isinstance(rt_root, str) and rt_root and isinstance(self._last_account_key, str) and self._last_account_key:
                     self._last_run_dir = Path(rt_root) / self._last_account_key / 'run'
-        except Exception:
-            pass
+        except Exception as error:
+            log_suppressed(_LOG, 'runtime_client.read_initial_instance', error)
 
     def _capture_identity(self, state):
         if not isinstance(state, dict):
@@ -212,7 +216,8 @@ class RuntimeSubscriptionWorker(QThread):
             try:
                 owner_locked = runtime_owner_exists()
                 reg = read_runtime_instance() if owner_locked else None
-            except Exception:
+            except Exception as error:
+                log_suppressed(_LOG, 'runtime_client.watch_new_runtime', error)
                 continue
             if owner_locked and isinstance(reg, dict) and isinstance(reg.get('pipe'), str) and reg['pipe']:
                 return reg
@@ -343,7 +348,7 @@ class RuntimeCommandWorker(QThread):
         self.requestInterruption()
         try:
             self.queue.put_nowait(None)
-        except Exception:
+        except Full:
             pass
         self.client.close()
 
@@ -392,7 +397,7 @@ class RuntimeQueryWorker(QThread):
         self.requestInterruption()
         try:
             self.queue.put_nowait(None)
-        except Exception:
+        except Full:
             pass
         self.view.close()
         self.account.close()

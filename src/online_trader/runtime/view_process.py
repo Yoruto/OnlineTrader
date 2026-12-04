@@ -16,6 +16,7 @@ from online_trader.errors import TraderError
 from online_trader.runtime.account_cache import read_account_days, recent_history
 from online_trader.runtime.executable import bundled_cli
 from online_trader.runtime.operator_api import WorkbenchEndpoint, validate_workbench_wire
+from online_trader.runtime.suppressed import log_suppressed
 from online_trader.transport.named_pipe import PipeListener
 from online_trader.transport.runtime_account import AccountObservation, read_observation
 from online_trader.transport.runtime_account import validate_wire as validate_account
@@ -24,6 +25,7 @@ from online_trader.transport.workbench_snapshot import read_workbench_publicatio
 
 
 _VIEW_LOG_LIMIT = 4 * 1024 * 1024
+_LOG = logging.getLogger(__name__)
 
 
 def _view_log(root):
@@ -189,7 +191,13 @@ def _account_display(root, account_key):
         store = PortableAccountStore(root)
         row = next(item for item in store.read()['accounts'] if item['account_key'] == account_key)
         return {key: row[key] for key in ('provider', 'masked_login', 'alias')}
-    except (TraderError, OSError, KeyError, StopIteration, TypeError, ValueError):
+    except (TraderError, OSError, KeyError, StopIteration, TypeError, ValueError) as error:
+        if log_suppressed(_LOG, 'view_process.account_display', error):
+            _supervisor_log(
+                root,
+                f'ACCOUNT_DISPLAY_UNAVAILABLE type={type(error).__name__} '
+                f'code={_safe_log_token(getattr(error, "code", None))}',
+            )
         return None
 
 
@@ -234,8 +242,15 @@ def _serve_peer(connection, history, history_page, day_history, runtime_log, roo
                         stopped.wait(.5)
                     response = history.wait(cursor, .5)
                     connection.send(response, timeout=.5)
-    except (OSError, TraderError, KeyError):
+    except OSError:
         pass
+    except (TraderError, KeyError) as error:
+        if log_suppressed(_LOG, 'view_process.serve_peer', error):
+            _supervisor_log(
+                root,
+                f'VIEW_PEER_ERROR type={type(error).__name__} '
+                f'code={_safe_log_token(getattr(error, "code", None))}',
+            )
     finally:
         slots.release()
 
@@ -284,8 +299,15 @@ def _serve_command(connection, endpoint, root, slots):
                                 f'action={action} operation={operation} command={command_id} '
                                 'result=REJECTED code=E_SCHEMA')
             connection.send(reply, timeout=.5)
-    except (OSError, TraderError, KeyError):
+    except OSError:
         pass
+    except (TraderError, KeyError) as error:
+        if log_suppressed(_LOG, 'view_process.serve_command', error):
+            _supervisor_log(
+                root,
+                f'COMMAND_ENVELOPE_ERROR type={type(error).__name__} '
+                f'code={_safe_log_token(getattr(error, "code", None))}',
+            )
     finally:
         slots.release()
 
@@ -361,8 +383,13 @@ def serve(pipe, account_key, root, ledger, history_cache):
                     if account_display is not None:
                         value = value | {'view': value['view'] | {'account_display': account_display}}
                     history.publish(value)
-            except (OSError, TraderError, KeyError, TypeError, ValueError):
-                pass
+            except (OSError, TraderError, KeyError, TypeError, ValueError) as error:
+                if log_suppressed(_LOG, 'view_process.read_owner', error):
+                    _supervisor_log(
+                        root,
+                        f'READ_OWNER_ERROR type={type(error).__name__} '
+                        f'code={_safe_log_token(getattr(error, "code", None))}',
+                    )
             stopped.wait(.15)
 
     Thread(target=observe_parent, daemon=True).start()

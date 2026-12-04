@@ -3,6 +3,7 @@
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 import json
+import logging
 from pathlib import Path
 from queue import Empty, Full, Queue
 import re
@@ -12,6 +13,9 @@ from threading import Event, Thread
 from online_trader.contracts.codec import canonical_bytes, content_hash, strict_loads
 from online_trader.domain.values import identifier, sequence
 from online_trader.errors import TraderError
+from online_trader.runtime.suppressed import log_suppressed
+
+_LOG = logging.getLogger(__name__)
 
 
 SCHEMA = 'ONLINE_TRADER_BROKER_HISTORY/1'
@@ -194,8 +198,8 @@ class BrokerHistoryWriter:
                         f'检测到历史缓存损坏，已隔离至 {self.rebuilt_from_corrupt.name} 并自动重建。',
                     )
                 )
-            except Exception:
-                pass
+            except Exception as callback_error:
+                log_suppressed(_LOG, 'account_cache.on_corrupt_rebuild_callback', callback_error)
         self._last_business_hash = self._load_latest_business_hash()
         self._closed = Event()
         self.close_completed = None
@@ -224,15 +228,19 @@ class BrokerHistoryWriter:
         item = (snapshot, observed_at_utc or _utc_now())
         try:
             self.queue.put_nowait(item)
-        except Exception:
+        except Full:
             if self._closed.is_set():
                 return
-            try:self.queue.get_nowait()
-            except Empty:pass
+            try:
+                self.queue.get_nowait()
+            except Empty:
+                pass
             if self._closed.is_set():
                 return
-            try:self.queue.put_nowait(item)
-            except Exception:pass
+            try:
+                self.queue.put_nowait(item)
+            except Full:
+                pass
 
     def _run(self):
         while True:
@@ -275,11 +283,13 @@ class BrokerHistoryWriter:
                         initialize_cache(self.path, self.account_key, self.provider, rebuild_on_corrupt=False)
                         self._last_business_hash = None
                         self.rebuilt_from_corrupt = quarantined
-                    except Exception:
-                        pass
+                    except Exception as rebuild_error:
+                        log_suppressed(_LOG, 'account_cache.corrupt_rebuild', rebuild_error)
                 if self.on_error is not None:
-                    try:self.on_error(error)
-                    except Exception:pass
+                    try:
+                        self.on_error(error)
+                    except Exception as callback_error:
+                        log_suppressed(_LOG, 'account_cache.on_error_callback', callback_error)
 
     def close(self, timeout=3.0):
         self._closed.set()

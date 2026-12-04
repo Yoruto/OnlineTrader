@@ -6,6 +6,7 @@ DISARMED and the first complete native frame remains mandatory.
 """
 
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 import sqlite3
 import time
@@ -22,7 +23,10 @@ from online_trader.runtime.account_cache import BrokerHistoryWriter
 from online_trader.runtime.identity import runtime_identity
 from online_trader.runtime.owner_tick import classify_owner_tick_error, execute_owner_tick
 from online_trader.runtime.startup_metadata import SDK_VERSION
+from online_trader.runtime.suppressed import log_suppressed
 from online_trader.scheduling.clock import utc_text
+
+_LOG = logging.getLogger(__name__)
 
 
 _CONFIG_RECOVERY_MESSAGES = {
@@ -225,8 +229,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             if market_feed_manager is not None:
                 try:
                     market_feed_manager.close(timeout_seconds=0.5)
-                except Exception:
-                    pass
+                except Exception as close_error:
+                    log_suppressed(_LOG, 'target_owner_startup.market_feed_close', close_error)
             market_feed_manager = DualMarketFeedManager.degraded_fallback(
                 boot_id=binding.boot_id,
                 reason_code=f'AUX_STARTUP_FAILED:{type(aux_error).__name__}',
@@ -354,8 +358,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
         owner.session.runtime_identity = identity
         try:
             publish_new_bytes(canonical_bytes(identity), output / 'runtime-identity.json')
-        except (OSError, TraderError):
-            pass
+        except (OSError, TraderError) as publish_error:
+            log_suppressed(_LOG, 'target_owner_startup.publish_runtime_identity', publish_error)
         run_identity = {
             'schema_version': 'DSV_RUN_IDENTITY/1',
             'account_key': binding.account_key,
@@ -379,8 +383,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                         error_code=code if isinstance(code, str) and code.startswith('E_') else 'E_HISTORY_CACHE_WRITE',
                         payload={'authority_effect': 'NONE', 'exception_type': type(error).__name__},
                     )
-                except Exception:
-                    pass
+                except Exception as diag_error:
+                    log_suppressed(_LOG, 'target_owner_startup.history_diag_record', diag_error)
             try:
                 publish_runtime_file_bytes(canonical_bytes({
                     'runtime_boot_id': binding.boot_id, 'account_key': binding.account_key,
@@ -388,8 +392,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                     'diagnostic': getattr(error, 'code', 'E_HISTORY_CACHE_WRITE'),
                     'observed_at_utc': _utc_now(),
                 }), diagnostics)
-            except (OSError, TraderError):
-                pass
+            except (OSError, TraderError) as diag_publish_error:
+                log_suppressed(_LOG, 'target_owner_startup.publish_history_diagnostics', diag_publish_error)
 
         try:
             history_writer = BrokerHistoryWriter(
@@ -513,8 +517,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                     canonical_bytes(maintenance_completion),
                     output / 'maintenance-completion.json',
                 )
-            except (OSError, TraderError):
-                pass
+            except (OSError, TraderError) as publish_error:
+                log_suppressed(_LOG, 'target_owner_startup.publish_maintenance_completion', publish_error)
         if diagnostic_sink is not None:
             final_state = owner.snapshot()
             journal_sequence = final_state.get('sequence')
@@ -544,8 +548,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             stopped_payload['maintenance_completion'] = maintenance_completion
         try:
             publish_runtime_file_bytes(canonical_bytes(stopped_payload), status)
-        except (OSError, TraderError):
-            pass
+        except (OSError, TraderError) as publish_error:
+            log_suppressed(_LOG, 'target_owner_startup.publish_stopped_status', publish_error)
         if diagnostic_sink is not None:
             diagnostic_sink.record(
                 'OWNER_STOPPED', component='LIFECYCLE', priority='CRITICAL',
@@ -564,8 +568,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                     error_code=error_code,
                     payload={'entry_authority': 'DISARMED', 'exception_type': type(error).__name__, 'detail': detail},
                 )
-            except Exception:
-                pass
+            except Exception as diag_error:
+                log_suppressed(_LOG, 'target_owner_startup.owner_failed_diag_record', diag_error)
         try:
             publish_runtime_file_bytes(canonical_bytes({
                 'phase': 'NEEDS_REVIEW', 'account_key': grant.account_key,
@@ -576,8 +580,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                 'observed_at_utc': _utc_now(),
                 'exception': exception_record(error),
             }), status)
-        except (OSError, TraderError):
-            pass
+        except (OSError, TraderError) as publish_error:
+            log_suppressed(_LOG, 'target_owner_startup.publish_needs_review_status', publish_error)
         if locals().get('entered_runtime_loop'):
             try:
                 publish_runtime_file_bytes(canonical_bytes({
@@ -591,8 +595,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                     'exception': exception_record(error),
                     'entry_authority': 'DISARMED',
                 }), output / 'runtime-failure.json')
-            except (OSError, TraderError):
-                pass
+            except (OSError, TraderError) as publish_error:
+                log_suppressed(_LOG, 'target_owner_startup.publish_runtime_failure', publish_error)
         raise
     finally:
         if history_writer is not None:

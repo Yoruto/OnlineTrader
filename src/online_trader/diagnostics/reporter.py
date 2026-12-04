@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import logging
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,10 @@ from online_trader.diagnostics.backend import (
 )
 from online_trader.diagnostics.contract import utc_now
 from online_trader.diagnostics.redaction import redact_text
+from online_trader.errors import TraderError
+from online_trader.runtime.suppressed import log_suppressed
+
+_LOG = logging.getLogger(__name__)
 
 
 REQUEST_SCHEMA = "ONLINE_TRADER_DIAGNOSTIC_REPORT_REQUEST/2"
@@ -285,7 +290,10 @@ def _json_snapshot(path: Path):
             return None
         value = strict_loads(raw)
         return value if type(value) is dict else None
-    except Exception:
+    except FileNotFoundError:
+        return None
+    except (OSError, TraderError, ValueError, TypeError) as error:
+        log_suppressed(_LOG, 'diagnostics.reporter.json_snapshot', error)
         return None
 
 
