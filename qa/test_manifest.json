@@ -604,6 +604,32 @@
       ],
       "case_overrides": {}
     },
+    "test_contract_catalog_cache": {
+      "tier": "T1",
+      "domains": [
+        "contract-catalog-cache"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "ContractCatalogCacheTests.test_empty_or_all_expired_catalog_is_not_saved",
+        "ContractCatalogCacheTests.test_expired_contracts_are_dropped_on_load",
+        "ContractCatalogCacheTests.test_missing_damaged_or_foreign_cache_is_treated_as_absent",
+        "ContractCatalogCacheTests.test_round_trip_keeps_only_active_sorted_contracts_and_saved_time",
+        "ContractCatalogCacheTests.test_second_save_atomically_replaces_first"
+      ],
+      "case_overrides": {}
+    },
     "test_contracts": {
       "tier": "T1",
       "domains": [
@@ -4848,6 +4874,9 @@
       "timeout_seconds": 120,
       "cases": [
         "RuntimeWorkbenchTests.test_adding_silver_while_live_submits_hot_add_and_focuses_monitor",
+        "RuntimeWorkbenchTests.test_catalog_cache_is_saved_on_success_and_used_when_live_read_fails",
+        "RuntimeWorkbenchTests.test_catalog_load_does_not_queue_behind_another_catalog_read",
+        "RuntimeWorkbenchTests.test_catalog_load_queues_behind_inflight_read_instead_of_failing_with_busy",
         "RuntimeWorkbenchTests.test_command_bus_rejection_is_shown_without_a_receipt_identity",
         "RuntimeWorkbenchTests.test_frozen_runtime_account_display_is_used_by_header_and_picker",
         "RuntimeWorkbenchTests.test_home_attention_preserves_command_issue_when_view_is_none",
@@ -5504,6 +5533,35 @@
       ],
       "case_overrides": {}
     },
+    "test_stdio_safety": {
+      "tier": "T1",
+      "domains": [
+        "stdio-safety"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "BrokenStderrProcessTests.test_control_without_guard_fails_on_dead_stderr",
+        "BrokenStderrProcessTests.test_guard_lets_the_process_continue_after_stderr_dies",
+        "InstallResilientStdioTests.test_install_is_idempotent_and_does_not_double_wrap",
+        "InstallResilientStdioTests.test_missing_streams_become_null_streams_and_printing_does_not_raise",
+        "ResilientStreamTests.test_dead_stream_flush_failure_is_recorded",
+        "ResilientStreamTests.test_dead_stream_write_and_flush_are_dropped_and_recorded_once",
+        "ResilientStreamTests.test_live_stream_passes_through",
+        "ResilientStreamTests.test_unknown_attributes_delegate_to_wrapped_stream"
+      ],
+      "case_overrides": {}
+    },
     "test_strategy": {
       "tier": "T1",
       "domains": [
@@ -5716,6 +5774,33 @@
         "SymbolEditorTests.test_open_edit_preview_reports_config_conflict_to_caller",
         "SymbolEditorTests.test_runtime_symbol_limit_enforces_max_symbols",
         "SymbolEditorTests.test_two_level_parameter_editor_async_transactions_and_cancel_isolation"
+      ],
+      "case_overrides": {}
+    },
+    "test_symbol_editor_layout": {
+      "tier": "T2",
+      "domains": [
+        "symbol-editor-layout"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [
+        "PySide6"
+      ],
+      "timeout_seconds": 120,
+      "cases": [
+        "SymbolEditorLayoutTests.test_candidate_list_sits_directly_below_the_hint",
+        "SymbolEditorLayoutTests.test_catalog_error_state_shows_retry_button_without_inflating_the_form",
+        "SymbolEditorLayoutTests.test_initial_state_has_no_blank_gap_between_code_and_name",
+        "SymbolEditorLayoutTests.test_long_error_text_wraps_inside_hint_without_pushing_name_field_out_of_view"
       ],
       "case_overrides": {}
     },
