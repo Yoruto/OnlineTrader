@@ -6254,10 +6254,13 @@
         "ViewSafetyAndPermissionInvariantTests.test_stale_projection_does_not_mislabel_owner_quote_staleness",
         "ViewSelectionAndIsolationInvariantTests.test_account_switch_and_boot_restart_isolate_state_and_reject_stale_history",
         "ViewSelectionAndIsolationInvariantTests.test_async_export_runs_off_main_thread_and_writes_output",
+        "ViewSelectionAndIsolationInvariantTests.test_client_state_store_suppresses_false_positive_domain_signals_on_identical_snapshots",
+        "ViewSelectionAndIsolationInvariantTests.test_fill_selectable_preserves_scroll_and_supports_no_auto_fallback",
         "ViewSelectionAndIsolationInvariantTests.test_log_source_handles_missing_truncated_and_unreadable_files_gracefully",
         "ViewSelectionAndIsolationInvariantTests.test_log_worker_rejects_stale_generation_and_cross_account_snapshots",
         "ViewSelectionAndIsolationInvariantTests.test_manual_panel_never_auto_selects_other_order_or_cycle_when_selected_disappears",
         "ViewSelectionAndIsolationInvariantTests.test_orders_panel_never_auto_selects_other_order_when_selected_disappears",
+        "ViewSelectionAndIsolationInvariantTests.test_quote_only_ticks_skip_orders_resort_and_compute_quote_states_once_per_frame",
         "ViewSelectionAndIsolationInvariantTests.test_render_hotpath_performs_zero_main_thread_disk_io"
       ],
       "case_overrides": {}

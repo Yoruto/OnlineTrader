@@ -543,7 +543,8 @@ class _Instrumentation:
     layout_render_samples: list[float]
     log_hotpath_samples: list[float]
     log_hotpath_calls: int
-    main_thread_disk_io_calls: int
+    first_frame_disk_io_calls: int
+    steady_main_thread_disk_io_calls: int
     orders_render_calls: int
     sorted_orders_calls: int
     market_quote_states_calls: int
@@ -564,7 +565,8 @@ def _instrument_window(window: WorkbenchWindow, app: QApplication) -> Iterator[_
         layout_render_samples=[],
         log_hotpath_samples=[],
         log_hotpath_calls=0,
-        main_thread_disk_io_calls=0,
+        first_frame_disk_io_calls=0,
+        steady_main_thread_disk_io_calls=0,
         orders_render_calls=0,
         sorted_orders_calls=0,
         market_quote_states_calls=0,
@@ -628,33 +630,38 @@ def _instrument_window(window: WorkbenchWindow, app: QApplication) -> Iterator[_
         finally:
             metrics.render_view_samples.append((time.perf_counter() - t0) * 1000.0)
 
+    in_layout_render = [False]
+    layout_render_count = [0]
+
+    def _record_disk_io() -> None:
+        if in_layout_render[0] and threading.get_ident() == main_tid:
+            if layout_render_count[0] <= 1:
+                metrics.first_frame_disk_io_calls += 1
+            else:
+                metrics.steady_main_thread_disk_io_calls += 1
+
     def _counted_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
-        if threading.get_ident() == main_tid:
-            metrics.main_thread_disk_io_calls += 1
+        _record_disk_io()
         return orig_os_stat(path, *args, **kwargs)
 
     def _counted_open(path_self: Path, *args: Any, **kwargs: Any) -> Any:
-        if threading.get_ident() == main_tid:
-            metrics.main_thread_disk_io_calls += 1
+        _record_disk_io()
         return orig_path_open(path_self, *args, **kwargs)
 
     def _counted_glob(path_self: Path, *args: Any, **kwargs: Any) -> Any:
-        if threading.get_ident() == main_tid:
-            metrics.main_thread_disk_io_calls += 1
+        _record_disk_io()
         return orig_path_glob(path_self, *args, **kwargs)
 
     @functools.wraps(orig_layout_render)
     def wrapped_layout_render(*args: Any, **kwargs: Any) -> Any:
         t0 = time.perf_counter()
-        with (
-            patch('os.stat', _counted_stat),
-            patch.object(Path, 'open', _counted_open),
-            patch.object(Path, 'glob', _counted_glob),
-        ):
-            try:
-                return orig_layout_render(*args, **kwargs)
-            finally:
-                metrics.layout_render_samples.append((time.perf_counter() - t0) * 1000.0)
+        layout_render_count[0] += 1
+        in_layout_render[0] = True
+        try:
+            return orig_layout_render(*args, **kwargs)
+        finally:
+            in_layout_render[0] = False
+            metrics.layout_render_samples.append((time.perf_counter() - t0) * 1000.0)
 
     @functools.wraps(orig_latest_run)
     def wrapped_latest_run(*args: Any, **kwargs: Any) -> Any:
@@ -718,8 +725,13 @@ def _instrument_window(window: WorkbenchWindow, app: QApplication) -> Iterator[_
     layout_mod.market_quote_states = wrapped_layout_mqs
     market_overview_mod.market_quote_states = wrapped_overview_mqs
     try:
-        yield metrics
-        app.processEvents()
+        with (
+            patch('os.stat', _counted_stat),
+            patch.object(Path, 'open', _counted_open),
+            patch.object(Path, 'glob', _counted_glob),
+        ):
+            yield metrics
+            app.processEvents()
     finally:
         lag_timer.stop()
         lag_timer.deleteLater()
@@ -803,7 +815,8 @@ def _run_snapshot_scenario(
         'layout_render_ms': summarize_samples(metrics.layout_render_samples).to_dict(),
         'log_hotpath_ms': summarize_samples(metrics.log_hotpath_samples).to_dict(),
         'log_hotpath_calls': metrics.log_hotpath_calls,
-        'main_thread_disk_io_calls': metrics.main_thread_disk_io_calls,
+        'first_frame_disk_io_calls': metrics.first_frame_disk_io_calls,
+        'steady_main_thread_disk_io_calls': metrics.steady_main_thread_disk_io_calls,
         'orders_render_calls': metrics.orders_render_calls,
         'sorted_orders_calls': metrics.sorted_orders_calls,
         'market_quote_states_calls': metrics.market_quote_states_calls,
@@ -976,7 +989,8 @@ def main(argv: list[str] | None = None) -> int:
                     'render_view_p95_ms': item.get('render_view_ms', {}).get('p95_ms'),
                     'layout_render_p95_ms': item.get('layout_render_ms', {}).get('p95_ms'),
                     'log_hotpath_calls': item.get('log_hotpath_calls'),
-                    'main_thread_disk_io_calls': item.get('main_thread_disk_io_calls'),
+                    'first_frame_disk_io_calls': item.get('first_frame_disk_io_calls'),
+                    'steady_main_thread_disk_io_calls': item.get('steady_main_thread_disk_io_calls'),
                     'orders_render_calls': item.get('orders_render_calls'),
                     'market_quote_states_calls': item.get('market_quote_states_calls'),
                     'domain_signal_counts': item.get('domain_signal_counts'),

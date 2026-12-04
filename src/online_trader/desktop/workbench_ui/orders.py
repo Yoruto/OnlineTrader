@@ -60,6 +60,9 @@ class OrdersPanel:
         self._trading_day: str | None = None
         self._cycles: frozenset[str] = frozenset()
         self._active_count = 0
+        self._last_render_sig: tuple[object, ...] | None = None
+        self._data_version = 0
+        self._last_filter_sig: tuple[object, ...] | None = None
 
         self.current_table = QTableWidget(0, len(ORDER_HEADERS))
         self.current_table.setHorizontalHeaderLabels(ORDER_HEADERS)
@@ -197,14 +200,26 @@ class OrdersPanel:
     ) -> None:
         if binding != self._binding:
             self.reset()
+        orders_seq = orders if isinstance(orders, tuple) else tuple(orders)
+        trades_seq = trades if isinstance(trades, tuple) else tuple(trades)
+        contracts_tuple = tuple(contracts)
+        render_sig = (binding, orders_seq, trades_seq, contracts_tuple, trading_day)
+        if render_sig == self._last_render_sig and self._binding == binding:
+            return
         selected = set(self.selected_order_ids(binding=binding))
         # Only a fully rendered table can provide a command target.
         self._binding = None
-        self._orders = sorted_orders(orders)
-        self._trades = sorted_trades(trades)
+        self._orders = sorted_orders(orders_seq)
+        self._trades = sorted_trades(trades_seq)
         self._trading_day = trading_day
-        self._replace_contracts(contracts)
+        self._data_version += 1
+        self._last_filter_sig = None
+        self._replace_contracts(contracts_tuple)
         grid = self.current_table
+        scrollbar = grid.verticalScrollBar()
+        scroll_pos = scrollbar.value()
+        fills_scrollbar = self.fills_table.verticalScrollBar()
+        fills_scroll_pos = fills_scrollbar.value()
         blocked = grid.blockSignals(True)
         try:
             populate(grid, (order_cells(item) for item in self._orders))
@@ -220,11 +235,17 @@ class OrdersPanel:
                     )
         finally:
             grid.blockSignals(blocked)
+            scrollbar.setValue(min(scroll_pos, scrollbar.maximum()))
+            fills_scrollbar.setValue(min(fills_scroll_pos, fills_scrollbar.maximum()))
         self._binding = binding
+        self._last_render_sig = render_sig
         self._render_details()
 
     def reset(self) -> None:
         self._binding = None
+        self._last_render_sig = None
+        self._data_version += 1
+        self._last_filter_sig = None
         self._orders.clear()
         self._trades.clear()
         self._trading_day = None
@@ -274,6 +295,10 @@ class OrdersPanel:
         effect = {'开仓': 'OPEN', '平仓': 'REDUCE'}.get(self._effect.currentText())
         side = self._side.currentText()
         source = self._source.currentText()
+        filter_sig = (chosen, effect, side, source, self._cycles, self._trading_day, self._data_version)
+        if filter_sig == self._last_filter_sig:
+            return
+        self._last_filter_sig = filter_sig
 
         def visible(item: OrderRow) -> bool:
             return (

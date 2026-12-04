@@ -854,7 +854,14 @@ class WorkbenchLayout:
         self.equity_display.render_equity_chart()
         self.render_home()
 
-    def render_home(self):
+    def render_home(
+        self,
+        *,
+        precomputed_quote_states: Mapping[str, str] | None = None,
+        changed_domains: frozenset[str] | None = None,
+        skip_dashboard_events: bool = False,
+        skip_market_feed: bool = False,
+    ):
         w = self.window
         view = w.view
         connection = view['connection'] if view else {}
@@ -939,7 +946,10 @@ class WorkbenchLayout:
                   '重连中' if w.connection_recovery_source else
                   '待核对' if stale or fault or truncated else '已连接' if connected else '未连接')
         quotes = {item['contract_id']: item for item in (view or {}).get('markets', ())}
-        quote_states = market_quote_states(quotes, quotes, config.get('strategy_monitor') or {}).values()
+        if precomputed_quote_states is not None and all(code in precomputed_quote_states for code in quotes):
+            quote_states = [precomputed_quote_states[code] for code in quotes]
+        else:
+            quote_states = market_quote_states(quotes, quotes, config.get('strategy_monitor') or {}).values()
         lagging = sum(state == '行情已滞后' for state in quote_states)
         backlogged = sum(state == '本机处理积压' for state in quote_states)
         snapshot_age = w.published_snapshot_age() if view else None
@@ -1019,19 +1029,20 @@ class WorkbenchLayout:
             can_reconcile=self.buttons['reconcile'].isEnabled(),
         )
 
-        symbols = config.get('strategy_symbols')
-        if symbols is None and config.get('scoped_contracts'):
-            symbols = [{'code': code, 'name': self.names.get(code, code)} for code in config['scoped_contracts']]
-            source = '执行品种 · 参数未同步'
-        elif symbols is None:
-            symbols = self.symbols
-            source = '已绑定参数' if self.paired else '等待执行器 · ' + self.parameters.profile_source
-        else:
-            source = '上次执行参数' if stale else '执行参数'
-        rows = [[s['name'], s['code'], *(display_value(s.get(key)) for key in ('open_offset', 'stop_offset', 'profit_offset')),
-                 ('自动' if not s['order_volume'] else s['order_volume']) if 'order_volume' in s else '—',
-                 display_value(s.get('half_close_ratio')), display_value(s.get('hysteresis_points'))] for s in symbols]
-        self.connection_monitor.render_execution_settings(source, rows)
+        if changed_domains is None or 'configuration' in changed_domains:
+            symbols = config.get('strategy_symbols')
+            if symbols is None and config.get('scoped_contracts'):
+                symbols = [{'code': code, 'name': self.names.get(code, code)} for code in config['scoped_contracts']]
+                source = '执行品种 · 参数未同步'
+            elif symbols is None:
+                symbols = self.symbols
+                source = '已绑定参数' if self.paired else '等待执行器 · ' + self.parameters.profile_source
+            else:
+                source = '上次执行参数' if stale else '执行参数'
+            rows = [[s['name'], s['code'], *(display_value(s.get(key)) for key in ('open_offset', 'stop_offset', 'profit_offset')),
+                     ('自动' if not s['order_volume'] else s['order_volume']) if 'order_volume' in s else '—',
+                     display_value(s.get('half_close_ratio')), display_value(s.get('hysteresis_points'))] for s in symbols]
+            self.connection_monitor.render_execution_settings(source, rows)
 
         trades = (view or {}).get('trades', [])
         latest = max((trade for trade in trades if trade.get('source_time_ns')),
@@ -1045,26 +1056,32 @@ class WorkbenchLayout:
         previous_snapshot = bool(stale and not truncated and w.snapshot_published_ns is not None)
         tier_reader = getattr(w, 'snapshot_age_tier', None)
         age_tier = tier_reader()[0] if previous_snapshot and callable(tier_reader) else None
-        focused = self.market_overview.render(
-            config=config,
-            connection=connection,
-            markets=quotes,
-            cycles=cycles,
-            fallback_symbols=self.symbols,
-            authority=view['entry_authority'] if view else None,
-            available=available,
-            projection_current=self.market_view_current(view),
-            previous_snapshot=previous_snapshot,
-            age_tier=age_tier,
-            focus_contracts=w.pending_focus_contracts,
-        )
-        if focused:
-            w.clear_pending_focus()
+        if changed_domains is None or bool(
+            changed_domains & {'markets', 'cycles', 'connection', 'configuration', 'entry_authority'}
+        ):
+            focused = self.market_overview.render(
+                config=config,
+                connection=connection,
+                markets=quotes,
+                cycles=cycles,
+                fallback_symbols=self.symbols,
+                authority=view['entry_authority'] if view else None,
+                available=available,
+                projection_current=self.market_view_current(view),
+                previous_snapshot=previous_snapshot,
+                age_tier=age_tier,
+                focus_contracts=w.pending_focus_contracts,
+                precomputed_quote_states=precomputed_quote_states,
+            )
+            if focused:
+                w.clear_pending_focus()
         self.record_dashboard_alerts(view)
-        self.render_dashboard_events(view)
-        mf_panel = getattr(self, 'market_feed_panel', None)
-        if mf_panel is not None and (view is None or stale):
-            mf_panel.apply_view(view, stale=bool(stale))
+        if not skip_dashboard_events:
+            self.render_dashboard_events(view)
+        if not skip_market_feed:
+            mf_panel = getattr(self, 'market_feed_panel', None)
+            if mf_panel is not None and (view is None or stale):
+                mf_panel.apply_view(view, stale=bool(stale))
         updated = self.home_updated_at if view is not None else None
         self.home_updated.setText(('最后更新 ' if stale else '状态更新 ') + updated if updated else '')
 
@@ -1634,35 +1651,45 @@ class WorkbenchLayout:
             monitor, view=view, projection_current=self.market_view_current(view),
         )
 
-    def render(self, view):
+    def render(self, view, *, changed_domains: frozenset[str] | None = None):
         self.rendered_view = view
         self._record_ui_hang_context(
             last_snapshot_published_ns=self.window.snapshot_published_ns,
             last_snapshot_rendered_at=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
         )
-        self.parameters.sync_runtime_profile(view)
-        self.session_hours.render(active=view.get('configuration', {}).get('schedule_display'), names=self.names)
-        contracts = dict.fromkeys((
-            *self.names, *(item['contract_id'] for item in view['orders']), *(item['contract_id'] for item in view['markets']),
-        ))
-        self.orders.render(
-            binding=(view['account_key'], view['kernel_boot_id']),
-            orders=view['orders'],
-            trades=view['trades'],
-            contracts=contracts,
-            trading_day=self.current_trading_day(view),
-        )
-        self.manual.apply_context(
-            view,
-            connection_text=self.window.connection_detail.text(),
-            funds_text=self.window.funds_label.text(),
-        )
-        markets = {item['contract_id']:item for item in view['markets']}
-        self.parameters.render_rollover_status(markets)
-        codes = view['configuration'].get('scoped_contracts') or list(self.names)
-        if self.market_overview.candles_visible:
-            self.market_overview.replace_chart_contracts(codes)
         owner = view['account_key']
+        if owner != self._projection_account:
+            changed_domains = None
+        dirty = lambda *domains: changed_domains is None or bool(changed_domains.intersection(domains))
+
+        if dirty('configuration'):
+            self.parameters.sync_runtime_profile(view)
+            self.session_hours.render(active=view.get('configuration', {}).get('schedule_display'), names=self.names)
+        if dirty('orders', 'trades', 'configuration', 'account_metrics') or (
+            self.orders._binding != (view['account_key'], view['kernel_boot_id'])
+        ):
+            contracts = dict.fromkeys((
+                *self.names, *(item['contract_id'] for item in view['orders']), *(item['contract_id'] for item in view['markets']),
+            ))
+            self.orders.render(
+                binding=(view['account_key'], view['kernel_boot_id']),
+                orders=view['orders'],
+                trades=view['trades'],
+                contracts=contracts,
+                trading_day=self.current_trading_day(view),
+            )
+        if dirty('connection', 'configuration', 'account_metrics', 'base', 'entry_authority'):
+            self.manual.apply_context(
+                view,
+                connection_text=self.window.connection_detail.text(),
+                funds_text=self.window.funds_label.text(),
+            )
+        markets = {item['contract_id']: item for item in view['markets']}
+        if dirty('markets', 'configuration'):
+            self.parameters.render_rollover_status(markets)
+        codes = view['configuration'].get('scoped_contracts') or list(self.names)
+        if self.market_overview.candles_visible and dirty('configuration'):
+            self.market_overview.replace_chart_contracts(codes)
         if owner != self._projection_account:
             self._projection_account = owner
             self.market_overview.clear_native_bars()
@@ -1677,18 +1704,30 @@ class WorkbenchLayout:
             if mf_panel is not None:
                 mf_panel.reset()
         account = self.window.last_account_record
-        self.connection_monitor.render_funds(account, view)
+        if dirty('base', 'account_metrics', 'connection'):
+            self.connection_monitor.render_funds(account, view)
         algo_panel = self.parameters.algo_execution_panel
-        if algo_panel is not None:
+        if algo_panel is not None and dirty('algorithm_execution', 'configuration'):
             algo_panel.apply_runtime_status(view.get('algorithm_execution'), contracts=codes)
         mf_panel = getattr(self, 'market_feed_panel', None)
-        if mf_panel is not None:
+        if mf_panel is not None and (dirty('configuration', 'markets', 'connection') or self.window.projection_stale):
             mf_panel.apply_view(view, stale=bool(self.window.projection_stale))
+
+        monitor = view['configuration'].get('strategy_monitor')
+        all_quote_codes = dict.fromkeys((*codes, *self.names, *markets))
+        quote_states = market_quote_states(markets, all_quote_codes, monitor or {})
+
         self.home_updated_at = datetime.now(BEIJING).strftime('%H:%M:%S')
-        self.render_home()
-        self.equity_display.record_balance(account, view)
-        self.equity_display.render_equity_chart()
-        if self.market_overview.candles_visible:
+        self.render_home(
+            precomputed_quote_states=quote_states,
+            changed_domains=changed_domains,
+            skip_dashboard_events=True,
+            skip_market_feed=True,
+        )
+        if dirty('base', 'account_metrics', 'connection'):
+            self.equity_display.record_balance(account, view)
+            self.equity_display.render_equity_chart()
+        if self.market_overview.candles_visible and dirty('minute_bars', 'configuration'):
             self.market_overview.show_native_bars(
                 view.get('minute_bars', {}) | view['configuration'].get('native_minute_bars', {})
             )
@@ -1697,64 +1736,66 @@ class WorkbenchLayout:
         snapshot_ready = self._snapshot_matches_context(self._log_snapshot, log_context)
         strategy_records = self._log_snapshot.strategy_reasons if snapshot_ready else {}
         defer_activity = not snapshot_ready and self._context_may_have_logs(log_context)
-        waiting, blocked, pending = [], [], []
-        monitor = view['configuration'].get('strategy_monitor')
-        projection_current = self.market_view_current(view)
-        # Transport staleness and the Owner's per-contract quote state are
-        # separate facts.  Keep the last published business reason visible;
-        # the surrounding snapshot/connection indicators already mark an
-        # expired projection and must not erase actionable contract status.
-        quote_states = market_quote_states(markets, codes, monitor or {})
-        for code in codes:
-            market = markets.get(code,{})
-            name = f'{self.names.get(code,code)} ({code})'
-            reasons = market.get('entry_reasons',[])
-            if defer_activity:
-                self._pending_activity_reasons[code] = (market.get('trading_day'), tuple(reasons))
-            else:
-                self._emit_activity_reasons(code, market.get('trading_day'), reasons, strategy_records)
-            stop_reason = market.get('day_stop_reason')
-            if stop_reason:
-                blocked.append(f'● {name}  {self.entry_reason_text(stop_reason)}')
-            else:
-                if market.get('enabled') is False:
-                    status = '品种已手动停用'
-                elif quote_states[code] != '新鲜':
-                    status = quote_states[code]
-                elif view['entry_authority'] != 'ARMED':
-                    status = '策略未启动'
+        if dirty('markets', 'cycles', 'blocks', 'configuration', 'entry_authority'):
+            waiting, blocked, pending = [], [], []
+            # Transport staleness and the Owner's per-contract quote state are
+            # separate facts.  Keep the last published business reason visible;
+            # the surrounding snapshot/connection indicators already mark an
+            # expired projection and must not erase actionable contract status.
+            for code in codes:
+                market = markets.get(code,{})
+                name = f'{self.names.get(code,code)} ({code})'
+                reasons = market.get('entry_reasons',[])
+                if defer_activity:
+                    self._pending_activity_reasons[code] = (market.get('trading_day'), tuple(reasons))
                 else:
-                    primary = next((ENTRY_MESSAGES[reason] for reason in reasons if reason in ENTRY_MESSAGES),None)
-                    details = [ACTIVATION_MESSAGES[reason] for reason in reasons if reason in ACTIVATION_MESSAGES]
-                    status = ' · '.join([primary,*details] if primary else details) or ('等待信号' if reasons else '可开仓')
-                waiting.append(f'● {name}  {status}')
-        failed_exits = {block['position_cycle_id'] for block in view.get('blocks',())
-                        if block.get('active') and block.get('reason_code')=='EXIT_REDUCTION_TERMINAL_UNFILLED'}
-        for cycle in view['cycles']:
-            target = cycle.get('target_remaining_quantity')
-            if cycle.get('exit_pending',target is not None and target<cycle['remaining_quantity']):
-                responsibility = (cycle.get('exit_responsibility') or {}).get('state')
-                labels = {'WAIT_QUOTE':' · 等待有效报价', 'RETRY_SCHEDULED':' · 等待安全重报',
-                          'BROKER_WORKING':' · 柜台委托处理中', 'RECONCILING':' · 核对原委托中',
-                          'MANUAL_INTERVENTION_REQUIRED':' · 需要人工接管核对'}
-                status = (' · 委托已终态，剩余目标待核对'
-                          if cycle['position_cycle_id'] in failed_exits else labels.get(responsibility, ''))
-                pending.append(f"● {cycle['contract_id']}  剩余 {cycle['remaining_quantity']} 手{status}")
-            intent = cycle.get('entry_intent') or {}
-            if not cycle.get('remaining_quantity') and intent.get('status') in {'ACTIVE','RECONCILING'}:
-                label = ('原开仓意图待柜台核对' if intent['status'] == 'RECONCILING'
-                         else '原开仓意图有效，等待最新合法报价')
-                pending.append(f"● {cycle['contract_id']}  {label}")
-        self.connection_monitor.render_market_states(
-            waiting=waiting, blocked=blocked, pending=pending, quote_states=quote_states, codes=codes,
-        )
-        self.render_strategy_monitor(monitor)
-        populate(self.instrument_grid,[[self.names.get(code,code),code,markets.get(code,{}).get('trading_day','—'),
-             display_value(markets.get(code,{}).get('last')),quote_states[code]] for code in codes])
-        rule_markets = self.quote_reference | {code:market for code,market in markets.items() if market.get('fresh') or code not in self.quote_reference}
-        self.instrument_rules.set_markets({code:self.names.get(code,code) for code in codes}, rule_markets)
-        self.manual.render_tables(view)
-        self.manual.render_manual()
+                    self._emit_activity_reasons(code, market.get('trading_day'), reasons, strategy_records)
+                stop_reason = market.get('day_stop_reason')
+                if stop_reason:
+                    blocked.append(f'● {name}  {self.entry_reason_text(stop_reason)}')
+                else:
+                    if market.get('enabled') is False:
+                        status = '品种已手动停用'
+                    elif quote_states[code] != '新鲜':
+                        status = quote_states[code]
+                    elif view['entry_authority'] != 'ARMED':
+                        status = '策略未启动'
+                    else:
+                        primary = next((ENTRY_MESSAGES[reason] for reason in reasons if reason in ENTRY_MESSAGES),None)
+                        details = [ACTIVATION_MESSAGES[reason] for reason in reasons if reason in ACTIVATION_MESSAGES]
+                        status = ' · '.join([primary,*details] if primary else details) or ('等待信号' if reasons else '可开仓')
+                    waiting.append(f'● {name}  {status}')
+            failed_exits = {block['position_cycle_id'] for block in view.get('blocks',())
+                            if block.get('active') and block.get('reason_code')=='EXIT_REDUCTION_TERMINAL_UNFILLED'}
+            for cycle in view['cycles']:
+                target = cycle.get('target_remaining_quantity')
+                if cycle.get('exit_pending',target is not None and target<cycle['remaining_quantity']):
+                    responsibility = (cycle.get('exit_responsibility') or {}).get('state')
+                    labels = {'WAIT_QUOTE':' · 等待有效报价', 'RETRY_SCHEDULED':' · 等待安全重报',
+                              'BROKER_WORKING':' · 柜台委托处理中', 'RECONCILING':' · 核对原委托中',
+                              'MANUAL_INTERVENTION_REQUIRED':' · 需要人工接管核对'}
+                    status = (' · 委托已终态，剩余目标待核对'
+                              if cycle['position_cycle_id'] in failed_exits else labels.get(responsibility, ''))
+                    pending.append(f"● {cycle['contract_id']}  剩余 {cycle['remaining_quantity']} 手{status}")
+                intent = cycle.get('entry_intent') or {}
+                if not cycle.get('remaining_quantity') and intent.get('status') in {'ACTIVE','RECONCILING'}:
+                    label = ('原开仓意图待柜台核对' if intent['status'] == 'RECONCILING'
+                             else '原开仓意图有效，等待最新合法报价')
+                    pending.append(f"● {cycle['contract_id']}  {label}")
+            self.connection_monitor.render_market_states(
+                waiting=waiting, blocked=blocked, pending=pending, quote_states=quote_states, codes=codes,
+            )
+        if dirty('configuration', 'markets'):
+            self.render_strategy_monitor(monitor)
+        if dirty('markets', 'configuration'):
+            populate(self.instrument_grid,[[self.names.get(code,code),code,markets.get(code,{}).get('trading_day','—'),
+                 display_value(markets.get(code,{}).get('last')),quote_states[code]] for code in codes])
+            rule_markets = self.quote_reference | {code:market for code,market in markets.items() if market.get('fresh') or code not in self.quote_reference}
+            self.instrument_rules.set_markets({code:self.names.get(code,code) for code in codes}, rule_markets)
+        if dirty('orders', 'trades', 'cycles', 'account_metrics'):
+            self.manual.render_tables(view)
+        if dirty('markets', 'account_metrics', 'connection', 'entry_authority', 'configuration'):
+            self.manual.render_manual()
         state = (view['kernel_boot_id'],view['entry_authority'],view['connection']['fault'],view['connection']['synchronized'])
         if state != self.last_state:
             self.last_state = state

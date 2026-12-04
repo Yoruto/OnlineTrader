@@ -16,9 +16,11 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QHeaderView, QScrollArea  # noqa: E402
 
+from online_trader.desktop.runtime_client.state import ClientStateStore  # noqa: E402
 from online_trader.desktop.workbench_ui.log_worker import LogSnapshot  # noqa: E402
 from online_trader.desktop.workbench_ui.order_rows import ORDER_HEADERS, TRADE_HEADERS  # noqa: E402
 from online_trader.desktop.workbench_ui.run_log_source import WorkbenchLogLine  # noqa: E402
+from online_trader.desktop.workbench_ui.tables import fill_selectable, table  # noqa: E402
 from online_trader.transport.runtime_view import MAX_AGE_NS  # noqa: E402
 from qa.view_perf_baseline import (  # noqa: E402
     SCHEMA_VERSION,
@@ -520,6 +522,122 @@ class ViewSelectionAndIsolationInvariantTests(unittest.TestCase):
             self.assertGreater(export_path.stat().st_size, 0)
             self.assertEqual(len(write_threads), 1)
             self.assertNotEqual(write_threads[0], main_tid)
+
+    def test_client_state_store_suppresses_false_positive_domain_signals_on_identical_snapshots(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=5, order_count=8, trade_count=6, cycle_count=2)
+        store = ClientStateStore()
+        counts = {
+            name: 0
+            for name in (
+                'runtime_changed',
+                'markets_changed',
+                'orders_changed',
+                'trades_changed',
+                'positions_changed',
+                'authority_changed',
+                'configuration_changed',
+                'diagnostics_changed',
+                'receipts_changed',
+            )
+        }
+        for name in counts:
+            getattr(store, name).connect(lambda *_a, n=name: counts.__setitem__(n, counts[n] + 1))
+
+        for step in range(5):
+            state, cursor, pub = builder.make_state(step=0, mutate_quotes=False, seq=1)
+            store.apply(state, cursor, pub)
+            if step == 0:
+                self.assertTrue(bool(store.last_changed_domains))
+            else:
+                self.assertEqual(store.last_changed_domains, frozenset())
+
+        self.assertEqual(counts['runtime_changed'], 5)
+        for name in (
+            'markets_changed',
+            'orders_changed',
+            'trades_changed',
+            'positions_changed',
+            'authority_changed',
+            'configuration_changed',
+            'receipts_changed',
+        ):
+            self.assertEqual(counts[name], 1, f'{name} triggered unexpectedly: {counts[name]}')
+
+    def test_quote_only_ticks_skip_orders_resort_and_compute_quote_states_once_per_frame(self) -> None:
+        import online_trader.desktop.workbench_layout as layout_mod
+        import online_trader.desktop.workbench_ui.market_overview as market_overview_mod
+        import online_trader.desktop.workbench_ui.orders as orders_mod
+
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=6, order_count=12, trade_count=8, cycle_count=2)
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            orders_render_calls = 0
+            sorted_orders_calls = 0
+            mqs_calls = 0
+            orig_orders_render = window.dashboard.orders.render
+            orig_sorted_orders = orders_mod.sorted_orders
+            orig_layout_mqs = layout_mod.market_quote_states
+            orig_overview_mqs = market_overview_mod.market_quote_states
+
+            def count_orders_render(*args, **kwargs):
+                nonlocal orders_render_calls
+                orders_render_calls += 1
+                return orig_orders_render(*args, **kwargs)
+
+            def count_sorted_orders(*args, **kwargs):
+                nonlocal sorted_orders_calls
+                sorted_orders_calls += 1
+                return orig_sorted_orders(*args, **kwargs)
+
+            def count_layout_mqs(*args, **kwargs):
+                nonlocal mqs_calls
+                mqs_calls += 1
+                return orig_layout_mqs(*args, **kwargs)
+
+            def count_overview_mqs(*args, **kwargs):
+                nonlocal mqs_calls
+                mqs_calls += 1
+                return orig_overview_mqs(*args, **kwargs)
+
+            with (
+                patch.object(window.dashboard.orders, 'render', side_effect=count_orders_render),
+                patch.object(orders_mod, 'sorted_orders', side_effect=count_sorted_orders),
+                patch.object(layout_mod, 'market_quote_states', side_effect=count_layout_mqs),
+                patch.object(market_overview_mod, 'market_quote_states', side_effect=count_overview_mqs),
+            ):
+                for step in range(10):
+                    state, cursor, pub = builder.make_state(step=step, mutate_quotes=True, seq=step + 1)
+                    window._runtime_client_store.apply(state, cursor, pub)
+                    app.processEvents()
+
+            self.assertEqual(orders_render_calls, 1)
+            self.assertEqual(sorted_orders_calls, 1)
+            self.assertLessEqual(mqs_calls, 10)
+
+    def test_fill_selectable_preserves_scroll_and_supports_no_auto_fallback(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.instance() or QApplication([])
+        grid = table(('ID', 'Name'))
+        grid.resize(300, 120)
+        rows = [(f'id-{i}', f'name-{i}') for i in range(40)]
+        keys = [f'id-{i}' for i in range(40)]
+        fill_selectable(grid, rows, keys, fallback_first=False)
+        grid.setCurrentCell(25, 0)
+        grid.verticalScrollBar().setValue(15)
+        saved_scroll = grid.verticalScrollBar().value()
+
+        # Re-populate keeping key id-25: scroll position and selection remain preserved.
+        fill_selectable(grid, rows, keys, fallback_first=False)
+        self.assertEqual(grid.currentRow(), 25)
+        self.assertEqual(grid.verticalScrollBar().value(), saved_scroll)
+
+        # Drop id-25: with fallback_first=False, selection clears instead of jumping to row 0.
+        remaining_rows = [(f'id-{i}', f'name-{i}') for i in range(40) if i != 25]
+        remaining_keys = [f'id-{i}' for i in range(40) if i != 25]
+        fill_selectable(grid, remaining_rows, remaining_keys, fallback_first=False)
+        self.assertEqual(grid.currentRow(), -1)
+        self.assertEqual(grid.selectedItems(), [])
+        grid.close()
 
 
 class ViewBaselineHarnessTests(unittest.TestCase):

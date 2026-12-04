@@ -66,6 +66,7 @@ class MarketOverview:
         self.grid.setItemDelegateForColumn(4, StatusBadge(self.grid))
         self.grid.setSelectionMode(QAbstractItemView.SingleSelection)
         self._market_rows: dict[str, _MarketRow] = {}
+        self._demibold_font: QFont | None = None
         listing.addWidget(self.grid, 1)
         prices = group('行情', market_layout, stretch=0)
         prices.parentWidget().setObjectName('workspaceCard')
@@ -127,6 +128,7 @@ class MarketOverview:
         previous_snapshot: bool,
         age_tier: str | None,
         focus_contracts: Iterable[str],
+        precomputed_quote_states: Mapping[str, str] | None = None,
     ) -> bool:
         """Render one snapshot and report whether its pending focus was applied."""
         is_standalone = connection.get('execution_mode') == 'STANDALONE'
@@ -148,7 +150,10 @@ class MarketOverview:
         all_codes = codes + unconf_codes
         monitor = config.get('strategy_monitor') or {}
         owner_states = {item['contract_id']: item for item in monitor.get('symbols', ())}
-        quote_states = market_quote_states(markets, codes, monitor)
+        if precomputed_quote_states is not None and all(code in precomputed_quote_states for code in codes):
+            quote_states = precomputed_quote_states
+        else:
+            quote_states = market_quote_states(markets, codes, monitor)
         self._market_rows = {}
         rows = []
         for code in all_codes:
@@ -302,12 +307,16 @@ class MarketOverview:
             if self._candles_visible and self.candle_contract.findText(target) >= 0:
                 self.candle_contract.setCurrentText(target)
         self._sync_grid_height(len(all_codes))
+        base_font = self.grid.font()
+        if self._demibold_font is None or self._demibold_font.pointSize() != base_font.pointSize():
+            font = QFont(base_font)
+            font.setWeight(QFont.DemiBold)
+            self._demibold_font = font
+        demibold = self._demibold_font
         for index, (_, _, _, position, status) in enumerate(rows):
             contract = self.grid.item(index, 0)
-            font = QFont(self.grid.font())
-            font.setWeight(QFont.DemiBold)
-            if contract.font() != font:
-                contract.setFont(font)
+            if contract.font() != demibold:
+                contract.setFont(demibold)
             position_color = QColor(
                 '#bd263e'
                 if position.startswith('多') and '/' not in position

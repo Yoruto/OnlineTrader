@@ -156,6 +156,7 @@ class WorkbenchWindow(StatusWindow):
         if paired_launcher is not None:
             self.paired_account_key=paired_launcher.review()['account_key']
         self.view=None;self.receipt_identity=None;self._boot=None
+        self._last_rendered_stale: bool | None = None
         self._base_cycle_ids: list[str] = []
         self.snapshot_published_ns = None
         self._publication_after_ns = 0
@@ -501,7 +502,15 @@ class WorkbenchWindow(StatusWindow):
     def _finished(self):
         self._bridge.finished()
 
-    def render_view(self):
+    def render_view(self, *, changed_domains: frozenset[str] | None = None):
+        if (
+            changed_domains is not None
+            and not changed_domains
+            and self._last_rendered_stale == self._stale
+            and self.snapshot_age_tier()[0] == 'NORMAL'
+        ):
+            return
+        self._last_rendered_stale = self._stale
         v=self.view;c=v['connection']
         self._tray.set_status('error' if self._stale or c['fault'] or c['recovery_required'] or c['clock_fault'] else
                               'running' if v['entry_authority']=='ARMED' else 'idle')
@@ -532,37 +541,58 @@ class WorkbenchWindow(StatusWindow):
             age_sec = market_health.get('max_quote_age_seconds')
             diagnostic_notice += f' · 开仓报价年龄限制({age_sec}秒)' if age_sec else ' · 开仓报价年龄检查已启用'
         self.connection_detail.setText(f"账户连接：{'已连接' if c['broker_connected'] else '未连接'} · 事实同步：{'完整' if c['synchronized'] else '不完整'} · 通道：{'故障' if c['fault'] else '无已知故障'} · 持仓核对：{'待处理' if c['recovery_required'] else '无未决屏障'} · 时钟：{'故障' if c['clock_fault'] else '无已知故障'} · {authority_label}：{v['entry_authority']}" + diagnostic_notice)
+        table_domains = {
+            'markets': frozenset({'markets'}),
+            'protection': frozenset({'cycles'}),
+            'external_positions': frozenset({'external_positions'}),
+            'blocks': frozenset({'blocks'}),
+            'commands': frozenset({'commands'}),
+        }
+        markets_updated = changed_domains is None or 'markets' in changed_domains
         for name, (_, fields) in TABLES.items():
+            required = table_domains.get(name)
+            if changed_domains is not None and required is not None and not (changed_domains & required):
+                continue
             table = self.tables[name]
             rows = v['cycles'] if name == 'protection' else v.get(name, [])
-            resized = table.rowCount() != len(rows)
-            table.setRowCount(len(rows))
-            for i,row in enumerate(rows):
-                for j, key in enumerate(fields):
-                    value = row.get(key)
-                    label = display_cell(key, value)
-                    item = table.item(i, j) if self._runtime_mode else None
-                    if item is None:
-                        item = QTableWidgetItem(label)
-                        item.setToolTip(str(value))
-                        table.setItem(i, j, item)
-                        resized = True
-                    else:
-                        if item.text() != label:
-                            item.setText(label)
-                        if item.toolTip() != str(value):
+            updates_enabled = table.updatesEnabled()
+            blocked = table.blockSignals(True)
+            table.setUpdatesEnabled(False)
+            try:
+                resized = table.rowCount() != len(rows)
+                if resized:
+                    table.setRowCount(len(rows))
+                for i,row in enumerate(rows):
+                    for j, key in enumerate(fields):
+                        value = row.get(key)
+                        label = display_cell(key, value)
+                        item = table.item(i, j) if self._runtime_mode else None
+                        if item is None:
+                            item = QTableWidgetItem(label)
                             item.setToolTip(str(value))
-            if resized:
-                table.resizeColumnsToContents()
-                for column in range(table.columnCount()):
-                    table.setColumnWidth(column, min(260, table.columnWidth(column)))
-        self.filter_markets()
+                            table.setItem(i, j, item)
+                            resized = True
+                        else:
+                            if item.text() != label:
+                                item.setText(label)
+                            if item.toolTip() != str(value):
+                                item.setToolTip(str(value))
+                if resized:
+                    table.resizeColumnsToContents()
+                    for column in range(table.columnCount()):
+                        table.setColumnWidth(column, min(260, table.columnWidth(column)))
+            finally:
+                table.setUpdatesEnabled(updates_enabled)
+                table.blockSignals(blocked)
+        if markets_updated:
+            self.filter_markets()
         self.command_buttons['arm'].setText('启动策略 (F5)')
         self.pause_button.setText('停止策略 (F6)')
         self.command_buttons['arm'].setToolTip(v['configuration'].get('strategy_stop_wait') or
             ('等待原停止指令的撤单结果' if v['configuration'].get('stop_cancel_pending') else ''))
-        self._render_position_details(v)
-        self.dashboard.render(v)
+        if changed_domains is None or 'cycles' in changed_domains or 'base' in changed_domains:
+            self._render_position_details(v)
+        self.dashboard.render(v, changed_domains=changed_domains)
         if not self._stale:
             self._sounds.observe(v)
         history_notice = ('历史列表已限量显示，省略 ' +

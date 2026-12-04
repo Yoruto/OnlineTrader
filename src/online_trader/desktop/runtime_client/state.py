@@ -12,6 +12,29 @@ OWNER_RECHECK_OPERATIONS = frozenset({
     'MANUAL_CLOSE', 'MANUAL_CLOSE_ALL', 'FLATTEN_THEN_STOP', 'REQUEST_RECONCILIATION',
 })
 
+ALL_VIEW_DOMAINS: frozenset[str] = frozenset({
+    'markets',
+    'orders',
+    'trades',
+    'cycles',
+    'blocks',
+    'commands',
+    'connection',
+    'configuration',
+    'account_metrics',
+    'entry_authority',
+    'entry_policies',
+    'capabilities',
+    'diagnostics',
+    'algorithm_execution',
+    'minute_bars',
+    'external_positions',
+    'truncated',
+    'runtime_mode',
+    'strategy_intent',
+    'base',
+})
+
 
 
 class ClientConnectionState(StrEnum):
@@ -92,6 +115,7 @@ class ClientStateStore(QObject):
         self.published_ns = None
         self.ui = UiState()
         self.pending = {}
+        self.last_changed_domains: frozenset[str] = frozenset()
 
     def set_connection(self, state, reason=''):
         state = ClientConnectionState(state)
@@ -119,15 +143,29 @@ class ClientStateStore(QObject):
             if previous['kernel_boot_id'] != boot_id:
                 previous_boot = previous['kernel_boot_id']
         old = self.runtime
+        prev_connection = self.connection_state
         self.runtime = _freeze(state)
         self.cursor = _freeze(cursor)
         self.published_ns = published_ns
+        if old is None or prev_connection != ClientConnectionState.READY or previous_boot is not None:
+            self.last_changed_domains = ALL_VIEW_DOMAINS
+        else:
+            old_view = old['view']
+            new_view = self.runtime['view']
+            changed_keys = {
+                key
+                for key in ALL_VIEW_DOMAINS
+                if key != 'base' and old_view.get(key) != new_view.get(key)
+            }
+            if old.get('base') != self.runtime.get('base'):
+                changed_keys.add('base')
+            self.last_changed_domains = frozenset(changed_keys)
         self.ui.select_account(account_key)
         self.set_connection(ClientConnectionState.READY)
         if previous_boot is not None:
             self.owner_boot_changed.emit(previous_boot, boot_id)
         self.runtime_changed.emit(self.runtime)
-        changed = lambda key: old is None or old['view'].get(key) != state['view'].get(key)
+        changed = lambda key: old is None or old['view'].get(key) != self.runtime['view'].get(key)
         for key, signal in (
                 ('markets', self.markets_changed), ('orders', self.orders_changed),
                 ('trades', self.trades_changed), ('cycles', self.positions_changed),

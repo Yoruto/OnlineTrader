@@ -37,6 +37,8 @@ def populate(grid: QTableWidget, rows: Iterable[Sequence[object]]) -> None:
                 break
     if not changed:
         return
+    scrollbar = grid.verticalScrollBar()
+    scroll_pos = scrollbar.value()
     updates = grid.updatesEnabled()
     blocked = grid.blockSignals(True)
     grid.setUpdatesEnabled(False)
@@ -68,13 +70,22 @@ def populate(grid: QTableWidget, rows: Iterable[Sequence[object]]) -> None:
     finally:
         grid.setUpdatesEnabled(updates)
         grid.blockSignals(blocked)
+    scrollbar.setValue(min(scroll_pos, scrollbar.maximum()))
     if updates:
         grid.viewport().update()
 
 
-def fill_selectable(grid: QTableWidget, rows: Iterable[Sequence[object]], keys: Sequence[object]) -> None:
+def fill_selectable(
+    grid: QTableWidget,
+    rows: Iterable[Sequence[object]],
+    keys: Sequence[object],
+    *,
+    fallback_first: bool = True,
+) -> None:
     current = grid.item(grid.currentRow(), 0)
     selected = current.data(Qt.UserRole) if current is not None else None
+    scrollbar = grid.verticalScrollBar()
+    scroll_pos = scrollbar.value()
     blocked = grid.blockSignals(True)
     model = grid.model()
     try:
@@ -89,8 +100,16 @@ def fill_selectable(grid: QTableWidget, rows: Iterable[Sequence[object]], keys: 
             if model is not None:
                 model.blockSignals(model_blocked)
         if keys:
-            row = keys.index(selected) if selected in keys else 0
-            if grid.currentRow() != row or grid.currentColumn() != 0:
-                grid.setCurrentCell(row, 0)
+            if selected in keys:
+                row = keys.index(selected)
+                if grid.currentRow() != row or grid.currentColumn() != 0:
+                    grid.setCurrentCell(row, 0)
+            elif fallback_first:
+                if grid.currentRow() != 0 or grid.currentColumn() != 0:
+                    grid.setCurrentCell(0, 0)
+            else:
+                grid.clearSelection()
+                grid.setCurrentCell(-1, -1)
     finally:
         grid.blockSignals(blocked)
+        scrollbar.setValue(min(scroll_pos, scrollbar.maximum()))

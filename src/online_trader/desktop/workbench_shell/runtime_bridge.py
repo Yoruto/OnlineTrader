@@ -328,7 +328,11 @@ class WorkbenchRuntimeBridge:
                 )
                 host._diagnostic_snapshot_signature = signature
                 host._diagnostic_snapshot_summary_ns = now_ns
-        host._runtime_updated({'action': 'refresh', 'value': value})
+        host._runtime_updated({
+            'action': 'refresh',
+            'value': value,
+            'changed_domains': host._runtime_client_store.last_changed_domains,
+        })
 
     def runtime_client_connection_changed(self, state: str, reason: str) -> None:
         host = self._host
@@ -920,22 +924,35 @@ class WorkbenchRuntimeBridge:
                 host.home_feedback = host.home_issue = ''
                 host.monitor_diagnostics = None
                 host._diagnostic_write_failed = False
-            selected = (
-                host._selected_identities()
-                if host._boot == value['view']['kernel_boot_id']
+            changed_domains = result.get('changed_domains')
+            was_stale = host._stale
+            same_identity = (
+                host._boot == value['view']['kernel_boot_id']
                 and host.view is not None
                 and host.view['account_key'] == value['view']['account_key']
-                else {}
             )
-            host._last_account_record = next(row for row in value['base']['records'] if row['record_type'] == 'ACCOUNT')
-            host._apply_status_snapshot_result(
-                {'action': 'snapshot', 'value': value['base'], 'metadata': value['metadata']},
+            if not same_identity or was_stale:
+                changed_domains = None
+            need_selection = changed_domains is None or bool(
+                changed_domains & {'cycles', 'markets', 'external_positions', 'base'}
             )
-            host._base_cycle_ids = [r['record_id'] for r in value['base']['records'] if r['record_type'] == 'CYCLE']
+            selected = host._selected_identities() if same_identity and need_selection else {}
+            if changed_domains is None or 'base' in changed_domains:
+                host._last_account_record = next(
+                    row for row in value['base']['records'] if row['record_type'] == 'ACCOUNT'
+                )
+                host._apply_status_snapshot_result(
+                    {'action': 'snapshot', 'value': value['base'], 'metadata': value['metadata']},
+                )
+                host._base_cycle_ids = [
+                    r['record_id'] for r in value['base']['records'] if r['record_type'] == 'CYCLE'
+                ]
             host.view = value['view']
             host._boot = host.view['kernel_boot_id']
             host.snapshot_published_ns = value.get('published_ns')
             host._stale = host.published_snapshot_expired()
+            if host._stale != was_stale:
+                changed_domains = None
             connection = host.view['connection']
             launch = host._recovery_launch
             if (launch is not None and host._boot != launch[0] and host.view['account_key'] == launch[1]
@@ -966,8 +983,10 @@ class WorkbenchRuntimeBridge:
                 )
                 if receipt:
                     host._show_receipt(receipt)
-            host.render_view()
-            host._restore_selection(selected)
+                    changed_domains = None
+            host.render_view(changed_domains=changed_domains)
+            if need_selection:
+                host._restore_selection(selected)
         elif result['action'] == 'close_positions':
             host._close_positions_result = (host._worker.args, result['value'])
         elif result['action'] == 'recover':
