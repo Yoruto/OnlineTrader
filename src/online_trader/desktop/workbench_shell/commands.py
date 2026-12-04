@@ -152,6 +152,35 @@ class WorkbenchCommandsCoordinator:
             and host.view.get('configuration', {}).get('execution_core') == 'DSV_TARGET_EXECUTION'
         )
 
+    def _base_projection_records(self) -> Sequence[Mapping[str, Any]] | None:
+        """Read the current base projection records for Standalone or legacy views."""
+        host = self._host
+        store = getattr(host, '_runtime_client_store', None)
+        runtime = None if store is None else getattr(store, 'runtime', None)
+        if isinstance(runtime, Mapping):
+            runtime_view = runtime.get('view')
+            identity_matches = (
+                host.view is None
+                or not isinstance(runtime_view, Mapping)
+                or (
+                    runtime_view.get('account_key') == host.view.get('account_key')
+                    and runtime_view.get('kernel_boot_id') == host.view.get('kernel_boot_id')
+                )
+            )
+            if identity_matches:
+                base = runtime.get('base')
+                if isinstance(base, Mapping):
+                    records = base.get('records')
+                    if isinstance(records, (list, tuple)):
+                        return records
+        if host.view is not None:
+            status_projection = host.view.get('status_projection')
+            if isinstance(status_projection, Mapping):
+                records = status_projection.get('records')
+                if isinstance(records, (list, tuple)):
+                    return records
+        return None
+
     def cycle_target_revision(self, row: Mapping[str, Any]) -> str | None:
         host = self._host
         rev = row.get('plan_revision')
@@ -164,7 +193,7 @@ class WorkbenchCommandsCoordinator:
                     rev = item['plan_revision']
                     break
             if rev is None:
-                records = (host.view.get('status_projection') or {}).get('records', ())
+                records = self._base_projection_records() or ()
                 for rec in records:
                     if rec.get('record_type') == 'CYCLE' and rec.get('position_cycle_id') == cid:
                         rev = rec.get('plan_revision')
@@ -192,7 +221,7 @@ class WorkbenchCommandsCoordinator:
     def close_selected(self) -> None:
         host = self._host
         if host.view is not None and host.view.get('detail_unavailable'):
-            host._request_close_positions()
+            host._action(host._request_close_positions)
             return
 
         def action() -> None:
@@ -255,7 +284,9 @@ class WorkbenchCommandsCoordinator:
     def request_close_positions(self, *, after: str | None = None, bulk: bool = False) -> None:
         host = self._host
         if host._runtime_command_bus is not None and host.view is not None:
-            records = (host.view.get('status_projection') or {}).get('records', ())
+            records = self._base_projection_records()
+            if records is None:
+                raise TraderError('E_NOT_READY', '当前无法读取自有持仓基线记录，请稍候重试或使用平仓后停开。')
             rows = sorted(
                 (
                     {

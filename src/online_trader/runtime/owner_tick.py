@@ -39,6 +39,21 @@ def _record_diag_event(diagnostic_sink, *args, **kwargs):
         pass
 
 
+def _owner_health(owner):
+    """Read scalar health/authority fields without full state deep-copy when available."""
+    reader = getattr(owner, "health_summary", None)
+    if callable(reader):
+        return reader()
+    return owner.snapshot()
+
+
+def _offer_history(history_writer, snapshot, *, priority=False, sync_token=None):
+    try:
+        return history_writer.offer(snapshot, priority=priority, sync_token=sync_token)
+    except TypeError:
+        return history_writer.offer(snapshot)
+
+
 def _try_write_runtime_file(
     payload_bytes,
     path,
@@ -199,7 +214,7 @@ def execute_owner_tick(
     if callable(setter):
         setter(bool(loop_state.get('initial_start_pending')))
     pumper = getattr(owner, "pump_fault_hold", None)
-    cur_state = owner.snapshot()
+    cur_state = _owner_health(owner)
     if (
         callable(pumper)
         and cur_state.get("owner_fault_code")
@@ -230,7 +245,7 @@ def execute_owner_tick(
         receipt = owner.step(trading_day=current_trading_day, complete=is_complete)
         loop_state["consecutive_persistent_faults"] = 0
         loop_state["fault_retry_at"] = 0.0
-        state = owner.snapshot()
+        state = _owner_health(owner)
         if loop_state.get("initial_start_pending"):
             expected_gen = loop_state.get("initial_arm_generation", 0)
             if (
@@ -242,7 +257,7 @@ def execute_owner_tick(
             elif state["synchronized"] and not state.get("owner_fault_code"):
                 owner.start_confirmed()
                 loop_state["initial_start_pending"] = False
-                state = owner.snapshot()
+                state = _owner_health(owner)
         if callable(setter):
             setter(bool(loop_state.get("initial_start_pending")))
         now = time.monotonic()
@@ -250,18 +265,57 @@ def execute_owner_tick(
             callable(getattr(owner, "consume_history_sync_request", None))
             and owner.consume_history_sync_request()
         )
-        scheduled_slot = _scheduled_history_slot(loop_state)
-        if history_writer is not None and (
-            sync_requested
-            or scheduled_slot is not None
-            or now - loop_state.get("last_history_capture", 0.0) >= 10
-        ):
-            snapshot = owner.native_account_snapshot()
+        sync_checker = (
+            getattr(history_writer, "has_completed_sync", None)
+            if history_writer is not None else None
+        )
+        pending_slot = loop_state.get("pending_scheduled_slot")
+        if pending_slot is not None and callable(sync_checker) and sync_checker(pending_slot):
+            loop_state.setdefault("daily_history_sync_done", set()).add(pending_slot)
+            loop_state.pop("pending_scheduled_slot", None)
+            loop_state.pop("pending_scheduled_attempts", None)
+            pending_slot = None
+        if pending_slot is None:
+            scheduled_slot = _scheduled_history_slot(loop_state)
+            if scheduled_slot is not None:
+                loop_state["pending_scheduled_slot"] = scheduled_slot
+                loop_state["pending_scheduled_attempts"] = 0
+                pending_slot = scheduled_slot
+        last_capture = loop_state.get("last_history_capture", 0.0)
+        periodic_due = now - last_capture >= 10
+        scheduled_due = (
+            pending_slot is not None
+            and (loop_state.get("pending_scheduled_attempts", 0) == 0 or periodic_due)
+        )
+        if history_writer is not None and (sync_requested or scheduled_due or periodic_due):
+            if sync_requested or scheduled_due:
+                snapshot = owner.native_account_snapshot()
+            else:
+                reusable = getattr(owner, "reusable_account_snapshot", None)
+                snapshot = (
+                    reusable(max_age_seconds=5.0)
+                    if callable(reusable) else owner.native_account_snapshot()
+                )
             if snapshot is not None:
-                history_writer.offer(snapshot)
+                if scheduled_due:
+                    _offer_history(history_writer, snapshot, priority=True, sync_token=pending_slot)
+                    attempts = loop_state.get("pending_scheduled_attempts", 0) + 1
+                    loop_state["pending_scheduled_attempts"] = attempts
+                    if not callable(sync_checker) or attempts >= 6:
+                        if not callable(sync_checker):
+                            loop_state.setdefault("daily_history_sync_done", set()).add(pending_slot)
+                        loop_state.pop("pending_scheduled_slot", None)
+                        loop_state.pop("pending_scheduled_attempts", None)
+                elif sync_requested:
+                    _offer_history(
+                        history_writer,
+                        snapshot,
+                        priority=True,
+                        sync_token=f"manual-{time.monotonic_ns()}",
+                    )
+                else:
+                    _offer_history(history_writer, snapshot, priority=False)
                 loop_state["last_history_capture"] = now
-                if scheduled_slot is not None:
-                    loop_state.setdefault("daily_history_sync_done", set()).add(scheduled_slot)
     except Exception as error:
         category = classify_owner_tick_error(
             error, storage_failed=bool(getattr(owner.session, "_failed", False))
@@ -273,7 +327,7 @@ def execute_owner_tick(
             loop_state["initial_start_pending"] = False
         code = getattr(error, "code", "E_DSV_SDK_RUNTIME")
         detail = str(error)[:240]
-        prior_state = owner.snapshot()
+        prior_state = _owner_health(owner)
         already_disarmed = bool(
             disarm
             and not prior_state.get("synchronized")
@@ -307,7 +361,7 @@ def execute_owner_tick(
                     priority="LOW",
                     payload={"authority_effect": "NONE", "exception_type": type(aux_error).__name__},
                 )
-        state = owner.snapshot()
+        state = _owner_health(owner)
         if market_diagnostics is not None:
             now_ns = time.monotonic_ns()
             market_diagnostics.observe_tick(

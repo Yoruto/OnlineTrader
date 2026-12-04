@@ -199,7 +199,7 @@ class WorkbenchLayout:
         self.equity_display = EquityPanel(
             window, get_view=lambda: self.rendered_view, daily_rows=self.account_history.equity_daily,
         )
-        self.add_page(self.order_sections, '对账与报表', self.reports_page, scroll=True)
+        self.reports_tab = self.add_page(self.order_sections, '对账与报表', self.reports_page, scroll=True)
         self.manual = ManualTradingPanel(
             actions=ManualTradeActions(
                 open_order=lambda code, direction, qty, price: window.submit_manual(code, direction, qty, price),
@@ -279,7 +279,7 @@ class WorkbenchLayout:
         self.accounts = AccountSettingsPanel(settings=self.settings, get_picker_state=window.account_picker_state)
         self.account_tab = self.add_page(self.account_sections, '账户', self.account_page, scroll=True)
         self.add_page(self.account_sections, '系统设置', self.system_page, scroll=True)
-        self.add_page(self.account_sections, '品种信息', self.instruments_page, scroll=True)
+        self.instruments_tab = self.add_page(self.account_sections, '品种信息', self.instruments_page, scroll=True)
         if window.update_controller is not None:
             self.update_tab = self.add_page(self.account_sections, '软件更新', self.update_page, scroll=True)
         self.parameters.render_parameters(self.parameters.profile)
@@ -292,10 +292,15 @@ class WorkbenchLayout:
         self.apply_font(self.accounts.font_size.value())
         if self.settings.value('template_directory','',str):
             self.parameters.parameter_dialog()
+        self._dirty_pages: set[str] = set()
         self.tabs.currentChanged.connect(self.page_changed)
         self._last_tab_widget = self.tabs.currentWidget()
+        self.home_sections.currentChanged.connect(self._flush_dirty_visible_pages)
+        self.order_sections.currentChanged.connect(self._flush_dirty_visible_pages)
         self.parameter_sections.currentChanged.connect(self._parameter_section_changed)
+        self.parameter_sections.currentChanged.connect(self._flush_dirty_visible_pages)
         self.diagnostic_sections.currentChanged.connect(self.diagnostics.schedule_update)
+        self.account_sections.currentChanged.connect(self._flush_dirty_visible_pages)
         self.render_home()
         self.workspace_clock = QLabel()
         self.connection_recovery_label = QLabel()
@@ -514,6 +519,56 @@ class WorkbenchLayout:
     def _run_symbol_dialog_edit[T](self, action: Callable[[SettingsDialog], T]) -> T:
         return self.parameters.run_symbol_dialog_edit(action)
 
+    def _is_page_active(self, page: QWidget) -> bool:
+        current_section = self.tabs.currentWidget()
+        sub_tabs = self.sections.get(current_section)
+        if sub_tabs is not None:
+            return sub_tabs.currentWidget() is page
+        return current_section is page
+
+    def _flush_dirty_visible_pages(self, *_args: object) -> None:
+        view = self.rendered_view
+        if view is None or not self._dirty_pages:
+            return
+        codes = view['configuration'].get('scoped_contracts') or list(self.names)
+        markets = {item['contract_id']: item for item in view['markets']}
+        monitor = view['configuration'].get('strategy_monitor')
+        if 'market_feed' in self._dirty_pages and self._is_page_active(self.monitor_tab):
+            mf_panel = getattr(self, 'market_feed_panel', None)
+            if mf_panel is not None:
+                mf_panel.apply_view(view, stale=bool(self.window.projection_stale))
+            self._dirty_pages.discard('market_feed')
+        if 'strategy_monitor' in self._dirty_pages and self._is_page_active(self.monitor_tab):
+            self.render_strategy_monitor(monitor)
+            self._dirty_pages.discard('strategy_monitor')
+        if 'equity' in self._dirty_pages and self._is_page_active(self.reports_tab):
+            self.equity_display.render_equity_chart()
+            self._dirty_pages.discard('equity')
+        if 'manual' in self._dirty_pages and self._is_page_active(self.manual_tab):
+            self.manual.render_manual()
+            self._dirty_pages.discard('manual')
+        if 'rollover' in self._dirty_pages and self._is_page_active(self.symbol_tab):
+            self.parameters.render_rollover_status(markets)
+            self._dirty_pages.discard('rollover')
+        if 'algo' in self._dirty_pages and self._is_page_active(self.algo_execution_tab):
+            algo_panel = self.parameters.algo_execution_panel
+            if algo_panel is not None:
+                algo_panel.apply_runtime_status(view.get('algorithm_execution'), contracts=codes)
+            self._dirty_pages.discard('algo')
+        if 'instruments' in self._dirty_pages and self._is_page_active(self.instruments_tab):
+            all_quote_codes = dict.fromkeys((*codes, *self.names, *markets))
+            quote_states = market_quote_states(markets, all_quote_codes, monitor or {})
+            self.session_hours.render(active=view.get('configuration', {}).get('schedule_display'), names=self.names)
+            populate(self.instrument_grid, [[
+                self.names.get(code, code), code, markets.get(code, {}).get('trading_day', '—'),
+                display_value(markets.get(code, {}).get('last')), quote_states[code],
+            ] for code in codes])
+            rule_markets = self.quote_reference | {
+                code: market for code, market in markets.items() if market.get('fresh') or code not in self.quote_reference
+            }
+            self.instrument_rules.set_markets({code: self.names.get(code, code) for code in codes}, rule_markets)
+            self._dirty_pages.discard('instruments')
+
     def page_changed(self, _):
         previous = getattr(self, '_last_tab_widget', None)
         current = self.tabs.currentWidget()
@@ -522,6 +577,7 @@ class WorkbenchLayout:
             self.parameters.sync_draft(update_calculator=True)
         self.window.notice_label.setVisible(current is not self.home_tab)
         self.diagnostics.schedule_update()
+        self._flush_dirty_visible_pages()
 
     def show_details(self, page):
         for section, tabs in self.sections.items():
@@ -1588,12 +1644,13 @@ class WorkbenchLayout:
         owner = view['account_key']
         if owner != self._projection_account:
             changed_domains = None
+            self._dirty_pages.clear()
         dirty = lambda *domains: changed_domains is None or bool(changed_domains.intersection(domains))
+        defer_hidden = changed_domains is not None
 
-        if dirty('configuration'):
+        if dirty('config_profile'):
             self.parameters.sync_runtime_profile(view)
-            self.session_hours.render(active=view.get('configuration', {}).get('schedule_display'), names=self.names)
-        if dirty('orders', 'trades', 'configuration', 'account_metrics') or (
+        if dirty('orders', 'trades', 'config_profile', 'account_metrics') or (
             self.orders._binding != (view['account_key'], view['kernel_boot_id'])
         ):
             contracts = dict.fromkeys((
@@ -1606,17 +1663,21 @@ class WorkbenchLayout:
                 contracts=contracts,
                 trading_day=self.current_trading_day(view),
             )
-        if dirty('connection', 'configuration', 'account_metrics', 'base', 'entry_authority'):
+        if dirty('connection', 'config_profile', 'config_strategy_monitor', 'account_metrics', 'base', 'entry_authority', 'truncated'):
             self.manual.apply_context(
                 view,
                 connection_text=self.window.connection_detail.text(),
                 funds_text=self.window.funds_label.text(),
             )
         markets = {item['contract_id']: item for item in view['markets']}
-        if dirty('markets', 'configuration'):
-            self.parameters.render_rollover_status(markets)
+        if dirty('markets', 'config_profile'):
+            if defer_hidden and not self._is_page_active(self.symbol_tab):
+                self._dirty_pages.add('rollover')
+            else:
+                self.parameters.render_rollover_status(markets)
+                self._dirty_pages.discard('rollover')
         codes = view['configuration'].get('scoped_contracts') or list(self.names)
-        if self.market_overview.candles_visible and dirty('configuration'):
+        if self.market_overview.candles_visible and dirty('config_profile'):
             self.market_overview.replace_chart_contracts(codes)
         if owner != self._projection_account:
             self._projection_account = owner
@@ -1635,11 +1696,22 @@ class WorkbenchLayout:
         if dirty('base', 'account_metrics', 'connection'):
             self.connection_monitor.render_funds(account, view)
         algo_panel = self.parameters.algo_execution_panel
-        if algo_panel is not None and dirty('algorithm_execution', 'configuration'):
-            algo_panel.apply_runtime_status(view.get('algorithm_execution'), contracts=codes)
+        if algo_panel is not None and dirty('algorithm_execution', 'config_profile'):
+            if defer_hidden and not self._is_page_active(self.algo_execution_tab):
+                self._dirty_pages.add('algo')
+            else:
+                algo_panel.apply_runtime_status(view.get('algorithm_execution'), contracts=codes)
+                self._dirty_pages.discard('algo')
         mf_panel = getattr(self, 'market_feed_panel', None)
-        if mf_panel is not None and (dirty('configuration', 'markets', 'connection') or self.window.projection_stale):
-            mf_panel.apply_view(view, stale=bool(self.window.projection_stale))
+        if mf_panel is not None and (
+            dirty('market_feed', 'config_market_health', 'config_profile', 'markets', 'connection')
+            or self.window.projection_stale
+        ):
+            if defer_hidden and not self._is_page_active(self.monitor_tab):
+                self._dirty_pages.add('market_feed')
+            else:
+                mf_panel.apply_view(view, stale=bool(self.window.projection_stale))
+                self._dirty_pages.discard('market_feed')
 
         monitor = view['configuration'].get('strategy_monitor')
         all_quote_codes = dict.fromkeys((*codes, *self.names, *markets))
@@ -1654,8 +1726,12 @@ class WorkbenchLayout:
         )
         if dirty('base', 'account_metrics', 'connection'):
             self.equity_display.record_balance(account, view)
-            self.equity_display.render_equity_chart()
-        if self.market_overview.candles_visible and dirty('minute_bars', 'configuration'):
+            if defer_hidden and not self._is_page_active(self.reports_tab):
+                self._dirty_pages.add('equity')
+            else:
+                self.equity_display.render_equity_chart()
+                self._dirty_pages.discard('equity')
+        if self.market_overview.candles_visible and dirty('minute_bars', 'config_strategy_monitor', 'config_profile'):
             self.market_overview.show_native_bars(
                 view.get('minute_bars', {}) | view['configuration'].get('native_minute_bars', {})
             )
@@ -1713,17 +1789,38 @@ class WorkbenchLayout:
             self.connection_monitor.render_market_states(
                 waiting=waiting, blocked=blocked, pending=pending, quote_states=quote_states, codes=codes,
             )
-        if dirty('configuration', 'markets'):
-            self.render_strategy_monitor(monitor)
-        if dirty('markets', 'configuration'):
-            populate(self.instrument_grid,[[self.names.get(code,code),code,markets.get(code,{}).get('trading_day','—'),
-                 display_value(markets.get(code,{}).get('last')),quote_states[code]] for code in codes])
-            rule_markets = self.quote_reference | {code:market for code,market in markets.items() if market.get('fresh') or code not in self.quote_reference}
-            self.instrument_rules.set_markets({code:self.names.get(code,code) for code in codes}, rule_markets)
-        if dirty('orders', 'trades', 'cycles', 'account_metrics'):
+        if dirty('config_strategy_monitor', 'markets'):
+            if defer_hidden and not self._is_page_active(self.monitor_tab):
+                self._dirty_pages.add('strategy_monitor')
+            else:
+                self.render_strategy_monitor(monitor)
+                self._dirty_pages.discard('strategy_monitor')
+        if dirty('markets', 'config_profile', 'config_schedule'):
+            if defer_hidden and not self._is_page_active(self.instruments_tab):
+                self._dirty_pages.add('instruments')
+            else:
+                if dirty('config_schedule', 'config_profile'):
+                    self.session_hours.render(
+                        active=view.get('configuration', {}).get('schedule_display'), names=self.names,
+                    )
+                if dirty('markets', 'config_profile'):
+                    populate(self.instrument_grid, [[
+                        self.names.get(code, code), code, markets.get(code, {}).get('trading_day', '—'),
+                        display_value(markets.get(code, {}).get('last')), quote_states[code],
+                    ] for code in codes])
+                    rule_markets = self.quote_reference | {
+                        code: market for code, market in markets.items() if market.get('fresh') or code not in self.quote_reference
+                    }
+                    self.instrument_rules.set_markets({code: self.names.get(code, code) for code in codes}, rule_markets)
+                self._dirty_pages.discard('instruments')
+        if dirty('orders', 'trades', 'cycles', 'account_metrics', 'truncated'):
             self.manual.render_tables(view)
-        if dirty('markets', 'account_metrics', 'connection', 'entry_authority', 'configuration'):
-            self.manual.render_manual()
+        if dirty('markets', 'account_metrics', 'connection', 'entry_authority', 'config_profile', 'config_strategy_monitor'):
+            if defer_hidden and not self._is_page_active(self.manual_tab):
+                self._dirty_pages.add('manual')
+            else:
+                self.manual.render_manual()
+                self._dirty_pages.discard('manual')
         state = (view['kernel_boot_id'],view['entry_authority'],view['connection']['fault'],view['connection']['synchronized'])
         if state != self.last_state:
             self.last_state = state

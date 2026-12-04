@@ -223,9 +223,7 @@ class PipeConnection:
     def closed(self) -> bool:
         return self._closed
 
-    def send(self, message: dict, *, timeout: float = 5.0) -> None:
-        self._validator(message)
-        frame = encode_frame(message)
+    def _write_frame(self, frame: bytes, *, timeout: float) -> None:
         deadline = _deadline(timeout)
         with self._send_lock:
             if self._closed:
@@ -240,6 +238,14 @@ class PipeConnection:
             except TraderError:
                 self.close()
                 raise
+
+    def send(self, message: dict, *, timeout: float = 5.0) -> None:
+        self._validator(message)
+        frame = encode_frame(message)
+        self._write_frame(frame, timeout=timeout)
+
+    def send_preencoded(self, frame: bytes, *, timeout: float = 5.0) -> None:
+        self._write_frame(frame, timeout=timeout)
 
     def recv(self, *, timeout: float = 5.0) -> dict:
         deadline = _deadline(timeout)

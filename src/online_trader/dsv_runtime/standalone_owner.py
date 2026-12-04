@@ -12,6 +12,7 @@ from importlib.metadata import PackageNotFoundError, version
 import inspect
 import logging
 from threading import Event
+import time
 
 from online_trader.configuration.dsv import DsvProfile
 from online_trader.contracts.codec import content_hash, payload_hash
@@ -218,6 +219,7 @@ class StandaloneDsvOwner:
         self._pending = []
         self._command_receipts = {}
         self._latest_account_snapshot = None
+        self._last_non_trading_account_capture = None
         self._latest_decisions = {}
         self.run_directory = None
         self._projection_seq = 1
@@ -251,8 +253,7 @@ class StandaloneDsvOwner:
 
     @property
     def revisions(self):
-        state = self.snapshot()
-        revision = str(max(1, int(state.get('sequence') or 0)))
+        revision = str(self.durable_sequence())
         return {'state_revision': revision, 'risk_revision': revision,
                 'config_revision': self.configuration_revision,
                 'authority_revision': revision}
@@ -267,6 +268,44 @@ class StandaloneDsvOwner:
 
     def _check_owner(self):
         self.session._check_owner()
+
+    def durable_sequence(self) -> int:
+        """Return the current Journal durable sequence without copying state."""
+        self._check_owner()
+        return max(1, int(self.session._state.get('sequence') or 0))
+
+    def projection_sequence(self) -> int:
+        """Return the current Workbench projection sequence without copying state."""
+        self._check_owner()
+        return max(1, int(self._projection_seq or self.session._state.get('sequence') or 0))
+
+    def health_summary(self) -> dict:
+        """Return immutable scalar health/authority fields without deep-copying session state."""
+        self._check_owner()
+        raw = self.session._state
+        symbols = raw.get('symbols') or {}
+        sync_pending_map = raw.get('sync_pending_by_contract') or {}
+        all_contracts_isolated = bool(symbols) and all(
+            contract in sync_pending_map for contract in symbols
+        )
+        synchronized = bool(raw.get('synchronized'))
+        fault_code = raw.get('owner_fault_code')
+        ready = (
+            synchronized
+            and not all_contracts_isolated
+            and not bool(raw.get('clock_recovery_required'))
+            and not fault_code
+        )
+        return {
+            'synchronized': synchronized,
+            'running': bool(raw.get('running')),
+            'owner_fault_code': fault_code,
+            'storage_failed': bool(getattr(self.session, '_failed', False)),
+            'trading_day': raw.get('trading_day'),
+            'sequence': max(1, int(raw.get('sequence') or 0)),
+            'projection_seq': self._projection_seq,
+            'kernel_state': 'READY' if ready else 'RECONCILING',
+        }
 
     def set_initial_start_pending(self, pending):
         self.has_start_pending = bool(pending)
@@ -405,6 +444,8 @@ class StandaloneDsvOwner:
                 profile=profile_record,
                 configuration_revision=configuration_revision,
                 projection_inputs=projection_inputs,
+                base_projection=base,
+                embed_status_projection=False,
             )
             return base, view
         return complete
@@ -437,7 +478,31 @@ class StandaloneDsvOwner:
         self._latest_account_snapshot = copy.deepcopy({
             key: snapshot[key] for key in ('trading_day', 'source_epoch', 'funds')
         })
+        self._last_non_trading_account_capture = (
+            snapshot,
+            time.monotonic(),
+            self.account_key,
+            snapshot.get('source_epoch'),
+        )
         return snapshot
+
+    def reusable_account_snapshot(self, *, max_age_seconds: float = 5.0):
+        """Return a recent non-trading broker account snapshot when identity, epoch, and age match."""
+        self._check_owner()
+        if (not self.connection.broker_connected or self.connection.read_only
+                or not self.connection.complete()):
+            return None
+        cached = self._last_non_trading_account_capture
+        if cached is not None:
+            snapshot, captured_at, cached_account, cached_epoch = cached
+            current_epoch = getattr(self.connection, 'source_epoch', None)
+            if (
+                cached_account == self.account_key
+                and (current_epoch is None or cached_epoch == current_epoch)
+                and (time.monotonic() - captured_at) <= max_age_seconds
+            ):
+                return snapshot
+        return self.native_account_snapshot()
 
     def command(self, body):
         command = translate_workbench_command(
@@ -637,6 +702,7 @@ class StandaloneDsvOwner:
         return receipt
 
     def disconnect_for_error(self, reason, *, disarm=False, fault_code=None):
+        self._last_non_trading_account_capture = None
         receipt = self.session.disconnect(reason, disarm=disarm, fault_code=fault_code)
         if disarm:
             self._authority_generation += 1

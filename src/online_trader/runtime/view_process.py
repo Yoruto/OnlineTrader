@@ -376,14 +376,23 @@ def serve(pipe, account_key, root, ledger, history_cache):
             stopped.set()
 
     def read_owner():
+        last_published_ns = None
         while not stopped.is_set():
             try:
-                value = read_workbench_publication(pipe, account_key)
-                if value is not None:
+                value = read_workbench_publication(
+                    pipe, account_key, known_published_ns=last_published_ns,
+                )
+                if value is None:
+                    last_published_ns = None
+                elif value.get('unchanged'):
+                    pass
+                else:
+                    last_published_ns = value['published_ns']
                     if account_display is not None:
                         value = value | {'view': value['view'] | {'account_display': account_display}}
                     history.publish(value)
             except (OSError, TraderError, KeyError, TypeError, ValueError) as error:
+                last_published_ns = None
                 if log_suppressed(_LOG, 'view_process.read_owner', error):
                     _supervisor_log(
                         root,

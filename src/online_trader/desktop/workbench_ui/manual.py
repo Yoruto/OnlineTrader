@@ -280,7 +280,7 @@ class ManualTradingPanel:
         ]
 
     def refresh_manual_selection(self):
-        view = self._view or {}
+        view = self._get_current_view() or self._view or {}
         owned = [
             item
             for item in view.get('cycles', [])
@@ -330,10 +330,11 @@ class ManualTradingPanel:
         )
 
     def close_manual_position(self, quantity: int | None) -> None:
-        if not self._selection_is_current():
-            return
-        if (self._view or {}).get('detail_unavailable'):
+        current_view = self._get_current_view() or self._view
+        if (current_view or {}).get('detail_unavailable'):
             self._actions.close_positions()
+            return
+        if not self._selection_is_current():
             return
         selected = self.selected_manual_ids('cycles')
         if len(selected) == 1:

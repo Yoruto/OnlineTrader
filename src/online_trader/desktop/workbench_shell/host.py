@@ -86,6 +86,7 @@ class CommandsHost(Protocol):
     _boot: Any
     _control_notice: str | None
     _base_cycle_ids: list[str]
+    _runtime_client_store: Any
     _runtime_command_bus: Any
     _diagnostic_sink: Any
     _diagnostic_account_pseudonym: Any

@@ -149,13 +149,17 @@ class ViewHistory:
         self._history_bytes = 0
 
     def publish(self, value):
+        published_ns = value['published_ns']
+        with self._changed:
+            if published_ns <= self._published_ns:
+                return
         view = {key: row for key, row in value['view'].items() if key != 'status_projection'}
         state = {'base': value['base'], 'view': view}
         digest = content_hash(state)
         with self._changed:
-            if value['published_ns'] <= self._published_ns:
+            if published_ns <= self._published_ns:
                 return
-            self._published_ns = value['published_ns']
+            self._published_ns = published_ns
             if self._head is not None and self._head['digest'] == digest:
                 return
             if self._state is None or self._state['view']['kernel_boot_id'] != view['kernel_boot_id']:

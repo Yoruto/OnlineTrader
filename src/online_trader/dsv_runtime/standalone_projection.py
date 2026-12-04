@@ -262,7 +262,16 @@ def format_minute_chart_bars(raw_bars_by_code):
     return result
 
 
-def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, projection_inputs=None):
+def workbench_view(
+    snapshot,
+    *,
+    profile,
+    adapter=None,
+    configuration_revision,
+    projection_inputs=None,
+    base_projection=None,
+    embed_status_projection=True,
+):
     scope = snapshot['scope']
     boot = scope['runtime_boot_id']
     revision = str(max(1, int(snapshot.get('projection_seq') or snapshot.get('sequence') or 0)))
@@ -793,7 +802,9 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
             'trading_day': account_snapshot['trading_day'],
             'opening_orders': sum(row.get('target_count', 0) for row in snapshot['symbols'].values()),
         }
-    result['status_projection'] = projection_batch(snapshot)
+    base = projection_batch(snapshot) if base_projection is None else base_projection
+    if embed_status_projection:
+        result['status_projection'] = base
     history_omitted = {'cycles': 0, 'orders': 0, 'trades': 0, 'commands': 0, 'minute_bars': 0}
     active_children = {child for child, order in snapshot['orders'].items() if not execution_resolved(order)}
     if len(active_children) <= 512:
@@ -809,7 +820,7 @@ def workbench_view(snapshot, *, profile, adapter=None, configuration_revision, p
             result[name] = rows[-limit:]
     result['history_omitted'] = history_omitted
     result['history_truncated'] = any(history_omitted.values())
-    if len(canonical_bytes({'base': result['status_projection'], 'view': result})) > 950_000:
+    if len(canonical_bytes({'base': base, 'view': result})) > 950_000:
         result['truncated'] = True
         result['detail_unavailable'] = 'CURRENT_STATE_OVERSIZE'
         result['detail_omitted'] = {name: len(result.get(name, ())) for name in (

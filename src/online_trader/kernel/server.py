@@ -102,7 +102,13 @@ class ControlServer:
 
     def _boundary(self, snapshot=None):
         if self._target_owner:
-            state = self.kernel.snapshot() if snapshot is None else snapshot
+            if snapshot is None:
+                reader = getattr(self.kernel, 'projection_sequence', None)
+                if callable(reader):
+                    return str(reader())
+                state = self.kernel.snapshot()
+            else:
+                state = snapshot
             return str(max(1, int(state.get('projection_seq') or state.get('sequence') or 0)))
         return str(self.kernel._durable_seq if snapshot is None else snapshot['durable_seq'])
 
@@ -302,14 +308,22 @@ class ControlServer:
 
     def _heartbeat(self,peer):
         if peer.stream_key is None or not peer.stream_ready or peer.closed.is_set():return
-        snap=self.kernel._make_snapshot()
         boundary = self._boundary()
         high=self.streams.last_stream_seq(peer.stream_key)
+        if self._target_owner:
+            health_reader = getattr(self.kernel, 'health_summary', None)
+            if callable(health_reader):
+                kernel_state = health_reader()['kernel_state']
+            else:
+                kernel_state = self._projection(self.kernel.snapshot())["records"][0]["kernel_state"]
+        else:
+            snap=self.kernel._make_snapshot()
+            kernel_state = self._projection(snap)["records"][0]["kernel_state"]
         peer.enqueue(self._reply(peer,None,"Heartbeat",{"kernel_epoch":str(self.kernel.kernel_epoch),
             "business_advance_seq":str(self._last_progress_seq),"last_event_seq":boundary,
             "durable_seq":boundary,"last_stream_seq":str(high),
             "pending_transactions":len(self.kernel._pending),"critical_queue_depth":self._inbound.qsize(),
-            "kernel_state":self._projection(self.kernel.snapshot() if self._target_owner else snap)["records"][0]["kernel_state"],
+            "kernel_state":kernel_state,
             "last_progress_utc":self._last_progress_utc}))
         peer.last_heartbeat=time.monotonic()
 

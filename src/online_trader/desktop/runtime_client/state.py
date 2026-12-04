@@ -1,5 +1,6 @@
 """Versioned Runtime state and local UI state."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -21,12 +22,18 @@ ALL_VIEW_DOMAINS: frozenset[str] = frozenset({
     'commands',
     'connection',
     'configuration',
+    'config_profile',
+    'config_schedule',
+    'config_clock_health',
+    'config_market_health',
+    'config_strategy_monitor',
     'account_metrics',
     'entry_authority',
     'entry_policies',
     'capabilities',
     'diagnostics',
     'algorithm_execution',
+    'market_feed',
     'minute_bars',
     'external_positions',
     'truncated',
@@ -34,6 +41,57 @@ ALL_VIEW_DOMAINS: frozenset[str] = frozenset({
     'strategy_intent',
     'base',
 })
+
+_CONFIG_SCHEDULE_KEYS = frozenset({'schedule_display'})
+_CONFIG_CLOCK_HEALTH_KEYS = frozenset({'clock_health', 'strategy_diagnostics'})
+_CONFIG_MARKET_HEALTH_KEYS = frozenset({'market_health', 'age_filter_enabled', 'age_filter_disabled'})
+_CONFIG_STRATEGY_MONITOR_KEYS = frozenset({
+    'strategy_monitor',
+    'native_minute_bars',
+    'native_cancel_review',
+    'strategy_stop_requested',
+    'stop_cancel_pending',
+    'strategy_stop_wait',
+})
+_ALL_CONFIG_SUBDOMAINS = frozenset({
+    'config_profile',
+    'config_schedule',
+    'config_clock_health',
+    'config_market_health',
+    'config_strategy_monitor',
+})
+
+
+def _capabilities_business_equal(old_cap, new_cap) -> bool:
+    if old_cap == new_cap:
+        return True
+    if not isinstance(old_cap, Mapping) or not isinstance(new_cap, Mapping):
+        return False
+    old_business = {key: value for key, value in old_cap.items() if key != 'observed_at_utc'}
+    new_business = {key: value for key, value in new_cap.items() if key != 'observed_at_utc'}
+    return old_business == new_business
+
+
+def _configuration_changed_subdomains(old_cfg, new_cfg) -> set[str]:
+    if old_cfg == new_cfg:
+        return set()
+    if not isinstance(old_cfg, Mapping) or not isinstance(new_cfg, Mapping):
+        return set(_ALL_CONFIG_SUBDOMAINS)
+    changed: set[str] = set()
+    for key in old_cfg.keys() | new_cfg.keys():
+        if old_cfg.get(key) == new_cfg.get(key):
+            continue
+        if key in _CONFIG_SCHEDULE_KEYS:
+            changed.add('config_schedule')
+        elif key in _CONFIG_CLOCK_HEALTH_KEYS:
+            changed.add('config_clock_health')
+        elif key in _CONFIG_MARKET_HEALTH_KEYS:
+            changed.add('config_market_health')
+        elif key in _CONFIG_STRATEGY_MONITOR_KEYS:
+            changed.add('config_strategy_monitor')
+        else:
+            changed.add('config_profile')
+    return changed
 
 
 
@@ -152,11 +210,21 @@ class ClientStateStore(QObject):
         else:
             old_view = old['view']
             new_view = self.runtime['view']
-            changed_keys = {
-                key
-                for key in ALL_VIEW_DOMAINS
-                if key != 'base' and old_view.get(key) != new_view.get(key)
-            }
+            changed_keys: set[str] = set()
+            for key in ALL_VIEW_DOMAINS:
+                if key == 'base' or key == 'configuration' or key in _ALL_CONFIG_SUBDOMAINS:
+                    continue
+                if key == 'capabilities':
+                    if not _capabilities_business_equal(old_view.get('capabilities'), new_view.get('capabilities')):
+                        changed_keys.add('capabilities')
+                elif old_view.get(key) != new_view.get(key):
+                    changed_keys.add(key)
+            config_subdomains = _configuration_changed_subdomains(
+                old_view.get('configuration'), new_view.get('configuration'),
+            )
+            if config_subdomains:
+                changed_keys.add('configuration')
+                changed_keys.update(config_subdomains)
             if old.get('base') != self.runtime.get('base'):
                 changed_keys.add('base')
             self.last_changed_domains = frozenset(changed_keys)
@@ -172,7 +240,14 @@ class ClientStateStore(QObject):
                 ('diagnostics', self.diagnostics_changed), ('commands', self.receipts_changed)):
             if changed(key):
                 signal.emit(self.runtime['view'].get(key, ()))
-        if old is None or any(changed(key) for key in ('entry_authority', 'entry_policies', 'capabilities')):
+        if (
+            old is None
+            or changed('entry_authority')
+            or changed('entry_policies')
+            or not _capabilities_business_equal(
+                old['view'].get('capabilities'), self.runtime['view'].get('capabilities'),
+            )
+        ):
             self.authority_changed.emit(self.runtime['view'])
         if changed('configuration'):
             self.configuration_changed.emit(self.runtime['view']['configuration'])

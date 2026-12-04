@@ -450,9 +450,15 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             active_contracts = tuple(getattr(owner.adapter, 'contracts', ()) or contracts)
             return active_cal, active_contracts
 
+        def _owner_trading_day():
+            health_reader = getattr(owner, 'health_summary', None)
+            if callable(health_reader):
+                return health_reader().get('trading_day')
+            return owner.snapshot().get('trading_day')
+
         def current_trading_day(current_day=None, now=None):
             active_cal, active_contracts = _active_scope()
-            base_day = current_day or owner.snapshot().get('trading_day') or grant.value['trading_day']
+            base_day = current_day or _owner_trading_day() or grant.value['trading_day']
             return resolve_active_trading_day(
                 active_cal, active_contracts, base_day, now, clock=clock)
 
@@ -484,7 +490,7 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                 if scope_key != loop_state.get('close_deadlines_key'):
                     close_deadlines = _build_close_deadlines(active_cal, active_contracts)
                     loop_state['close_deadlines_key'] = scope_key
-                active_day = owner.snapshot().get('trading_day')
+                active_day = _owner_trading_day()
                 if active_day:
                     loop_state['diagnostic_observed_days'].add(active_day)
                 _maybe_request_market_close(
@@ -520,8 +526,10 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             except (OSError, TraderError) as publish_error:
                 log_suppressed(_LOG, 'target_owner_startup.publish_maintenance_completion', publish_error)
         if diagnostic_sink is not None:
-            final_state = owner.snapshot()
-            journal_sequence = final_state.get('sequence')
+            seq_reader = getattr(owner, 'durable_sequence', None)
+            journal_sequence = (
+                seq_reader() if callable(seq_reader) else owner.snapshot().get('sequence')
+            )
             diagnostic_sink.record(
                 'EXECUTION_JOURNAL_CUTOFF', component='STORAGE', priority='CRITICAL',
                 correlation={

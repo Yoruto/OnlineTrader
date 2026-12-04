@@ -1,14 +1,14 @@
 """Rebuildable broker-account history cache; never an execution authority."""
 
+from collections import deque
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 import json
 import logging
 from pathlib import Path
-from queue import Empty, Full, Queue
 import re
 import sqlite3
-from threading import Event, Thread
+from threading import Condition, Event, Thread
 
 from online_trader.contracts.codec import canonical_bytes, content_hash, strict_loads
 from online_trader.domain.values import identifier, sequence
@@ -203,7 +203,13 @@ class BrokerHistoryWriter:
         self._last_business_hash = self._load_latest_business_hash()
         self._closed = Event()
         self.close_completed = None
-        self.queue = Queue(maxsize=1)
+        self._cond = Condition()
+        self._priority_item = None
+        self._regular_item = None
+        self._stop_requested = False
+        self._completed_tokens = deque(maxlen=64)
+        self._completed_token_set = set()
+        self._last_priority_sync = {'token': None, 'status': None, 'error_code': None}
         self.thread = Thread(target=self._run, name='broker-history-cache', daemon=True)
         self.thread.start()
 
@@ -222,36 +228,65 @@ class BrokerHistoryWriter:
         except (sqlite3.Error, TraderError, json.JSONDecodeError, TypeError, ValueError):
             return None
 
-    def offer(self, snapshot, observed_at_utc=None):
+    def offer(self, snapshot, observed_at_utc=None, *, priority=False, sync_token=None):
         if self._closed.is_set():
             return
-        item = (snapshot, observed_at_utc or _utc_now())
-        try:
-            self.queue.put_nowait(item)
-        except Full:
-            if self._closed.is_set():
+        item = (snapshot, observed_at_utc or _utc_now(), sync_token)
+        with self._cond:
+            if self._closed.is_set() or self._stop_requested:
                 return
-            try:
-                self.queue.get_nowait()
-            except Empty:
-                pass
-            if self._closed.is_set():
-                return
-            try:
-                self.queue.put_nowait(item)
-            except Full:
-                pass
+            if priority:
+                self._priority_item = item
+            else:
+                self._regular_item = item
+            self._cond.notify_all()
+
+    def has_completed_sync(self, token):
+        if token is None:
+            return False
+        with self._cond:
+            return token in self._completed_token_set
+
+    def sync_status(self):
+        with self._cond:
+            return dict(self._last_priority_sync)
+
+    def _record_sync_outcome(self, token, *, status, error_code=None):
+        with self._cond:
+            if status in {'COMMITTED', 'DEDUPED'} and token is not None and token not in self._completed_token_set:
+                if len(self._completed_tokens) == self._completed_tokens.maxlen:
+                    evicted = self._completed_tokens.popleft()
+                    self._completed_token_set.discard(evicted)
+                self._completed_tokens.append(token)
+                self._completed_token_set.add(token)
+            self._last_priority_sync = {'token': token, 'status': status, 'error_code': error_code}
 
     def _run(self):
         while True:
-            item = self.queue.get()
-            if item is None:
-                return
-            snapshot, observed = item
+            with self._cond:
+                while (
+                    self._priority_item is None
+                    and self._regular_item is None
+                    and not self._stop_requested
+                ):
+                    self._cond.wait()
+                if self._priority_item is not None:
+                    item = self._priority_item
+                    self._priority_item = None
+                    is_priority = True
+                elif self._regular_item is not None:
+                    item = self._regular_item
+                    self._regular_item = None
+                    is_priority = False
+                else:
+                    return
+            snapshot, observed, sync_token = item
             try:
                 raw = _validate_snapshot(snapshot, self.account_key)
                 business_hash = _snapshot_business_hash(snapshot)
                 if business_hash == self._last_business_hash:
+                    if sync_token is not None:
+                        self._record_sync_outcome(sync_token, status='DEDUPED')
                     continue
                 coverage = 'COMPLETE' if snapshot['complete'] else 'PARTIAL'
                 with closing(_open(self.path)) as db:
@@ -276,7 +311,15 @@ class BrokerHistoryWriter:
                         snapshot['source_epoch'], observed))
                     db.commit()
                 self._last_business_hash = business_hash
+                if sync_token is not None:
+                    self._record_sync_outcome(sync_token, status='COMMITTED')
             except Exception as error:
+                if is_priority or sync_token is not None:
+                    self._record_sync_outcome(
+                        sync_token,
+                        status='FAILED',
+                        error_code=getattr(error, 'code', None),
+                    )
                 if _is_sqlite_corruption(error):
                     try:
                         quarantined = quarantine_corrupt_cache(self.path)
@@ -293,26 +336,10 @@ class BrokerHistoryWriter:
 
     def close(self, timeout=3.0):
         self._closed.set()
-        enqueued = False
-        try:
-            self.queue.put_nowait(None)
-            enqueued = True
-        except Full:
-            try:
-                self.queue.get_nowait()
-            except Empty:
-                pass
-            try:
-                self.queue.put_nowait(None)
-                enqueued = True
-            except Full:
-                try:
-                    self.queue.put(None, timeout=0.5)
-                    enqueued = True
-                except Exception:
-                    enqueued = False
-        if enqueued:
-            self.thread.join(timeout=timeout)
+        with self._cond:
+            self._stop_requested = True
+            self._cond.notify_all()
+        self.thread.join(timeout=timeout)
         completed = not self.thread.is_alive()
         self.close_completed = completed
         return completed

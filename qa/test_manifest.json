@@ -5855,6 +5855,43 @@
       ],
       "case_overrides": {}
     },
+    "test_sync_and_render_optimizations": {
+      "tier": "T1",
+      "domains": [
+        "runtime",
+        "desktop"
+      ],
+      "risk": "P0",
+      "profiles": [
+        "FullOffline",
+        "Runtime",
+        "Quick"
+      ],
+      "platform": [
+        "Windows"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": false,
+      "requirements": [
+        "PySide6"
+      ],
+      "timeout_seconds": 120,
+      "cases": [
+        "DegradedClosePositionsTests.test_manual_panel_close_bypasses_stale_selection_when_detail_unavailable",
+        "DegradedClosePositionsTests.test_standalone_truncated_close_selected_and_close_all_use_base_records",
+        "DegradedClosePositionsTests.test_standalone_truncated_missing_base_fails_closed_via_action_wrapper",
+        "OwnerAndProjectionHotPathTests.test_lightweight_readers_avoid_session_snapshot_and_preserve_sequence_semantics",
+        "OwnerAndProjectionHotPathTests.test_owner_tick_boundary_and_checkpoint_use_lightweight_readers",
+        "OwnerAndProjectionHotPathTests.test_prepare_workbench_publication_computes_projection_batch_once",
+        "OwnerAndProjectionHotPathTests.test_view_history_publish_skips_content_hash_for_duplicate_published_ns",
+        "UnifiedAccountAndConditionalIpcTests.test_priority_sync_failure_never_marks_token_completed",
+        "UnifiedAccountAndConditionalIpcTests.test_reusable_account_snapshot_and_priority_scheduled_history_sync",
+        "UnifiedAccountAndConditionalIpcTests.test_workbench_publication_conditional_read_and_preencoded_send",
+        "ViewSemanticsAndDeferredRenderTests.test_client_state_store_ignores_observed_time_and_splits_config_subdomains",
+        "ViewSemanticsAndDeferredRenderTests.test_hidden_tabs_defer_repaint_and_flush_on_switch_while_recording_balance"
+      ],
+      "case_overrides": {}
+    },
     "test_target_owner_runtime": {
       "tier": "T2",
       "domains": [

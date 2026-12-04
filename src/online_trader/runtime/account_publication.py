@@ -51,6 +51,9 @@ class AccountPublication:
     @staticmethod
     def _checkpoint(owner):
         if getattr(owner, 'runtime_protocol', None) == 'DSV_TARGET/1':
+            reader = getattr(owner, 'durable_sequence', None)
+            if callable(reader):
+                return str(reader())
             return str(max(1, int(owner.snapshot().get('sequence') or 0)))
         return str(owner._durable_seq)
 
