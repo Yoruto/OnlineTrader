@@ -1,6 +1,6 @@
 # 中期优化方案：核心架构与复杂度治理
 
-> **状态**：`IN_PROGRESS`（2 / 8 项已完成：M01 与 M03 均已完成职责拆分并通过 `Runtime` 922/922、`Trading` 1278/1278 及 pre-M03 黄金差分基线验证；M02 调整为随重构边界按需渐进类型化；M05 差分保护网已升级至 `ONLINE_TRADER_DIFF_BASELINE/2`）
+> **状态**：`IN_PROGRESS`（2 / 9 项已完成：M01 与 M03 均已完成职责拆分并通过 `Runtime` 922/922、`Trading` 1278/1278 及 pre-M03 黄金差分基线验证；M02 调整为随重构边界按需渐进类型化；M05 差分保护网已升级至 `ONLINE_TRADER_DIFF_BASELINE/2`；已补立项 M09 工作台壳层拆分）
 > **基线**：`0.1.0.dev51`（`4b397a0`，`main` 分支）
 > **前置阶段**：建议在 [short-term-stabilization.md](short-term-stabilization.md) 完成并产出稳定候选版本后启动
 > **默认执行路径**：Standalone Trading Runtime（红线与约束见 [AGENTS.md](../../AGENTS.md)、[architecture.md](../architecture.md)、[runtime.md](../runtime.md)）
@@ -32,6 +32,7 @@
 | M06 | 性能与资源治理 | P1 | 2～4 天 | S04 性能基线 | `[ ]` 待开始 |
 | M07 | 产品体验与交易可解释性 | P1 | 3～5 天 | S06（复用只读投影与诊断） | `[ ]` 待开始 |
 | M08 | 软件更新与交付安全深化 | P1 | 1～3 天 | S05 构建清单与版本治理 | `[ ]` 待开始 |
+| M09 | Workbench 壳层职责拆分 | P1 | 3～5 天 | S06 + M05 无头 Qt 保护网 | `[ ]` 已规划（详见 [m09-workbench-shell-refactor.md](m09-workbench-shell-refactor.md)） |
 
 ```mermaid
 flowchart LR
@@ -39,6 +40,8 @@ flowchart LR
     S04["S04 性能基线"] --> M06["M06 性能与资源治理"]
     S05["S05 版本与交付治理"] --> M08["M08 更新与交付安全"]
     S06["S06 工作台小优化"] --> M07["M07 产品体验与可解释性"]
+    S06 --> M09["M09 Workbench 壳层拆分"]
+    M05 --> M09
     M05 --> M01["M01 SDK Adapter 拆分"]
     M05 --> M02["M02 核心数据类型化"]
     M01 --> M03["M03 Controller / Runner 拆分"]
@@ -154,6 +157,12 @@ flowchart LR
   - 更新中断恢复测试（断网、磁盘满、进程异常退出）
   - 发布渠道隔离（开发版与稳定版渠道分离）
 - **验收标准**：更新、回滚与异常中断均有隔离目录验收记录，满足 [delivery.md](../delivery.md) 全部交付校验要求。
+
+### M09. Workbench 壳层职责拆分（P1）
+
+- **现状**：[desktop/workbench.py](../../src/online_trader/desktop/workbench.py)（3,134 行、134 方法）与 [desktop/workbench_layout.py](../../src/online_trader/desktop/workbench_layout.py)（1,702 行、156 方法）已成为全仓库最大的复杂度中心，混杂了维护停机/热切账号/参数重启、交易命令确认、IPC 恢复与页面协调。
+- **拆分方向**：按 Wave 0–5 逐步迁入 `desktop/workbench_shell/`（`maintenance.py`、`commands.py`、`runtime_bridge.py`、`session_tools.py`），使用显式宿主 `Protocol` / 协作对象而非隐式 Mixin，并在 [scripts/static_gate.py](../../scripts/static_gate.py) 中同步守卫 `workbench_ui` 不得反向导入 `workbench_shell`；详细分波与测试锚点见 [m09-workbench-shell-refactor.md](m09-workbench-shell-refactor.md)。
+- **验收标准**：`desktop/workbench.py` 降至 < 950 行、既有交易安全合同与 15 个工作台关联单测/`DesktopE2E` 全量等价通过。
 
 ---
 
