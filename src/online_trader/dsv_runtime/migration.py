@@ -16,7 +16,7 @@ from online_trader.dsv_runtime.legacy_history import selected_native_history
 from online_trader.dsv_runtime.runner import _day, _utc, initial_state
 from online_trader.dsv_storage.journal import Journal, TIME_SCHEMA, _APPLICATION_ID
 from online_trader.errors import TraderError
-from online_trader.kernel.statistics import strategy_open_counts
+from online_trader.strategy.statistics import strategy_open_counts
 from online_trader.ledger.dsv_rollback import EVENT as REVERSE_EVENT
 from online_trader.online_scope import DsvSimulationGrant
 from online_trader.runtime.instance import AccountLock

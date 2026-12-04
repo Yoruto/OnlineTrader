@@ -22,7 +22,7 @@ from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
 from online_trader.dsv_storage.journal import TIME_SCHEMA, validate_sqlite_runtime
 from online_trader.errors import TraderError
 from online_trader.gateway.simnow import strategy_port
-from online_trader.runtime.dsv_simulation import _claim_run_output, load_inputs
+from online_trader.runtime.dsv_inputs import _claim_run_output, load_inputs
 from online_trader.runtime.identity import runtime_identity
 from online_trader.runtime.instance import AccountLock, ClockActivity
 from online_trader.runtime.startup_metadata import SDK_VERSION

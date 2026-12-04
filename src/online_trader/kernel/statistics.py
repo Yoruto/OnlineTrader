@@ -14,7 +14,13 @@ from online_trader.contracts.codec import content_hash, strict_loads
 from online_trader.errors import TraderError
 from online_trader.ledger.dsv_rollback import EVENT
 from online_trader.scheduling.clock import ClockSample
-from online_trader.strategy.statistics import initial_state, apply_event, rollover_day, cooldown_gate
+from online_trader.strategy.statistics import (
+    apply_event,
+    cooldown_gate,
+    initial_state,
+    rollover_day,
+    strategy_open_counts,
+)
 from online_trader.strategy.stops import evaluate_stops
 
 
@@ -29,24 +35,6 @@ def _point(number):
         value=number.quantize(Decimal('0.000000000001'),rounding=ROUND_HALF_EVEN)
     result=format(value,'f').rstrip('0').rstrip('.')
     return '0' if not value else result
-
-
-def strategy_open_counts(cycles, day, *, reserve=False, exclude_decision=None):
-    """Count logical strategy targets once per contract and cabinet day."""
-    counts = {}
-    sent = {'CALL_RETURNED', 'CONFIRMED', 'UNKNOWN'}
-    if reserve:
-        sent |= {'PREPARED', 'SEND_POSSIBLE'}
-    for cycle in cycles:
-        plan = cycle['plan']
-        if (plan['trading_day'] != day or cycle.get('entry_origin') != 'STRATEGY'
-                or (exclude_decision is not None and cycle['decision_key'] == exclude_decision)):
-            continue
-        if (cycle.get('strategy_target_accepted') or
-                any(order['effect'] == 'OPEN' and order['send_state'] in sent for order in cycle['orders'])):
-            code = plan['contract_id']
-            counts[code] = counts.get(code, 0) + 1
-    return counts
 
 
 class StatisticsOwner:

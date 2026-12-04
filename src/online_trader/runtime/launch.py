@@ -7,7 +7,7 @@ from online_trader import __version__
 from online_trader.contracts.codec import content_hash,canonical_bytes,strict_loads
 from online_trader.configuration.files import publish_new_bytes
 from online_trader.errors import TraderError
-from online_trader.runtime.dsv_simulation import load_inputs
+from online_trader.runtime.dsv_inputs import load_inputs
 from online_trader.runtime.executable import bundled_cli
 from online_trader.runtime.startup_metadata import SDK_VERSION
 
