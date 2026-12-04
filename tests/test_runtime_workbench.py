@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QObject, QSettings, Signal
@@ -533,6 +533,81 @@ class RuntimeWorkbenchTests(unittest.TestCase):
         self.assertEqual(len(started), 1)
         self.assertIsInstance(started[0][1]['store'], PortableAccountStore)
         self.assertTrue(started[0][1]['catalog'])
+
+    def _catalog_window(self):
+        base = single_contract_profile()
+        root = self._portable_runtime_root(base)
+        window = WorkbenchWindow(r'\\.\pipe\runtime-catalog-cache', runtime_view=True, runtime_root=root)
+        self.addCleanup(lambda w=window: self._cleanup_runtime_window(w))
+        window._runtime_client_store.apply(
+            self._state_from_profile(base),
+            {'generation': 'g1', 'sequence': '1', 'digest': 'a' * 64},
+            time.monotonic_ns(),
+        )
+        return window, root
+
+    def test_catalog_load_queues_behind_inflight_read_instead_of_failing_with_busy(self):
+        from online_trader.desktop.workbench_ui.market_reads import MarketReads
+
+        window, _root = self._catalog_window()
+        dashboard = window.dashboard
+        started = []
+        with (
+            patch.object(dashboard, 'start_market_read', side_effect=lambda *a, **k: started.append(k)),
+            patch.object(MarketReads, 'busy', new_callable=PropertyMock, return_value=True),
+            patch.object(MarketReads, 'active_kind', new_callable=PropertyMock, return_value='reference'),
+            patch.object(dashboard.parameters, 'set_contract_catalog_error') as error_call,
+        ):
+            self.assertTrue(dashboard.load_manual_catalog())
+        error_call.assert_not_called()
+        self.assertEqual(started, [])
+        self.assertTrue(dashboard._catalog_load_pending)
+        with patch.object(dashboard, 'start_market_read', side_effect=lambda *a, **k: started.append(k)):
+            dashboard._run_pending_catalog_load()
+        self.assertFalse(dashboard._catalog_load_pending)
+        self.assertEqual(len(started), 1)
+        self.assertTrue(started[0]['catalog'])
+
+    def test_catalog_load_does_not_queue_behind_another_catalog_read(self):
+        from online_trader.desktop.workbench_ui.market_reads import MarketReads
+
+        window, _root = self._catalog_window()
+        dashboard = window.dashboard
+        with (
+            patch.object(dashboard, 'start_market_read') as start_call,
+            patch.object(MarketReads, 'busy', new_callable=PropertyMock, return_value=True),
+            patch.object(MarketReads, 'active_kind', new_callable=PropertyMock, return_value='catalog'),
+        ):
+            self.assertTrue(dashboard.load_manual_catalog())
+        start_call.assert_not_called()
+        self.assertFalse(dashboard._catalog_load_pending)
+
+    def test_catalog_cache_is_saved_on_success_and_used_when_live_read_fails(self):
+        from datetime import date
+
+        from online_trader.configuration.contract_catalog_cache import catalog_cache_path, load_catalog_cache
+
+        window, root = self._catalog_window()
+        dashboard = window.dashboard
+        future = f'{(date.today().year + 1) % 100:02d}06'
+        contracts = [f'SHFE.cu{future}', f'SHFE.ag{future}']
+        dashboard.reference_quotes_received('catalog', contracts)
+        loaded = load_catalog_cache(catalog_cache_path(root))
+        self.assertIsNotNone(loaded)
+        self.assertEqual(set(loaded[0]), set(contracts))
+
+        dashboard.manual.manual_catalog = None
+        with (
+            patch.object(dashboard, 'start_market_read'),
+            patch.object(dashboard.parameters, 'set_contract_catalog') as seed_call,
+            patch.object(dashboard.parameters, 'set_contract_catalog_error') as error_call,
+        ):
+            self.assertTrue(dashboard.load_manual_catalog())
+            seed_call.assert_called_once()
+            self.assertEqual(set(seed_call.call_args.args[0]), set(contracts))
+            dashboard.reference_quotes_failed('catalog', 'E_STARTUP_METADATA')
+        error_call.assert_not_called()
+        self.assertIn('缓存', dashboard.manual.manual_catalog_status.text())
 
     def test_home_attention_preserves_command_issue_when_view_is_none(self):
         self.window.view = None

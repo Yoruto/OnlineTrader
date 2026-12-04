@@ -16,6 +16,11 @@ from PySide6.QtWidgets import (
 from online_trader import __version__
 from online_trader.build_identity import format_about_text, read_build_identity
 from online_trader.accounts import AccountStore
+from online_trader.configuration.contract_catalog_cache import (
+    catalog_cache_path,
+    load_catalog_cache,
+    save_catalog_cache,
+)
 from online_trader.configuration.dsv import DsvProfile
 from online_trader.configuration.symbol_csv import PRODUCT_NAMES
 from online_trader.contracts.codec import strict_loads
@@ -112,6 +117,9 @@ class WorkbenchLayout:
         self.home_header_panel = HomeAttentionPanel(reconcile=window.reconcile, open_detail=self.show_home_attention_detail)
         self.home_updated_at = None
         self.quote_reference = {}
+        self._catalog_load_pending = False
+        self._catalog_from_cache = False
+        self._catalog_cache_saved_at: datetime | None = None
         self.market_reads = MarketReads(
             window,
             current_account_id=window.market_account_id,
@@ -119,7 +127,7 @@ class WorkbenchLayout:
             on_busy=self.set_market_read_busy,
             on_result=self.reference_quotes_received,
             on_error=self.reference_quotes_failed,
-            on_finished=window.market_read_finished,
+            on_finished=self._market_read_finished,
         )
         original = window.takeCentralWidget()
         for widget in (window.connection_label, window.account_label, window.kernel_label,
@@ -805,6 +813,8 @@ class WorkbenchLayout:
         self._position_warnings = ()
         self.orders.reset()
         self.manual.reset()
+        self._catalog_load_pending = False
+        self._catalog_from_cache = False
         self.parameters.set_contract_catalog(None)
         self.connection_monitor.reset()
         mf_panel = getattr(self, 'market_feed_panel', None)
@@ -1097,8 +1107,10 @@ class WorkbenchLayout:
             self.reference_quotes_failed(kind, 'E_SCHEMA')
             return
         if kind == 'catalog':
+            self._catalog_from_cache = False
             self.add_activity(self.manual.apply_catalog(rows))
             self.parameters.set_contract_catalog(rows)
+            self._save_catalog_cache(rows)
             return
         self.quote_reference = {row['contract_id']:row | {'quote_reference_ready':row['ready']} for row in rows}
         markets = {row['contract_id']:row for row in (self.rendered_view or {}).get('markets',[])}
@@ -1126,10 +1138,14 @@ class WorkbenchLayout:
             self.parameters.offset_failed(code)
             return
         if kind == 'catalog':
-            feedback = '已保留原合约目录' if self.manual.manual_catalog is not None else '仍可选择已配置合约'
-            message = f'合约加载失败 · {feedback}（{code}）'
-            self.manual.set_catalog_status(message)
-            self.parameters.set_contract_catalog_error(code)
+            if self._catalog_from_cache:
+                message = f'合约目录联网刷新失败（{code}）· {self._cached_catalog_notice()}'
+                self.manual.set_catalog_status(message)
+            else:
+                feedback = '已保留原合约目录' if self.manual.manual_catalog is not None else '仍可选择已配置合约'
+                message = f'合约加载失败 · {feedback}（{code}）'
+                self.manual.set_catalog_status(message)
+                self.parameters.set_contract_catalog_error(code)
         else:
             message = f'行情订阅失败 · {code}'
             self.window.show_home_feedback(message)
@@ -1290,20 +1306,69 @@ class WorkbenchLayout:
     def quick_sizes(self) -> list[QPushButton]:
         return self.manual.quick_sizes
 
+    def _catalog_cache_file(self) -> Path | None:
+        runtime_root = getattr(self.window, 'resolve_runtime_root', lambda: None)()
+        return None if runtime_root is None else catalog_cache_path(runtime_root)
+
+    def _cached_catalog_notice(self) -> str:
+        saved_at = self._catalog_cache_saved_at
+        stamp = saved_at.astimezone(BEIJING).strftime('%m-%d %H:%M') if saved_at is not None else '较早'
+        return f'当前使用 {stamp} 保存的缓存目录，可手动输入完整合约代码'
+
+    def _save_catalog_cache(self, contracts: Sequence[str]) -> None:
+        cache_file = self._catalog_cache_file()
+        if cache_file is None:
+            return
+        try:
+            save_catalog_cache(cache_file, contracts)
+        except OSError as error:
+            self.add_activity(f'合约目录缓存保存失败（{type(error).__name__}），不影响本次使用', category='error')
+
+    def _apply_cached_catalog(self) -> bool:
+        """Seed the parameter editors with the last known catalog; the live read still follows."""
+        if self.manual.manual_catalog is not None:
+            return False
+        cache_file = self._catalog_cache_file()
+        loaded = None if cache_file is None else load_catalog_cache(cache_file)
+        if loaded is None:
+            return False
+        contracts, saved_at = loaded
+        self._catalog_from_cache = True
+        self._catalog_cache_saved_at = saved_at
+        self.parameters.set_contract_catalog(contracts)
+        return True
+
+    def _market_read_finished(self) -> None:
+        self.window.market_read_finished()
+        if self._catalog_load_pending and not self.window.closing:
+            QTimer.singleShot(0, self._run_pending_catalog_load)
+
+    def _run_pending_catalog_load(self) -> None:
+        if not self._catalog_load_pending or self.window.closing:
+            return
+        if self.market_reads.busy:
+            return  # The next finished read re-triggers this while the flag stays set.
+        self._catalog_load_pending = False
+        self.load_manual_catalog()
+
     def load_manual_catalog(self):
         store, account_id = self.window.market_account_source()
+        self._apply_cached_catalog()
         if self.market_reads.busy:
-            record_failure = getattr(self.window, 'record_market_read_failure', None)
-            if callable(record_failure):
-                record_failure('catalog', 'E_BUSY')
-            self.parameters.set_contract_catalog_error('E_BUSY')
-            return False
+            if self.market_reads.active_kind != 'catalog':
+                # Queue behind the in-flight read instead of failing; a catalog read already running delivers itself.
+                self._catalog_load_pending = True
+                self.manual.set_catalog_status('正在等待当前行情读取结束后加载合约目录…')
+            return True
         if account_id is None or store is None:
             record_failure = getattr(self.window, 'record_market_read_failure', None)
             if callable(record_failure):
                 record_failure('catalog', 'E_ACCOUNT')
-            self.manual.set_catalog_status('请先选择提供行情的模拟账号')
-            self.parameters.set_contract_catalog_error('E_ACCOUNT')
+            if self._catalog_from_cache:
+                self.manual.set_catalog_status(f'未选择行情账号 · {self._cached_catalog_notice()}')
+            else:
+                self.manual.set_catalog_status('请先选择提供行情的模拟账号')
+                self.parameters.set_contract_catalog_error('E_ACCOUNT')
             return False
         self.manual.set_catalog_status('正在加载期货合约…')
         self.start_market_read(account_id, catalog=True, store=store)

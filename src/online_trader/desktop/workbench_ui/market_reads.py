@@ -48,6 +48,11 @@ class MarketReads(QObject):
     def busy(self) -> bool:
         return self._worker is not None
 
+    @property
+    def active_kind(self) -> ReadKind | None:
+        """Kind of the in-flight read, or None when idle."""
+        return self._kind if self._worker is not None else None
+
     def start(
         self,
         *,
