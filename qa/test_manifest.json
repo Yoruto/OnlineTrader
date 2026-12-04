@@ -6248,6 +6248,8 @@
         "ViewLayoutRegressionTests.test_anti_jitter_layout_invariants",
         "ViewLayoutRegressionTests.test_navigation_sections_and_tabs_structure_frozen",
         "ViewLayoutRegressionTests.test_required_command_buttons_and_table_headers_preserved",
+        "ViewPureStateDerivationTests.test_derive_connection_display_and_tray_status",
+        "ViewPureStateDerivationTests.test_derive_market_health_display_separates_ui_staleness_from_owner_lag",
         "ViewSafetyAndPermissionInvariantTests.test_disarmed_vs_armed_command_button_states",
         "ViewSafetyAndPermissionInvariantTests.test_owner_crashed_and_ipc_disconnected_are_distinct",
         "ViewSafetyAndPermissionInvariantTests.test_stale_projection_blocks_new_risk_and_preserves_owner_recheck_without_storage_fault",
@@ -6255,13 +6257,16 @@
         "ViewSelectionAndIsolationInvariantTests.test_account_switch_and_boot_restart_isolate_state_and_reject_stale_history",
         "ViewSelectionAndIsolationInvariantTests.test_async_export_runs_off_main_thread_and_writes_output",
         "ViewSelectionAndIsolationInvariantTests.test_client_state_store_suppresses_false_positive_domain_signals_on_identical_snapshots",
+        "ViewSelectionAndIsolationInvariantTests.test_exchange_halt_and_slow_unacked_order_do_not_block_ui_render",
         "ViewSelectionAndIsolationInvariantTests.test_fill_selectable_preserves_scroll_and_supports_no_auto_fallback",
+        "ViewSelectionAndIsolationInvariantTests.test_high_rate_64_symbol_burst_stays_responsive_without_hang_dumps",
         "ViewSelectionAndIsolationInvariantTests.test_log_source_handles_missing_truncated_and_unreadable_files_gracefully",
         "ViewSelectionAndIsolationInvariantTests.test_log_worker_rejects_stale_generation_and_cross_account_snapshots",
         "ViewSelectionAndIsolationInvariantTests.test_manual_panel_never_auto_selects_other_order_or_cycle_when_selected_disappears",
         "ViewSelectionAndIsolationInvariantTests.test_orders_panel_never_auto_selects_other_order_when_selected_disappears",
         "ViewSelectionAndIsolationInvariantTests.test_quote_only_ticks_skip_orders_resort_and_compute_quote_states_once_per_frame",
-        "ViewSelectionAndIsolationInvariantTests.test_render_hotpath_performs_zero_main_thread_disk_io"
+        "ViewSelectionAndIsolationInvariantTests.test_render_hotpath_performs_zero_main_thread_disk_io",
+        "ViewSelectionAndIsolationInvariantTests.test_unknown_order_and_limit_locked_exit_preserve_pending_status_without_claiming_closed"
       ],
       "case_overrides": {}
     },

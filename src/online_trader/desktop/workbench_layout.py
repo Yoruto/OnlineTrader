@@ -30,7 +30,7 @@ from online_trader.desktop.reports import EquityChart
 from online_trader.desktop.runtime_logs import JsonLogTail
 from online_trader.desktop.workbench_shell import WorkbenchMarketCoordinator
 from online_trader.desktop.workbench_ui.account_history import AccountHistoryPanel
-from online_trader.desktop.workbench_ui.account_settings import AccountSettingsPanel, yuan
+from online_trader.desktop.workbench_ui.account_settings import AccountSettingsPanel
 from online_trader.desktop.workbench_ui.connection_monitor import ConnectionMonitorPanel
 from online_trader.desktop.workbench_ui.diagnostics import DiagnosticsPanel
 from online_trader.desktop.workbench_ui.equity import EquityPanel
@@ -66,6 +66,7 @@ from online_trader.desktop.workbench_ui.session_hours import SessionHoursPanel
 from online_trader.desktop.workbench_ui.strategy_positions import PositionRow, position_rows
 from online_trader.desktop.workbench_ui.styles import STYLE
 from online_trader.desktop.workbench_ui.tables import configure_table, fill_selectable, populate, table
+from online_trader.desktop.workbench_ui.view_state import derive_connection_display, derive_market_health_display
 from online_trader.desktop.workbench_ui.widgets import MinuteCandles, StatusBadge, button, group, row
 from online_trader.errors import TraderError
 
@@ -706,10 +707,6 @@ class WorkbenchLayout:
         return format_reason_text(reason)
 
 
-    def open_position_controls(self):
-        self.show_details(self.monitor_tab)
-        self.connection_monitor.show_detail('positions')
-
     def show_execution_parameters(self) -> None:
         self.show_details(self.monitor_tab)
         self.connection_monitor.show_detail('execution')
@@ -870,9 +867,6 @@ class WorkbenchLayout:
         synced = connection.get('synchronized', False)
         stale = w.projection_stale and view is not None
         truncated = bool(view and view['truncated'])
-        fault = any(connection.get(key) for key in ('fault', 'storage_failed', 'clock_fault'))
-        available = bool(view and connected and synced and not (stale or fault or truncated))
-        armed = bool(view and view['entry_authority'] == 'ARMED')
 
         account_type, account_login = w.display_account()
         self.accounts.render_identity(account_type, account_login)
@@ -883,51 +877,17 @@ class WorkbenchLayout:
         quantity = sum(cycle['remaining_quantity'] for cycle in cycles)
         owner_lifecycle = w.owner_lifecycle
         owner_state = owner_lifecycle.get('state')
-        if owner_state == 'OWNER_CRASHED':
-            code = str(owner_lifecycle.get('error_code') or 'E_RUNTIME_OWNER_EXITED')
-            state, description = '后台已异常退出', f'Runtime 进程已退出（{code}）；保护与策略已停止，请核对柜台账户'
-        elif owner_state == 'OWNER_STOPPED':
-            state, description = '后台已停止', 'Runtime 后台服务已正常停止'
-        elif owner_state == 'OWNER_UNRESPONSIVE':
-            state, description = '后台状态未知', 'Runtime 进程锁仍被持有，但快照未按期更新；无法确认主循环是否正常'
-        elif owner_state == 'VIEW_RECONNECTING':
-            state, description = '视图重连中', 'Runtime 进程锁仍被持有，正在重连视图通道；尚无法确认主循环状态'
-        elif w.connection_recovery_source == 'owner':
-            state, description = '工作台重连中', '正在恢复原执行器的状态查询'
-        elif w.connection_recovery_source == 'broker':
-            state, description = '柜台重连中', '等待原执行器完成柜台同步'
-        elif stale or fault or truncated:
-            state = '状态待核对'
-            description = ('工作台未收到最新投影；正在核对后台进程与最新状态'
-                           if stale else '柜台或执行器状态待核对')
-            if truncated:
-                description = '状态数据不完整，请在日志与诊断中核对'
-        elif not connected:
-            state, description = '尚未连接', '连接设置位于「账户与设置」'
-        elif not synced or connection.get('recovery_required'):
-            if view and view.get('strategy_intent') == 'RUNNING' and connection.get('recovery_required'):
-                state, description = '策略已因异常暂停', '账户已连接 · 策略意图仍为运行，等待恢复核对（点击“重新核对”或停止策略）'
-            else:
-                state, description = '正在核对', '账户已连接 · 等待柜台或持仓核对'
-        elif armed and config.get('manual_workbench'):
-            state, description = '人工开仓已启用', '账户已连接'
-        elif armed:
-            count = len(config.get('scoped_contracts') or view['markets'])
-            state, description = '策略运行中', f'账户已连接 · 正在监控 {count} 个合约'
-        elif config.get('strategy_diagnostics', {}).get('utc_resume_pending'):
-            state, description = '授时恢复待续开', '等待授时和行情恢复 · 停止策略可取消续开'
-        else:
-            state = '已停止新开仓'
-            mode = (view or {}).get('runtime_mode')
-            if mode == 'DRAINING':
-                description = (
-                    f'收尾保护中 · 仍有 {quantity} 手已激活持仓或未终态委托'
-                    if quantity else '收尾保护中 · 等待未终态委托或异常核对结清'
-                )
-            elif mode == 'MONITORING':
-                description = '监控模式（未启动策略）· 账户已连接，可预览目标或切换账号/更新'
-            else:
-                description = f'仍有 {quantity} 手策略持仓 · 保护状态见「持仓与监控」' if quantity else '账户已连接 · 等待启动'
+        conn_display = derive_connection_display(
+            view,
+            stale=stale,
+            truncated=truncated,
+            owner_lifecycle=owner_lifecycle,
+            connection_recovery_source=w.connection_recovery_source,
+            open_position_qty=quantity,
+        )
+        available = conn_display.available
+        armed = conn_display.armed
+        state, description = conn_display.state, conn_display.description
         account = w.selected_account
         view_key = view['account_key'] if view else w.paired_account_key
         if account and view_key in (None, account['account_key']):
@@ -937,49 +897,25 @@ class WorkbenchLayout:
             provider = account_type
             login = f'****{account_login[-4:]}' if account_login not in {'未提供', '未选择'} and '*' not in account_login else account_login
         self.toolbar_account.setText(' · '.join(filter(None, (provider, login))))
-        clock_diagnostic = config.get('strategy_diagnostics', {}).get('ntp')
-        clock = ('异常' if connection.get('clock_fault') or clock_diagnostic == 'NTP_SKEW'
-                 else '待核对' if not available or clock_diagnostic == 'NTP_UNAVAILABLE' else '无已知异常')
-        health = ('已退出' if owner_state == 'OWNER_CRASHED' else
-                  '已停止' if owner_state == 'OWNER_STOPPED' else
-                  '状态未知' if owner_state in {'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'} else
-                  '重连中' if w.connection_recovery_source else
-                  '待核对' if stale or fault or truncated else '已连接' if connected else '未连接')
+        clock = conn_display.clock
+        health = conn_display.health
         quotes = {item['contract_id']: item for item in (view or {}).get('markets', ())}
         if precomputed_quote_states is not None and all(code in precomputed_quote_states for code in quotes):
             quote_states = [precomputed_quote_states[code] for code in quotes]
         else:
             quote_states = market_quote_states(quotes, quotes, config.get('strategy_monitor') or {}).values()
-        lagging = sum(state == '行情已滞后' for state in quote_states)
-        backlogged = sum(state == '本机处理积压' for state in quote_states)
         snapshot_age = w.published_snapshot_age() if view else None
-        if owner_state == 'OWNER_CRASHED' and snapshot_age is not None:
-            market_health = f'后台已退出 · 快照滞后 {snapshot_age} 秒'
-        elif owner_state == 'OWNER_STOPPED':
-            market_health = '后台已停止'
-        elif stale and snapshot_age is not None:
-            market_health = f'界面未更新 {snapshot_age} 秒'
-        elif not available or not quotes:
-            market_health = '待同步'
-        elif all(state == '休市' for state in quote_states):
-            market_health = '休市'
-        elif backlogged:
-            market_health = f'{backlogged} 个合约处理积压'
-        elif lagging:
-            market_health = f'{lagging} 个合约滞后'
-        elif '等待行情' in quote_states:
-            market_health = '等待行情'
-        else:
-            market_health = '已更新'
-        sync_label = (
-            '已同步'
-            if available and connection.get('synchronized')
-            else '同步中'
-            if available and connection.get('broker_connected')
-            else '未同步'
+        market_display = derive_market_health_display(
+            quote_states,
+            available=available,
+            stale=stale,
+            owner_state=owner_state,
+            snapshot_age=snapshot_age,
         )
+        market_health = market_display.label
+        sync_label = conn_display.sync_label
         for (dot, label), (title, value, good, alert) in zip(self.toolbar_status, (
-            ('行情', market_health, market_health == '已更新', market_health.endswith('个合约滞后') or owner_state in {'OWNER_UNRESPONSIVE', 'VIEW_RECONNECTING'}),
+            ('行情', market_health, market_display.good, market_display.alert),
             ('交易', health, health == '已连接', health in {'重连中', '待核对', '状态未知'}),
             ('策略', state, armed and available, state in {'状态待核对', '正在核对', '后台状态未知', '视图重连中'} or bool(w.connection_recovery_source)),
             ('校时', clock, clock == '无已知异常', clock == '异常'),
@@ -1107,14 +1043,6 @@ class WorkbenchLayout:
     @_catalog_load_pending.setter
     def _catalog_load_pending(self, value: bool) -> None:
         self.market_coordinator.catalog_load_pending = value
-
-    @property
-    def _catalog_from_cache(self) -> bool:
-        return self.market_coordinator.catalog_from_cache
-
-    @_catalog_from_cache.setter
-    def _catalog_from_cache(self, value: bool) -> None:
-        self.market_coordinator.catalog_from_cache = value
 
     def start_market_read(
         self,

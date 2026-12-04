@@ -16,11 +16,17 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QHeaderView, QScrollArea  # noqa: E402
 
+from online_trader.configuration.dsv import MAX_SYMBOLS  # noqa: E402
 from online_trader.desktop.runtime_client.state import ClientStateStore  # noqa: E402
 from online_trader.desktop.workbench_ui.log_worker import LogSnapshot  # noqa: E402
 from online_trader.desktop.workbench_ui.order_rows import ORDER_HEADERS, TRADE_HEADERS  # noqa: E402
 from online_trader.desktop.workbench_ui.run_log_source import WorkbenchLogLine  # noqa: E402
 from online_trader.desktop.workbench_ui.tables import fill_selectable, table  # noqa: E402
+from online_trader.desktop.workbench_ui.view_state import (  # noqa: E402
+    derive_connection_display,
+    derive_market_health_display,
+    derive_tray_status,
+)
 from online_trader.transport.runtime_view import MAX_AGE_NS  # noqa: E402
 from qa.view_perf_baseline import (  # noqa: E402
     SCHEMA_VERSION,
@@ -638,6 +644,201 @@ class ViewSelectionAndIsolationInvariantTests(unittest.TestCase):
         self.assertEqual(grid.currentRow(), -1)
         self.assertEqual(grid.selectedItems(), [])
         grid.close()
+
+    def test_unknown_order_and_limit_locked_exit_preserve_pending_status_without_claiming_closed(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3, order_count=3, trade_count=1, cycle_count=1)
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            state, cursor, pub = builder.make_state(step=0, seq=1)
+            state['view']['orders'][0].update(
+                child_order_id='ord-unk',
+                send_state='UNKNOWN',
+                broker_state='NOT_SEEN',
+                potential_remaining=1,
+                terminal_confirmed=False,
+            )
+            state['view']['cycles'][0].update(
+                remaining_quantity=2,
+                target_remaining_quantity=0,
+                exit_pending=True,
+                exit_wait_reason='EXIT_WAITING_FOR_PRICE',
+                exit_responsibility={'state': 'RETRY_SCHEDULED'},
+            )
+            code = state['view']['cycles'][0]['contract_id']
+            state['view']['connection']['account_positions'] = [
+                {
+                    'contract_id': code,
+                    'configured': True,
+                    'actual_long': 2,
+                    'actual_short': 0,
+                    'target_long': 0,
+                    'target_short': 0,
+                    'excess_long': 2,
+                    'excess_short': 0,
+                    'status': 'DEFERRED_LIMIT_LOCKED',
+                    'wait_reason': 'DEFERRED_LIMIT_LOCKED',
+                }
+            ]
+            window._runtime_client_store.apply(state, cursor, pub)
+            app.processEvents()
+
+            orders_grid = window.dashboard.orders.current_table
+            row_idx = _find_row_by_role(orders_grid, 'ord-unk')
+            self.assertGreaterEqual(row_idx, 0)
+            self.assertEqual(orders_grid.item(row_idx, 7).text(), '待核对（勿重复手动下单）')
+            self.assertFalse(orders_grid.isRowHidden(row_idx))
+
+            protection_grid = window.tables['protection']
+            self.assertEqual(protection_grid.rowCount(), 1)
+            self.assertEqual(protection_grid.item(0, 8).text(), '2')
+            self.assertEqual(protection_grid.item(0, 9).text(), '0')
+
+            manual_cycles = window.dashboard.manual.manual_tables['cycles']
+            self.assertEqual(manual_cycles.rowCount(), 1)
+            self.assertEqual(manual_cycles.item(0, 2).text(), '2')
+
+            market_row = window.dashboard.market_overview.display_rows[code]
+            self.assertIn(market_row.status, {'平仓待确认', '封板待平'})
+
+    def test_exchange_halt_and_slow_unacked_order_do_not_block_ui_render(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3, order_count=2, trade_count=1, cycle_count=1)
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            state, cursor, pub = builder.make_state(step=0, seq=1)
+            for market in state['view']['markets']:
+                market.update(
+                    fresh=False,
+                    market_session_active=False,
+                    symbol_health='MARKET_CLOSED',
+                    quote_time_reason='QUOTE_OUTSIDE_CURRENT_SESSION',
+                )
+            state['view']['orders'][0].update(
+                child_order_id='ord-slow',
+                send_state='CONFIRMED',
+                broker_state='NOT_SEEN',
+                potential_remaining=1,
+                terminal_confirmed=False,
+            )
+            window._runtime_client_store.apply(state, cursor, pub)
+            app.processEvents()
+
+            self.assertEqual(window.dashboard.toolbar_status[0][1].text(), '行情 休市')
+            orders_grid = window.dashboard.orders.current_table
+            row_idx = _find_row_by_role(orders_grid, 'ord-slow')
+            self.assertGreaterEqual(row_idx, 0)
+            self.assertEqual(orders_grid.item(row_idx, 7).text(), '等待回报')
+
+    def test_high_rate_64_symbol_burst_stays_responsive_without_hang_dumps(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=MAX_SYMBOLS, order_count=60, trade_count=60, cycle_count=8)
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            for step in range(50):
+                state, cursor, pub = builder.make_state(step=step, mutate_quotes=True, seq=step + 1)
+                window._runtime_client_store.apply(state, cursor, pub)
+                app.processEvents()
+            self.assertEqual(window.dashboard.hang_monitor.dump_count, 0)
+            self.assertEqual(window.dashboard.market_overview.grid.rowCount(), MAX_SYMBOLS)
+
+
+class ViewPureStateDerivationTests(unittest.TestCase):
+    def test_derive_connection_display_and_tray_status(self) -> None:
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=3, entry_authority='ARMED')
+        state, _cursor, _pub = builder.make_state(step=0, entry_authority='ARMED', seq=1)
+        view = state['view']
+
+        armed = derive_connection_display(
+            view,
+            stale=False,
+            truncated=False,
+            owner_lifecycle=None,
+            connection_recovery_source=None,
+            open_position_qty=0,
+        )
+        self.assertEqual(armed.state, '人工开仓已启用')
+        self.assertEqual(armed.health, '已连接')
+        self.assertEqual(armed.clock, '无已知异常')
+        self.assertEqual(armed.sync_label, '已同步')
+        self.assertTrue(armed.available)
+        self.assertEqual(derive_tray_status(view, stale=False), 'running')
+
+        crashed = derive_connection_display(
+            view,
+            stale=True,
+            truncated=False,
+            owner_lifecycle={'state': 'OWNER_CRASHED', 'error_code': 'E_TEST'},
+            connection_recovery_source=None,
+            open_position_qty=2,
+        )
+        self.assertEqual(crashed.state, '后台已异常退出')
+        self.assertIn('E_TEST', crashed.description)
+        self.assertEqual(crashed.health, '已退出')
+        self.assertFalse(crashed.available)
+        self.assertEqual(derive_tray_status(view, stale=True), 'error')
+
+        reconnecting = derive_connection_display(
+            view,
+            stale=True,
+            truncated=False,
+            owner_lifecycle={'state': 'VIEW_RECONNECTING'},
+            connection_recovery_source=None,
+            open_position_qty=0,
+        )
+        self.assertEqual(reconnecting.state, '视图重连中')
+        self.assertEqual(reconnecting.health, '状态未知')
+
+        draining_view = dict(view) | {'entry_authority': 'DISARMED', 'runtime_mode': 'DRAINING'}
+        draining = derive_connection_display(
+            draining_view,
+            stale=False,
+            truncated=False,
+            owner_lifecycle=None,
+            connection_recovery_source=None,
+            open_position_qty=3,
+        )
+        self.assertEqual(draining.state, '已停止新开仓')
+        self.assertIn('收尾保护中', draining.description)
+        self.assertIn('3 手', draining.description)
+        self.assertEqual(derive_tray_status(draining_view, stale=False), 'idle')
+
+        clock_bad_view = dict(view) | {'connection': dict(view['connection']) | {'clock_fault': 'NTP_SKEW'}}
+        clock_bad = derive_connection_display(
+            clock_bad_view,
+            stale=False,
+            truncated=False,
+            owner_lifecycle=None,
+            connection_recovery_source=None,
+            open_position_qty=0,
+        )
+        self.assertEqual(clock_bad.clock, '异常')
+        self.assertEqual(derive_tray_status(clock_bad_view, stale=False), 'error')
+
+    def test_derive_market_health_display_separates_ui_staleness_from_owner_lag(self) -> None:
+        stale_ui = derive_market_health_display(
+            ['新鲜', '新鲜'],
+            available=False,
+            stale=True,
+            owner_state=None,
+            snapshot_age=9,
+        )
+        self.assertEqual(stale_ui.label, '界面未更新 9 秒')
+        self.assertNotIn('行情已滞后', stale_ui.label)
+
+        owner_lag = derive_market_health_display(
+            ['新鲜', '行情已滞后'],
+            available=True,
+            stale=False,
+            owner_state=None,
+            snapshot_age=0,
+        )
+        self.assertEqual(owner_lag.label, '1 个合约滞后')
+        self.assertTrue(owner_lag.alert)
+
+        halted = derive_market_health_display(
+            ['休市', '休市'],
+            available=True,
+            stale=False,
+            owner_state=None,
+            snapshot_age=0,
+        )
+        self.assertEqual(halted.label, '休市')
+        self.assertFalse(halted.alert)
 
 
 class ViewBaselineHarnessTests(unittest.TestCase):

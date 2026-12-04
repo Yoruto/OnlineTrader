@@ -1,10 +1,10 @@
-"""Versioned Runtime state, local UI state and incremental Qt table models."""
+"""Versioned Runtime state and local UI state."""
 
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, Signal
+from PySide6.QtCore import QObject, Signal
 
 
 OWNER_RECHECK_OPERATIONS = frozenset({
@@ -210,74 +210,3 @@ class ClientStateStore(QObject):
                     return True, None
                 return allowed, reason
         return False, 'CAPABILITY_UNAVAILABLE'
-
-
-class RuntimeTableModel(QAbstractTableModel):
-    """Incremental row model keyed by an immutable Runtime business identity."""
-
-    def __init__(self, columns, identity, formatter=None, parent=None):
-        super().__init__(parent)
-        self.columns = tuple(columns)
-        self.identity = identity
-        self.formatter = formatter or (lambda row, key: row.get(key))
-        self._rows = []
-        self._by_id = {}
-
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self._rows)
-
-    def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.columns)
-
-    def data(self, index, role=Qt.DisplayRole):
-        if not index.isValid() or not 0 <= index.row() < len(self._rows):
-            return None
-        key, _ = self.columns[index.column()]
-        value = self.formatter(self._rows[index.row()], key)
-        if role in (Qt.DisplayRole, Qt.ToolTipRole):
-            return '—' if value is None or value == '' else str(value)
-        if role == Qt.UserRole:
-            return self._rows[index.row()].get(self.identity)
-        if role == Qt.TextAlignmentRole:
-            return int(Qt.AlignCenter)
-        return None
-
-    def headerData(self, section, orientation, role=Qt.DisplayRole):
-        if role == Qt.DisplayRole and orientation == Qt.Horizontal and 0 <= section < len(self.columns):
-            return self.columns[section][1]
-        return super().headerData(section, orientation, role)
-
-    def row_identity(self, row):
-        return self._rows[row].get(self.identity) if 0 <= row < len(self._rows) else None
-
-    def row_value(self, row):
-        return self._rows[row] if 0 <= row < len(self._rows) else None
-
-    @staticmethod
-    def _key(value):
-        return tuple(value) if isinstance(value, list) else value
-
-    def replace(self, rows):
-        values = [dict(row) for row in rows]
-        identities = [self._key(row.get(self.identity)) for row in values]
-        if any(value is None for value in identities) or len(set(identities)) != len(identities):
-            self.beginResetModel()
-            self._rows = values
-            self._by_id = {self._key(row.get(self.identity)): row for row in values}
-            self.endResetModel()
-            return
-        old_ids = [self._key(row[self.identity]) for row in self._rows]
-        if old_ids != identities:
-            self.beginResetModel()
-            self._rows = values
-            self._by_id = dict(zip(identities, values))
-            self.endResetModel()
-            return
-        changed = []
-        for index, row in enumerate(values):
-            if self._rows[index] != row:
-                changed.append(index)
-        self._rows = values
-        self._by_id = dict(zip(identities, values))
-        for index in changed:
-            self.dataChanged.emit(self.index(index, 0), self.index(index, len(self.columns) - 1))
