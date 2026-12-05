@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from online_trader.configuration.baseline import load_confirmed_baseline
-from online_trader.dsv_runtime.startup_inference import infer_startup_symbol_state
+from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
+from online_trader.dsv_runtime.startup_inference import (
+    TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY,
+    TRADE_ATTRIBUTION_CONFIRMED_TODAY,
+    TRADE_ATTRIBUTION_UNCONFIRMED,
+    _classify_trading_day_attribution,
+    infer_startup_symbol_state,
+)
 
 
 DAY = '2026-11-13'
@@ -226,6 +236,241 @@ class StartupInferencePlanBTests(unittest.TestCase):
         # Reaching max_daily_orders=1 blocks NEW entries, but MUST NOT flatten the proved 5-lot position.
         self.assertEqual(res['target_long'], 5)
         self.assertEqual(res['reason'], 'PROVED_OPEN_MATCH')
+
+    def test_unconfirmed_timeless_trade_preserves_fact_blocks_entries_and_retains_proved_protection(self):
+        spec, trade = _spec_and_trade()
+        bars = _bars([
+            (1025, 1030, 1020, 1028),
+            (1028, 1062, 1027, 1061),
+            (1061, 1065, 1059, 1063),
+        ])
+        trades = [
+            {
+                'trade_id': 't-proved',
+                'order_id': 'o-proved',
+                'direction': 'BUY',
+                'offset': 'OPEN',
+                'quantity': 5,
+                'price': '1060',
+                'timestamp_utc': f'{DAY}T01:11:10Z',
+            },
+            {
+                'trade_id': 't-timeless',
+                'order_id': 'o-timeless',
+                'direction': 'SELL',
+                'offset': 'OPEN',
+                'quantity': 2,
+                'price': '1061',
+                'source_time_ns': None,
+            },
+        ]
+        res = infer_startup_symbol_state(
+            contract_id=CONTRACT,
+            spec=spec,
+            trade_settings=trade,
+            trading_day=DAY,
+            market=_market(long_today=5, last='1063'),
+            today_trades=trades,
+            minute_bars=bars,
+        )
+        self.assertEqual(res['unconfirmed_trade_count'], 1)
+        self.assertEqual(len(res['unconfirmed_trades']), 1)
+        self.assertEqual(res['unconfirmed_trades'][0]['trade_id'], 't-timeless')
+        self.assertEqual(res['unconfirmed_trades'][0]['attribution'], TRADE_ATTRIBUTION_UNCONFIRMED)
+        self.assertEqual(res['target_count'], 1)
+        self.assertTrue(res['day_stop'])
+        self.assertEqual(res['day_stop_reason'], 'UNCONFIRMED_TRADE_ATTRIBUTION')
+        self.assertEqual(res['target_long'], 5)
+        self.assertEqual(res['reason'], 'PROVED_OPEN_MATCH')
+
+    def test_unconfirmed_timeless_trade_alone_does_not_prove_position_and_blocks_entries(self):
+        spec, trade = _spec_and_trade()
+        bars = _bars([
+            (1025, 1030, 1020, 1028),
+            (1028, 1062, 1027, 1061),
+            (1061, 1065, 1059, 1063),
+        ])
+        trades = [
+            {
+                'trade_id': 't-timeless-long',
+                'order_id': 'o-timeless-long',
+                'direction': 'BUY',
+                'offset': 'OPEN',
+                'quantity': 5,
+                'price': '1060',
+                'source_time_ns': None,
+            },
+        ]
+        res = infer_startup_symbol_state(
+            contract_id=CONTRACT,
+            spec=spec,
+            trade_settings=trade,
+            trading_day=DAY,
+            market=_market(long_today=5, last='1063'),
+            today_trades=trades,
+            minute_bars=bars,
+        )
+        self.assertEqual(res['target_long'], 0)
+        self.assertEqual(res['target_count'], 0)
+        self.assertEqual(res['unconfirmed_trade_count'], 1)
+        self.assertTrue(res['day_stop'])
+        self.assertEqual(res['day_stop_reason'], 'UNCONFIRMED_TRADE_ATTRIBUTION')
+
+    def test_confirmed_other_day_trade_excluded_without_unconfirmed_flag_or_day_stop(self):
+        spec, trade = _spec_and_trade()
+        trades = [
+            {
+                'trade_id': 't-yesterday',
+                'order_id': 'o-yesterday',
+                'direction': 'BUY',
+                'offset': 'OPEN',
+                'quantity': 5,
+                'price': '1060',
+                'trading_day': '2026-11-12',
+            },
+        ]
+        res = infer_startup_symbol_state(
+            contract_id=CONTRACT,
+            spec=spec,
+            trade_settings=trade,
+            trading_day=DAY,
+            market=_market(long_today=0, last='1063'),
+            today_trades=trades,
+            minute_bars=[],
+        )
+        self.assertEqual(res['target_count'], 0)
+        self.assertEqual(res['unconfirmed_trade_count'], 0)
+        self.assertFalse(res['day_stop'])
+        self.assertEqual(res['reason'], 'FLAT_BASELINE')
+
+    def test_malformed_trading_day_fails_closed_to_unconfirmed(self):
+        dt = datetime(2026, 11, 13, 1, 10, tzinfo=timezone.utc)
+        self.assertEqual(
+            _classify_trading_day_attribution(
+                dt,
+                item_trading_day=None,
+                trading_day='2026/11/13',
+                parsed_windows=[],
+            ),
+            TRADE_ATTRIBUTION_UNCONFIRMED,
+        )
+        self.assertEqual(
+            _classify_trading_day_attribution(
+                dt,
+                item_trading_day='bad-day',
+                trading_day=DAY,
+                parsed_windows=[],
+            ),
+            TRADE_ATTRIBUTION_UNCONFIRMED,
+        )
+
+    def test_monday_empty_windows_accepts_friday_night_and_saturday_tail_and_rejects_weekend_evenings(self):
+        monday = '2026-11-16'
+        fri_night = datetime(2026, 11, 13, 13, 30, tzinfo=timezone.utc)   # Fri 21:30 BJT
+        sat_tail = datetime(2026, 11, 13, 17, 30, tzinfo=timezone.utc)    # Sat 01:30 BJT
+        sat_even = datetime(2026, 11, 14, 13, 0, tzinfo=timezone.utc)     # Sat 21:00 BJT
+        sun_even = datetime(2026, 11, 15, 13, 0, tzinfo=timezone.utc)     # Sun 21:00 BJT
+
+        self.assertEqual(
+            _classify_trading_day_attribution(
+                fri_night, item_trading_day=None, trading_day=monday, parsed_windows=[],
+            ),
+            TRADE_ATTRIBUTION_CONFIRMED_TODAY,
+        )
+        self.assertEqual(
+            _classify_trading_day_attribution(
+                sat_tail, item_trading_day=None, trading_day=monday, parsed_windows=[],
+            ),
+            TRADE_ATTRIBUTION_CONFIRMED_TODAY,
+        )
+        self.assertEqual(
+            _classify_trading_day_attribution(
+                sat_even, item_trading_day=None, trading_day=monday, parsed_windows=[],
+            ),
+            TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY,
+        )
+        self.assertEqual(
+            _classify_trading_day_attribution(
+                sun_even, item_trading_day=None, trading_day=monday, parsed_windows=[],
+            ),
+            TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY,
+        )
+
+    def test_sdk_adapter_collect_startup_facts_classifies_zero_today_and_prior_day_timestamps(self):
+        adapter = SimpleNamespace(
+            contracts=[CONTRACT],
+            periods={},
+            minutes={},
+            calendar=object(),
+            _contract=lambda tr: tr.instrument_id,
+        )
+        today_ns = int(datetime(2026, 11, 13, 1, 11, tzinfo=timezone.utc).timestamp() * 1_000_000_000)
+        prior_ns = int(datetime(2026, 11, 12, 1, 11, tzinfo=timezone.utc).timestamp() * 1_000_000_000)
+        trades = {
+            't-zero': SimpleNamespace(
+                instrument_id=CONTRACT,
+                trade_id='t-zero',
+                order_id='o-zero',
+                direction='BUY',
+                offset='OPEN',
+                volume=1,
+                price=1060,
+                trade_date_time=0,
+            ),
+            't-today': SimpleNamespace(
+                instrument_id=CONTRACT,
+                trade_id='t-today',
+                order_id='o-today',
+                direction='BUY',
+                offset='OPEN',
+                volume=5,
+                price=1060,
+                trade_date_time=today_ns,
+            ),
+            't-prior': SimpleNamespace(
+                instrument_id=CONTRACT,
+                trade_id='t-prior',
+                order_id='o-prior',
+                direction='BUY',
+                offset='OPEN',
+                volume=3,
+                price=1050,
+                trade_date_time=prior_ns,
+            ),
+        }
+
+        def fake_native_day(_cal, _code, stamp):
+            return {'trading_day': DAY if int(stamp) == today_ns else '2026-11-12'}
+
+        with patch('online_trader.dsv_runtime.sdk_adapter.native_day', side_effect=fake_native_day):
+            facts = DsvSdkAdapter._collect_startup_facts(adapter, DAY, trades)
+
+        rows = {row['trade_id']: row for row in facts[CONTRACT]['today_trades']}
+        self.assertEqual(set(rows), {'t-zero', 't-today'})
+        self.assertEqual(rows['t-today']['trading_day'], DAY)
+        self.assertEqual(rows['t-today']['source_time_ns'], str(today_ns))
+        self.assertIsNone(rows['t-zero']['trading_day'])
+        self.assertIsNone(rows['t-zero']['source_time_ns'])
+
+        spec, trade = _spec_and_trade()
+        bars = _bars([
+            (1025, 1030, 1020, 1028),
+            (1028, 1062, 1027, 1061),
+            (1061, 1065, 1059, 1063),
+        ])
+        res = infer_startup_symbol_state(
+            contract_id=CONTRACT,
+            spec=spec,
+            trade_settings=trade,
+            trading_day=DAY,
+            market=_market(long_today=5, last='1063'),
+            today_trades=facts[CONTRACT]['today_trades'],
+            minute_bars=bars,
+        )
+        self.assertEqual(res['unconfirmed_trade_count'], 1)
+        self.assertEqual(res['unconfirmed_trades'][0]['trade_id'], 't-zero')
+        self.assertTrue(res['day_stop'])
+        self.assertEqual(res['target_long'], 5)
 
 
 if __name__ == '__main__':

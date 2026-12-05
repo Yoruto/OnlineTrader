@@ -105,6 +105,7 @@ class RunnerPreviewMixin:
                 target_short=res['target_short'],
                 target_count=res['target_count'],
                 day_stop=res['day_stop'],
+                unconfirmed_trade_count=res.get('unconfirmed_trade_count', 0),
                 reason=res['reason'],
             )
         state['startup_inference'] = inferred

@@ -1429,12 +1429,19 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             if code not in facts:
                 continue
             stamp = getattr(tr, 'trade_date_time', None)
+            trade_day: str | None = None
+            source_time_ns: str | None = None
             if type(stamp) is int and stamp > 0:
-                try:
-                    if native_day(self.calendar, code, str(stamp))['trading_day'] != day:
-                        continue
-                except TraderError:
-                    pass
+                source_time_ns = str(stamp)
+                if self.calendar is not None:
+                    try:
+                        resolved_day = native_day(self.calendar, code, source_time_ns)['trading_day']
+                    except TraderError:
+                        trade_day = None
+                    else:
+                        if resolved_day != day:
+                            continue
+                        trade_day = resolved_day
             try:
                 qty = native_integer(getattr(tr, 'volume', 0), minimum=1)
                 px = number(getattr(tr, 'price', None))
@@ -1449,7 +1456,8 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 'offset': getattr(tr, 'offset', ''),
                 'quantity': qty,
                 'price': px,
-                'source_time_ns': None if stamp is None else str(stamp),
+                'trading_day': trade_day,
+                'source_time_ns': source_time_ns,
             })
         return facts
 

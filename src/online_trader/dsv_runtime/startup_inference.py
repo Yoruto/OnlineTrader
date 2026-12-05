@@ -18,6 +18,10 @@ from online_trader.dsv_core.transition import price_value, protect
 
 _BEIJING = timezone(timedelta(hours=8))
 
+TRADE_ATTRIBUTION_CONFIRMED_TODAY = 'CONFIRMED_TODAY'
+TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY = 'CONFIRMED_OTHER_DAY'
+TRADE_ATTRIBUTION_UNCONFIRMED = 'UNCONFIRMED'
+
 
 def _utc(value):
     if type(value) is not str:
@@ -67,6 +71,52 @@ def _bar_time_utc(bar):
     return None
 
 
+def _classify_trading_day_attribution(
+    dt: datetime | None,
+    *,
+    item_trading_day: str | None,
+    trading_day: str,
+    parsed_windows: list[tuple[datetime, datetime]],
+) -> str:
+    """Classify an event into CONFIRMED_TODAY, CONFIRMED_OTHER_DAY, or UNCONFIRMED."""
+    target_day = str(trading_day).strip()
+    try:
+        td = date.fromisoformat(target_day)
+    except ValueError:
+        return TRADE_ATTRIBUTION_UNCONFIRMED
+    if item_trading_day is not None and str(item_trading_day).strip():
+        item_day = str(item_trading_day).strip()
+        try:
+            date.fromisoformat(item_day)
+        except ValueError:
+            return TRADE_ATTRIBUTION_UNCONFIRMED
+        return TRADE_ATTRIBUTION_CONFIRMED_TODAY if item_day == target_day else TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
+    if dt is None:
+        return TRADE_ATTRIBUTION_UNCONFIRMED
+    if parsed_windows:
+        if any(open_dt <= dt < close_dt for open_dt, close_dt in parsed_windows):
+            return TRADE_ATTRIBUTION_CONFIRMED_TODAY
+        return TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
+    civil = dt.astimezone(_BEIJING)
+    cdate = civil.date()
+    if cdate > td:
+        return TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
+    if cdate == td:
+        # Same Beijing date: night tail (00:00-02:59) and day session (08:30-16:00) belong to td;
+        # evening session (>= 20:00) on td belongs to the NEXT trading day.
+        return TRADE_ATTRIBUTION_CONFIRMED_TODAY if civil.hour < 20 else TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
+    if td.weekday() == 0:
+        # Monday trading day: Friday evening (>= 20:00) and Saturday post-midnight night tail (< 03:00).
+        if cdate == td - timedelta(days=3) and civil.hour >= 20:
+            return TRADE_ATTRIBUTION_CONFIRMED_TODAY
+        if cdate == td - timedelta(days=2) and civil.hour < 3:
+            return TRADE_ATTRIBUTION_CONFIRMED_TODAY
+        return TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
+    if cdate == td - timedelta(days=1) and civil.hour >= 20:
+        return TRADE_ATTRIBUTION_CONFIRMED_TODAY
+    return TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
+
+
 def _belongs_to_trading_day(
     dt: datetime | None,
     *,
@@ -74,31 +124,16 @@ def _belongs_to_trading_day(
     trading_day: str,
     parsed_windows: list[tuple[datetime, datetime]],
 ) -> bool:
-    """Return True if ``dt`` belongs to ``trading_day`` (supporting cross-midnight night sessions)."""
-    if item_trading_day:
-        return str(item_trading_day) == str(trading_day)
-    if dt is None:
-        return True
-    if parsed_windows:
-        return any(open_dt <= dt < close_dt for open_dt, close_dt in parsed_windows)
-    try:
-        td = date.fromisoformat(str(trading_day))
-    except ValueError:
-        return True
-    civil = dt.astimezone(_BEIJING)
-    cdate = civil.date()
-    if cdate > td:
-        return False
-    if cdate == td:
-        # Same Beijing date: night tail (00:00-02:30) and day session (08:30-16:00) belong to td;
-        # evening session (>= 20:00) on td belongs to the NEXT trading day.
-        return civil.hour < 20
-    # Prior Beijing date: only evening night session (>= 20:00) on the immediately preceding
-    # business day (or Friday evening for Monday) can belong to td.
-    earliest_night_date = td - timedelta(days=3 if td.weekday() == 0 else 1)
-    if cdate < earliest_night_date:
-        return False
-    return civil.hour >= 20
+    """Return True if ``dt`` is confirmed to belong to ``trading_day``."""
+    return (
+        _classify_trading_day_attribution(
+            dt,
+            item_trading_day=item_trading_day,
+            trading_day=trading_day,
+            parsed_windows=parsed_windows,
+        )
+        == TRADE_ATTRIBUTION_CONFIRMED_TODAY
+    )
 
 
 def _evaluate_side_plan_b(
@@ -128,7 +163,7 @@ def _evaluate_side_plan_b(
 
     earliest_lot = open_lots[0]
     t_open = earliest_lot['time']
-    if t_open is None:
+    if t_open is None or any(lot.get('time') is None for lot in open_lots):
         return 0, None, 'UNPROVED_MISSING_FILL_TIME'
 
     # Check entry trading window constraints.
@@ -321,8 +356,10 @@ def infer_startup_symbol_state(
                                 'bar_id': raw.get('bar_id')})
     normalized_bars.sort(key=lambda b: b['time'])
 
-    # Replay today's trades FIFO to reconstruct target_count, net_loss, stop_streak, and open lots.
+    # Partition fills by 3-state trading-day attribution so timeless/unconfirmed fills
+    # never corrupt intraday counters, FIFO matching, or day-stop reconstruction.
     parsed_trades = []
+    unconfirmed_trades = []
     for idx, tr in enumerate(today_trades or ()):
         offset = str(tr.get('offset') or tr.get('native_offset') or '')
         direction = str(tr.get('direction') or '')
@@ -332,14 +369,15 @@ def infer_startup_symbol_state(
         if qty <= 0 or price_value(tr.get('price')) is None:
             continue
         t = _trade_time_utc(tr)
-        if not _belongs_to_trading_day(
+        attribution = _classify_trading_day_attribution(
             t,
             item_trading_day=tr.get('trading_day'),
             trading_day=trading_day,
             parsed_windows=parsed_windows,
-        ):
+        )
+        if attribution == TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY:
             continue
-        parsed_trades.append({
+        trade_record = {
             'seq': idx,
             'trade_id': str(tr.get('trade_id') or tr.get('native_trade_id') or idx),
             'order_id': str(tr.get('order_id') or tr.get('native_order_id') or idx),
@@ -348,7 +386,20 @@ def infer_startup_symbol_state(
             'qty': qty,
             'price': Decimal(str(tr['price'])),
             'time': t,
-        })
+        }
+        if attribution == TRADE_ATTRIBUTION_UNCONFIRMED:
+            unconfirmed_trades.append({
+                'trade_id': trade_record['trade_id'],
+                'order_id': trade_record['order_id'],
+                'direction': direction,
+                'offset': offset,
+                'quantity': qty,
+                'price': decimal_text(trade_record['price']),
+                'source_time_ns': tr.get('source_time_ns'),
+                'attribution': TRADE_ATTRIBUTION_UNCONFIRMED,
+            })
+            continue
+        parsed_trades.append(trade_record)
     parsed_trades.sort(key=lambda r: (r['time'] or datetime.min.replace(tzinfo=timezone.utc), r['seq']))
 
     order_vol = int(spec.get('order_volume') or 0)
@@ -444,6 +495,10 @@ def infer_startup_symbol_state(
     if max_stops > 0 and stop_offset > 0 and net_loss >= stop_offset * max_stops:
         day_stop = True
         day_stop_reason = day_stop_reason or 'NET_LOSS_STOP'
+    if unconfirmed_trades:
+        # Unconfirmed fill attribution blocks new entries without clearing proved position protection.
+        day_stop = True
+        day_stop_reason = day_stop_reason or 'UNCONFIRMED_TRADE_ATTRIBUTION'
 
     base_summary = {
         'contract_id': contract_id,
@@ -459,6 +514,8 @@ def infer_startup_symbol_state(
         'day_stop_reason': day_stop_reason,
         'last_signal_bar': last_signal_bar,
         'night_had_open_fill': night_had_open_fill,
+        'unconfirmed_trade_count': len(unconfirmed_trades),
+        'unconfirmed_trades': unconfirmed_trades,
         'proved_position': None,
     }
 
