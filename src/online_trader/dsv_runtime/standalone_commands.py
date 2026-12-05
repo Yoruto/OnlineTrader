@@ -211,6 +211,20 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
                 'resolution_note': note,
             }
         if snapshot.get('clock_recovery_required'):
+            has_unreconciled_orders = any(
+                not execution_resolved(order)
+                and (
+                    order.get('send_state') != 'NATIVE_SEEN'
+                    or order.get('cancel_status') == 'UNKNOWN'
+                    or order.get('terminal_conflict')
+                    or order.get('reported_fill_qty') != order.get('filled_qty')
+                )
+                for order in (snapshot.get('orders') or {}).values()
+                if isinstance(order, dict)
+            )
+            has_sync_isolation = bool(snapshot.get('sync_pending_by_contract'))
+            if not snapshot.get('clock_native_reconciled') and (has_unreconciled_orders or has_sync_isolation):
+                return common | {'action': 'RECONCILE'}
             return common | {
                 'action': 'CLOCK_RECOVER',
                 'clock_recovery_id': parameters.get('clock_recovery_id') or snapshot.get('clock_recovery_id'),

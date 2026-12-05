@@ -457,6 +457,8 @@
       "requirements": [],
       "timeout_seconds": 30,
       "cases": [
+        "ClockFaultAndUnknownOrderDeadlockTests.test_clock_recover_returns_explicit_receipt_and_preserves_disarmed",
+        "ClockFaultAndUnknownOrderDeadlockTests.test_request_reconciliation_breaks_deadlock_when_clock_fault_coexists_with_unknown_order",
         "ColdClockMigrationTests.test_copy_preserves_checkpoint_and_rejects_an_active_writer",
         "TimerRecoveryTests.test_monotonic_values_from_another_boot_are_not_compared",
         "TimerRecoveryTests.test_proved_utc_elapsed_is_rebased_conservatively"

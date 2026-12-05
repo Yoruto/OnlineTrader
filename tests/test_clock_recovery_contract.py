@@ -60,3 +60,135 @@ class ColdClockMigrationTests(unittest.TestCase):
             self.assertEqual(migrated.execute('SELECT kind FROM events').fetchall(), [('TIME_SCHEMA_MIGRATED',)])
         with self.assertRaises(TraderError):
             migrate_time_copy(source, target)
+
+
+class ClockFaultAndUnknownOrderDeadlockTests(unittest.TestCase):
+    def test_request_reconciliation_breaks_deadlock_when_clock_fault_coexists_with_unknown_order(self):
+        from online_trader.dsv_runtime.standalone_commands import translate_workbench_command
+
+        body = {
+            'command_id': 'cmd-rec-1',
+            'operation': 'REQUEST_RECONCILIATION',
+            'scope': {'scope_type': 'ACCOUNT', 'scope_ids': []},
+            'parameters': {'requested_scope': 'FULL_ACCOUNT', 'position_cycle_id': None},
+            'binding': {'account_key': 'DEV:clk-1', 'kernel_boot_id': 'boot-clk-1', 'config_revision': '1'},
+        }
+        snapshot_blocked = {
+            'scope': {'account_key': 'DEV:clk-1', 'runtime_boot_id': 'boot-clk-1'},
+            'clock_recovery_required': 'WALL_CLOCK_DISCONTINUITY',
+            'clock_recovery_id': 'round-clk-1',
+            'clock_native_reconciled': False,
+            'orders': {
+                'child-1': {
+                    'send_state': 'SEND_POSSIBLE',
+                    'cancel_status': None,
+                    'terminal_confirmed': False,
+                    'reported_fill_qty': 0,
+                    'filled_qty': 0,
+                },
+            },
+            'sync_pending_by_contract': {'DCE.p2701': True},
+        }
+        cmd_reconcile = translate_workbench_command(
+            body, snapshot_blocked, runtime_boot_id='boot-clk-1', configuration_revision='1',
+        )
+        self.assertEqual(cmd_reconcile['action'], 'RECONCILE')
+
+        snapshot_reconciled = dict(snapshot_blocked) | {
+            'clock_native_reconciled': True,
+            'sync_pending_by_contract': {},
+            'orders': {
+                'child-1': {
+                    'send_state': 'NATIVE_SEEN',
+                    'cancel_status': None,
+                    'terminal_confirmed': True,
+                    'reported_fill_qty': 0,
+                    'filled_qty': 0,
+                },
+            },
+        }
+        cmd_clock = translate_workbench_command(
+            body, snapshot_reconciled, runtime_boot_id='boot-clk-1', configuration_revision='1',
+        )
+        self.assertEqual(cmd_clock['action'], 'CLOCK_RECOVER')
+        self.assertEqual(cmd_clock['clock_recovery_id'], 'round-clk-1')
+
+    def test_clock_recover_returns_explicit_receipt_and_preserves_disarmed(self):
+        from queue import Queue
+        from threading import get_ident
+        from types import SimpleNamespace
+        from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
+        from online_trader.dsv_runtime.runner import DsvSession
+        from online_trader.dsv_runtime.standalone_owner import StandaloneDsvOwner
+        from qa.target_owner.offline_runtime import DAY, OfflineAdapter, profile
+
+        prof = profile()
+        account_key = 'DEV:clk-owner'
+        boot_id = 'boot-clk-owner'
+        with TemporaryDirectory() as tmp:
+            adapter = OfflineAdapter(Queue(), profile=prof)
+            session = DsvSession(
+                Path(tmp) / 'session.db',
+                account_key=account_key,
+                provider='OFFLINE',
+                trading_day=DAY,
+                profile=prof,
+                port=adapter,
+            )
+            try:
+                session._scope['runtime_boot_id'] = boot_id
+                binding = StandaloneOwnerBinding(
+                    boot_id, account_key, 'OFFLINE',
+                    SimpleNamespace(matches=lambda: True),
+                    SimpleNamespace(matches=lambda key: key == account_key),
+                )
+                conn = SimpleNamespace(broker_connected=True, read_only=False, source_epoch=1, complete=lambda: True)
+                owner = StandaloneDsvOwner(session, adapter, conn, prof, binding, '1')
+                adapter.check_clock_recovery = lambda _state: None
+                session._state['clock_recovery_required'] = 'WALL_CLOCK_DISCONTINUITY'
+                session._state['clock_recovery_id'] = 'round-clk-2'
+                session._state['clock_native_reconciled'] = True
+                session._state['clock_health'] = {'continuous_samples': 2}
+                session._state['time_sample'] = {
+                    'now_utc': '2026-11-13T01:05:00Z',
+                    'monotonic_ns': '1000',
+                    'clock_epoch': 'clk-1',
+                }
+
+                from online_trader.contracts.codec import payload_hash
+                ctx = owner.contexts.issue(
+                    'peer-1',
+                    'OPERATOR_COMMAND',
+                    'REQUEST_RECONCILIATION',
+                    account_key,
+                    kernel_epoch=str(owner.kernel_epoch),
+                    revisions=owner.revisions,
+                )
+                msg = {
+                    'protocol_version': '1.0',
+                    'type': 'OperatorCommand',
+                    'message_id': 'msg-clk-recover-1',
+                    'connection_id': 'conn-1',
+                    'correlation_id': None,
+                    'sent_at_utc': '2026-11-13T01:05:00Z',
+                    'kernel_boot_id': boot_id,
+                    'account_key': account_key,
+                    'body': {
+                        'command_id': 'cmd-clk-recover-1',
+                        'operation': 'REQUEST_RECONCILIATION',
+                        'scope': {'scope_type': 'ACCOUNT', 'scope_ids': []},
+                        'parameters': {'requested_scope': 'FULL_ACCOUNT', 'position_cycle_id': None},
+                        'context_id': ctx['context_id'],
+                        'expected_revisions': owner.revisions,
+                        'kernel_epoch': str(owner.kernel_epoch),
+                        'payload_hash': '',
+                    },
+                }
+                msg['body']['payload_hash'] = payload_hash(msg)
+                receipt = owner.execute_command(msg, peer_id='peer-1').result()
+                self.assertEqual(receipt['status'], 'SUCCEEDED')
+                self.assertIn('时钟异常核对已完成', receipt['reason'])
+                self.assertFalse(session._state['running'])
+                self.assertIsNone(session._state.get('clock_recovery_required'))
+            finally:
+                session.close()

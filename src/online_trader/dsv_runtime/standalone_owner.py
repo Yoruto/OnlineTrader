@@ -884,6 +884,8 @@ class StandaloneDsvOwner:
                 receipt_reason = '后台独立柜台核对正在进行中（核对尚未完成，正常合约继续运行，请稍候查看结果）。'
             elif 'CROSS_DAY_ORDERS_MANUALLY_RESOLVED' in decision_reasons:
                 receipt_reason = '跨交易日异常委托已完成人工核对结案（策略保持停开，请核对持仓后再决定是否启动）。'
+            elif 'CLOCK_RECOVERED' in decision_reasons:
+                receipt_reason = '时钟异常核对已完成（策略保持停开，请核对行情与持仓后再决定是否启动）。'
             else:
                 receipt_reason = '柜台事实核对完成。'
         else:
