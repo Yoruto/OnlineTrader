@@ -110,6 +110,7 @@ class WorkbenchLayout:
                 market_read_busy=lambda: self.market_reads.busy,
                 can_read_offset=lambda: window.store is not None and window.selected_account is not None,
                 read_offset=self._start_parameter_offset,
+                on_config_recovered=window.on_disk_config_recovered,
             ),
         )
         self.last_state = None
@@ -667,6 +668,8 @@ class WorkbenchLayout:
             'parameters': self.parameter_tab,
         }
         page = pages.get(target)
+        if target == 'parameters':
+            self.parameters.refresh_disk_config_health()
         if page is not None:
             self.show_details(page)
 
@@ -678,6 +681,7 @@ class WorkbenchLayout:
             view, pending, stale=stale, truncated=truncated, issue=window.home_issue,
             owner_lifecycle=window.owner_lifecycle,
             snapshot_age=window.published_snapshot_age() if view is not None else None,
+            disk_config_error=self.parameters.disk_config_error,
         )
 
     # Compatibility access for existing X11-independent desktop inspection callers.
@@ -1015,6 +1019,7 @@ class WorkbenchLayout:
         attention = attention_summary(
             view, pending, stale=stale, truncated=truncated, issue=w.home_issue,
             owner_lifecycle=owner_lifecycle, snapshot_age=snapshot_age,
+            disk_config_error=self.parameters.disk_config_error,
         )
         self.home_header_panel.render(
             funds, attention, view=view, connected=connected, synced=synced,

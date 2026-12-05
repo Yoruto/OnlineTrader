@@ -101,10 +101,19 @@ def attention_summary(
     issue: str,
     owner_lifecycle: ProjectionRecord,
     snapshot_age: int | None,
+    disk_config_error: str | None = None,
 ) -> Attention | None:
     if view is None:
         if issue:
             return _home_issue_banner(issue)
+        if disk_config_error:
+            return {
+                'title': '本地启动配置异常',
+                'items': [disk_config_error],
+                'reconcile': False,
+                'detail_target': 'parameters',
+                'detail_text': '修复启动配置',
+            }
         return None
     connection = view['connection']
     connected = connection.get('broker_connected', False)
@@ -306,6 +315,13 @@ def attention_summary(
             detail_target='parameters',
             detail_text='核对策略参数',
             items=[str(notice.get('message') or '请核对当前参数后手动启动策略。')],
+        )
+    elif disk_config_error:
+        result.update(
+            title='本地下次启动配置异常（不影响当前运行）',
+            detail_target='parameters',
+            detail_text='修复启动配置',
+            items=[disk_config_error],
         )
     else:
         return None

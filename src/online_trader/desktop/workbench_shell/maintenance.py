@@ -213,6 +213,73 @@ class WorkbenchMaintenanceCoordinator:
         controller.start()
         return True
 
+    def reattach_runtime(self, *, account: str | None = None) -> bool:
+        host = self._host
+        message_box = host.message_box_cls()
+        if (host._closing or host._runtime_shutdown_in_progress
+                or host._runtime_bootstrap is not None):
+            message_box.information(host, '连接交易服务', '请等待当前连接或维护操作结束后再试。')
+            return False
+        if not host._runtime_mode:
+            return False
+        if host.view is not None and host._runtime_coordinator is not None:
+            host.show_home_feedback('当前已连接到后台 Runtime。')
+            host.dashboard.reload_accounts()
+            return True
+        root = host._resolve_runtime_root()
+        if root is None:
+            message_box.warning(host, '连接交易服务', '当前会话未绑定 runtime 目录，无法重新连接 Runtime。')
+            return False
+        from online_trader.desktop.runtime_bootstrap import BootstrapController
+
+        target_account = account if account is not None else host._runtime_account
+        host.show_home_feedback('正在检查并重新连接后台 Runtime（新增开仓保持关闭）…')
+        controller = BootstrapController(
+            root,
+            account=target_account,
+            attach_policy='attach-any',
+            parent=host,
+        )
+        host._runtime_bootstrap = controller
+        host.dashboard.reload_accounts()
+
+        def cleanup() -> None:
+            if host._runtime_bootstrap is controller:
+                host._runtime_bootstrap = None
+            controller.deleteLater()
+
+        def on_ready(new_pipe: str) -> None:
+            cleanup()
+            if host._closing:
+                return
+            host.home_issue = ''
+            host._attach_runtime_pipe(new_pipe)
+            host.show_home_feedback('已重新连接到后台 Runtime（未改变当前开仓权限）。')
+            host.dashboard.render_home()
+            host.dashboard.reload_accounts()
+
+        def on_failed(error: BaseException) -> None:
+            cleanup()
+            code = getattr(error, 'code', 'E_RUNTIME_START')
+            text = str(error)
+            host.home_issue = text if f'错误码：{code}' in text else f'{text}\n\n错误代码：{code}'
+            host.show_home_feedback(f'Runtime 未连接（{code}）；可核对配置、切换账号或查看诊断。')
+            host.dashboard.render_home()
+            host.dashboard.reload_accounts()
+            host.message_box_cls().critical(host, '连接后台服务失败', host.home_issue)
+
+        def on_cancelled() -> None:
+            cleanup()
+            host.show_home_feedback('已取消等待连接后台 Runtime；当前处于未连接状态。')
+            host.dashboard.render_home()
+            host.dashboard.reload_accounts()
+
+        controller.ready.connect(on_ready)
+        controller.failed.connect(on_failed)
+        controller.cancelled.connect(on_cancelled)
+        controller.start()
+        return True
+
     def confirm_and_stop_runtime(self) -> bool:
         host = self._host
         if (not host._runtime_mode or not host.pipe_name

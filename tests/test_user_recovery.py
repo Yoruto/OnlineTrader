@@ -135,7 +135,8 @@ class ConfigOverridesRecoveryTests(unittest.TestCase):
 
             reset_profile = repo.reset_overrides_to_defaults()
             self.assertEqual(reset_profile.content_hash, baseline.content_hash)
-            self.assertFalse(repo.overrides_path().exists())
+            self.assertTrue(repo.overrides_path().is_file())
+            self.assertFalse(repo.overrides_missing_with_backup())
             self.assertEqual(repo.load_effective().content_hash, baseline.content_hash)
             self.assertTrue(any('OnlineTrader-overrides.json.corrupt-' in p.name for p in root.iterdir()))
 

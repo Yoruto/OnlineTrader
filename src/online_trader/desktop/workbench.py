@@ -195,7 +195,7 @@ class WorkbenchWindow(StatusWindow):
         self.filter_input.setPlaceholderText('搜索合约、名称或月份')
         self.filter_input.textChanged.connect(self.filter_markets)
         self.accounts_button=QPushButton('账户管理')
-        self.attach_button=QPushButton('查看所选账户')
+        self.attach_button=QPushButton('重新连接 Runtime' if runtime_view else '查看所选账户')
         self.accounts_button.clicked.connect(self.open_accounts)
         self.attach_button.clicked.connect(self.attach_selected)
         self.data_button=QPushButton('历史与交易日历')
@@ -900,6 +900,9 @@ class WorkbenchWindow(StatusWindow):
     def switch_runtime_account(self, target_account_id):
         return self._maintenance.switch_runtime_account(target_account_id)
 
+    def reattach_runtime(self, *, account=None):
+        return self._maintenance.reattach_runtime(account=account)
+
     def _open_status_reports(self) -> None:
         super().open_reports()
 
@@ -942,6 +945,27 @@ class WorkbenchWindow(StatusWindow):
         if store is None:
             raise TraderError('E_RUNTIME_CONFIG', '当前未挂载可写配置存储。')
         store.save_profile(profile)
+
+    def on_disk_config_recovered(self, restored: DsvProfile, message: str) -> None:
+        if self._runtime_mode and self.view is None:
+            self.home_issue = ''
+            self.dashboard.render_home()
+            self.dashboard.reload_accounts()
+            box = self.message_box_cls()
+            answer = box.question(
+                self,
+                '配置已修复',
+                '本地启动配置已修复完成。\n\n是否立即重新连接或启动后台交易服务（新增开仓保持关闭）？',
+                box.StandardButton.Yes | box.StandardButton.No,
+                box.StandardButton.Yes,
+            )
+            if answer == box.StandardButton.Yes:
+                self.reattach_runtime()
+            else:
+                self.show_home_feedback('本地启动配置已修复；可随时在「账户」页点击「重新连接 Runtime」连接或启动后台服务。')
+            return
+        self.dashboard.render_home()
+        self.dashboard.reload_accounts()
 
     def current_start_profile(self):
         return self.dashboard.parameters.checked_start_profile()

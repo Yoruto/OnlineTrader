@@ -1,10 +1,12 @@
 """Attach the desktop to a Runtime, starting a disarmed owner when needed."""
 
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
+from typing import Any
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, QThread, Signal
@@ -16,6 +18,25 @@ from online_trader.runtime.executable import bundled_cli
 from online_trader.runtime.portable_config import PortableAccountStore
 from online_trader.runtime.instance_registry import read_runtime_instance
 from online_trader.transport.runtime_view import RuntimeViewClient
+
+
+EXISTING_RUNTIME = 'EXISTING_RUNTIME'
+RUNTIME_UNCONFIRMED = 'RUNTIME_UNCONFIRMED'
+CONFIRMED_NO_RUNTIME = 'CONFIRMED_NO_RUNTIME'
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeDiscoveryResult:
+    """Explicit 3-state classification for host Runtime attach vs cold launch."""
+
+    state: str
+    pipe: str | None = None
+    account_meta: dict[str, Any] | None = None
+    store: Any = None
+    selected: dict[str, Any] | None = None
+    account_config_error: TraderError | None = None
+    error: TraderError | None = None
+    lock_held: bool = False
 
 
 _CONNECTION_ERRORS = frozenset({'E_PIPE', 'E_PIPE_CLOSED', 'E_TIMEOUT'})
@@ -94,6 +115,131 @@ def _discover_runtime():
     if record is None:
         return None
     return record if _probe(record['pipe'], record['account_key']) is not None else None
+
+
+def _try_load_portable_account(runtime_root: Path, account: str | None):
+    """Load account catalogue only (never strategy profile); defer config errors."""
+    try:
+        store = PortableAccountStore(runtime_root, account)
+        selected = store.get(store.read()['selected_id'])
+        pipe = store.pipe_name(selected)
+        return store, selected, pipe, None
+    except (TraderError, OSError, KeyError, ValueError, TypeError) as error:
+        wrapped = error if isinstance(error, TraderError) else TraderError(
+            'E_RUNTIME_CONFIG', 'Account, provider or private login configuration is invalid',
+        )
+        return None, None, None, wrapped
+
+
+def classify_runtime_state(
+    runtime_root: Path | str,
+    *,
+    account: str | None = None,
+    attach_policy: str = 'attach-any',
+    expected_account_key: str | None = None,
+) -> RuntimeDiscoveryResult:
+    """Classify host Runtime into EXISTING_RUNTIME, RUNTIME_UNCONFIRMED, or CONFIRMED_NO_RUNTIME.
+
+    Host discovery runs BEFORE loading local startup parameter/account config so
+    corrupted local startup files never block attaching to a running Runtime.
+    """
+    resolved_root = Path(runtime_root).resolve()
+    try:
+        discovered = _discover_runtime()
+    except TraderError as error:
+        return RuntimeDiscoveryResult(state=RUNTIME_UNCONFIRMED, error=error)
+
+    if discovered is not None:
+        if attach_policy == 'attach-exact':
+            expected_key = expected_account_key
+            if expected_key is None:
+                _, selected, _, config_error = _try_load_portable_account(resolved_root, account)
+                if config_error is not None or selected is None:
+                    return RuntimeDiscoveryResult(
+                        state=RUNTIME_UNCONFIRMED,
+                        error=TraderError(
+                            'E_INSTANCE_EXISTS',
+                            '本机已有 Runtime 正在运行，但无法核对目标切换账号配置；为确保安全未启动第二个实例。',
+                        ),
+                    )
+                expected_key = selected['account_key']
+            if discovered.get('account_key') != expected_key:
+                return RuntimeDiscoveryResult(
+                    state=RUNTIME_UNCONFIRMED,
+                    error=TraderError(
+                        'E_INSTANCE_EXISTS',
+                        '当前本机仍有其他账号的 Runtime 正在运行，请先完成安全退出后再切换。',
+                    ),
+                )
+        attached = {
+            'alias': discovered['account_alias'],
+            'masked_login': discovered['masked_login'],
+            'account_key': discovered['account_key'],
+        }
+        return RuntimeDiscoveryResult(
+            state=EXISTING_RUNTIME,
+            pipe=discovered['pipe'],
+            account_meta=attached,
+        )
+
+    store, selected, pipe, account_config_error = _try_load_portable_account(resolved_root, account)
+    if selected is not None and pipe is not None:
+        target_key = (
+            expected_account_key
+            if (attach_policy == 'attach-exact' and expected_account_key)
+            else selected['account_key']
+        )
+        try:
+            if _probe(pipe, target_key) is not None:
+                return RuntimeDiscoveryResult(
+                    state=EXISTING_RUNTIME,
+                    pipe=pipe,
+                    account_meta=selected,
+                    store=store,
+                    selected=selected,
+                )
+        except TraderError as error:
+            return RuntimeDiscoveryResult(
+                state=RUNTIME_UNCONFIRMED,
+                pipe=pipe,
+                account_meta=selected,
+                store=store,
+                selected=selected,
+                error=error,
+            )
+
+    from online_trader.runtime.instance import runtime_owner_exists
+
+    try:
+        owner_exists = bool(runtime_owner_exists())
+    except (TraderError, OSError) as error:
+        code = getattr(error, 'code', 'E_INSTANCE_LOCK')
+        return RuntimeDiscoveryResult(
+            state=RUNTIME_UNCONFIRMED,
+            pipe=pipe,
+            store=store,
+            selected=selected,
+            account_config_error=account_config_error,
+            error=TraderError(code, f'无法确认本机 Runtime 运行状态，为避免形成重复 Owner 已拒绝冷启动：{error}'),
+        )
+
+    if owner_exists:
+        return RuntimeDiscoveryResult(
+            state=RUNTIME_UNCONFIRMED,
+            pipe=pipe,
+            store=store,
+            selected=selected,
+            account_config_error=account_config_error,
+            lock_held=True,
+        )
+
+    return RuntimeDiscoveryResult(
+        state=CONFIRMED_NO_RUNTIME,
+        pipe=pipe,
+        store=store,
+        selected=selected,
+        account_config_error=account_config_error,
+    )
 
 
 def _read_small_json(path):
@@ -217,52 +363,101 @@ class BootstrapWorker(QThread):
 
     def run(self):
         try:
-            self._phase('DISCOVERING', '正在读取交易服务权威状态…')
+            self._phase('DISCOVERING', '正在核对本机 Runtime 运行状态…')
             runtime_root = self.root.resolve()
-            store = PortableAccountStore(runtime_root, self.account)
-            store.profile()
-            selected = store.get(store.read()['selected_id'])
-            pipe = store.pipe_name(selected)
             if self.isInterruptionRequested():
                 self.cancelled.emit()
                 return
 
-            self._phase('ATTACHING', '正在附着已有 Runtime；不会改变当前权限…', selected)
-            expected_key = self.expected_account_key or selected['account_key']
-            discovered = _discover_runtime()
-            if discovered is not None:
-                if self.attach_policy == 'attach-exact' and discovered.get('account_key') != expected_key:
-                    raise TraderError(
-                        'E_INSTANCE_EXISTS',
-                        '当前本机仍有其他账号的 Runtime 正在运行，请先完成安全退出后再切换。',
-                    )
-                attached = {'alias': discovered['account_alias'],
-                            'masked_login': discovered['masked_login']}
-                self._phase('READY', '已取得本机唯一 Runtime 基线。', attached)
-                self.ready.emit(discovered['pipe'])
-                return
-            if _probe(pipe, expected_key if self.attach_policy == 'attach-exact' else selected['account_key']) is not None:
-                self._phase('READY', '已取得现有 Runtime 基线。', selected)
-                self.ready.emit(pipe)
-                return
+            discovery = classify_runtime_state(
+                runtime_root,
+                account=self.account,
+                attach_policy=self.attach_policy,
+                expected_account_key=self.expected_account_key,
+            )
             if self.isInterruptionRequested():
                 self.cancelled.emit()
                 return
 
-            from online_trader.runtime.instance import runtime_owner_exists
-            if runtime_owner_exists():
+            if discovery.state == EXISTING_RUNTIME and discovery.pipe is not None:
+                self._phase('ATTACHING', '正在附着已有 Runtime；不会改变当前权限…', discovery.account_meta)
+                self._phase('READY', '已取得本机唯一 Runtime 基线。', discovery.account_meta)
+                self.ready.emit(discovery.pipe)
+                return
+
+            stderr_path = runtime_root / 'logs' / 'desktop-bootstrap'
+            if discovery.state == RUNTIME_UNCONFIRMED:
+                if discovery.error is not None:
+                    raise discovery.error
                 if self.attach_policy == 'attach-exact':
                     raise TraderError(
                         'E_INSTANCE_EXISTS',
                         '原 Runtime 进程尚未完全释放运行锁，请稍后重试。',
                     )
-                process = None
-                stdout_path = None
-                stderr_path = runtime_root / 'logs' / 'desktop-bootstrap'
-                self._phase('WAITING_BASELINE', '本机 Runtime 正在启动，等待其工作台接口…', selected)
-            else:
-                self._phase('LAUNCHING', '未发现可附着 Runtime，正在启动 DISARMED Owner…', selected)
-                process, stdout_path, stderr_path = _launch_owner(runtime_root, self.mode, self.account)
+                selected = discovery.selected
+                pipe = discovery.pipe
+                expected_key = (
+                    self.expected_account_key
+                    if self.expected_account_key
+                    else (selected['account_key'] if selected is not None else None)
+                )
+                self._phase('WAITING_BASELINE', '检测到本机 Runtime 运行锁，正在等待其工作台接口就绪…', selected)
+                deadline = time.monotonic() + self.timeout
+                lock_released_at = None
+                from online_trader.runtime.instance import runtime_owner_exists
+                while time.monotonic() < deadline:
+                    if self.isInterruptionRequested():
+                        self._phase('CANCELLED_UI', '桌面已取消等待；后台 Runtime 保持独立运行。', selected)
+                        self.cancelled.emit()
+                        return
+                    discovered = _discover_runtime()
+                    if discovered is not None:
+                        attached = {'alias': discovered['account_alias'],
+                                    'masked_login': discovered['masked_login']}
+                        self._phase('READY', 'Runtime 已就绪，正在打开唯一交易工作台。', attached)
+                        self.ready.emit(discovered['pipe'])
+                        return
+                    if pipe is not None and expected_key is not None and _probe(pipe, expected_key) is not None:
+                        self._phase('READY', 'Runtime 已就绪，正在打开交易工作台。', selected)
+                        self.ready.emit(pipe)
+                        return
+                    try:
+                        owner_exists = bool(runtime_owner_exists())
+                    except (TraderError, OSError) as error:
+                        code = getattr(error, 'code', 'E_INSTANCE_LOCK')
+                        raise TraderError(code, f'无法确认本机 Runtime 状态：{error}') from None
+                    if not owner_exists:
+                        lock_released_at = lock_released_at or time.monotonic()
+                        if time.monotonic() - lock_released_at >= 2.0:
+                            raise TraderError(
+                                'E_RUNTIME_START_EXITED',
+                                '原正在启动的 Runtime 已退出且未建立工作台接口；请查看日志或核对配置后重试。'
+                                f'\n\n错误码：E_RUNTIME_START_EXITED\n诊断：{stderr_path}',
+                            )
+                    else:
+                        lock_released_at = None
+                    self.msleep(200)
+                raise TraderError(
+                    'E_INSTANCE_EXISTS',
+                    f"{_FAILURE_HINTS['E_INSTANCE_EXISTS']}\n\n错误码：E_INSTANCE_EXISTS\n诊断：{stderr_path}",
+                )
+
+            # CONFIRMED_NO_RUNTIME: local startup configuration is required only to launch a new Owner.
+            if discovery.account_config_error is not None:
+                raise discovery.account_config_error
+            store = discovery.store
+            selected = discovery.selected
+            pipe = discovery.pipe
+            if store is None or selected is None or pipe is None:
+                raise TraderError('E_RUNTIME_CONFIG', 'Account, provider or private login configuration is invalid')
+            store.profile()
+            if self.isInterruptionRequested():
+                self.cancelled.emit()
+                return
+
+            expected_key = self.expected_account_key or selected['account_key']
+            self._phase('LAUNCHING', '未发现可附着 Runtime，正在启动 DISARMED Owner…', selected)
+            process, stdout_path, stderr_path = _launch_owner(runtime_root, self.mode, self.account)
             deadline = time.monotonic() + self.timeout
             run_directory = None
             exited_at = None

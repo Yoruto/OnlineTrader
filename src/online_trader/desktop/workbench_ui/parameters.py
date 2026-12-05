@@ -42,11 +42,16 @@ from online_trader.errors import TraderError
 
 
 _CORRUPT_OVERRIDES_MSG = (
-    '本地启动配置（OnlineTrader-overrides.json）无效或已损坏，未自动覆盖；可点击上方按钮恢复备份或重置为默认配置。'
+    '本地启动配置（OnlineTrader-overrides.json）无效或已损坏，仅影响下次启动配置，不影响当前运行中的 Runtime；'
+    '可点击上方按钮恢复备份或重置为默认配置。'
 )
 _MISSING_OVERRIDES_WITH_BACKUP_MSG = (
     '未找到本地启动覆盖配置（OnlineTrader-overrides.json），但存在上次有效配置备份（OnlineTrader-overrides.bak.json）；'
-    '请核对后恢复备份或确认使用默认配置。'
+    '仅影响下次启动配置，不影响当前运行中的 Runtime，请核对后恢复备份或确认使用默认配置。'
+)
+_CORRUPT_DEFAULTS_MSG = (
+    '本地版本默认配置（OnlineTrader-parameters.json）缺失或损坏；当前运行中的 Runtime 不受影响，但下次启动将失败。'
+    '请核对程序目录或重新安装完整配置，切勿重置覆盖文件。'
 )
 
 
@@ -105,6 +110,7 @@ class ParameterActions:
     market_read_busy: Callable[[], bool]
     can_read_offset: Callable[[], bool]
     read_offset: Callable[[OffsetQuery], None]
+    on_config_recovered: Callable[[DsvProfile, str], None] | None = None
 
 
 class ParameterWorkspace:
@@ -217,6 +223,14 @@ class ParameterWorkspace:
     @property
     def saved_next_boot_hash(self) -> str | None:
         return self._saved_next_boot_hash
+
+    @property
+    def disk_config_error(self) -> str | None:
+        return self._disk_config_error
+
+    def refresh_disk_config_health(self) -> None:
+        self._inspect_disk_overrides_health()
+        self._refresh_disk_config_recovery_banner()
 
     def set_timed_start_scheduled(self, scheduled: bool) -> None:
         self.timed_start_button.setText('取消定时启动' if scheduled else '安排定时启动')
@@ -463,7 +477,11 @@ class ParameterWorkspace:
 
     def _detect_disk_overrides_issue(self, repo: ParameterConfigRepository) -> str | None:
         if not repo.defaults_path().is_file():
-            return None
+            return _CORRUPT_DEFAULTS_MSG
+        try:
+            load_profile(repo.defaults_path(), dsv=True)
+        except TraderError:
+            return _CORRUPT_DEFAULTS_MSG
         if not repo.overrides_path().is_file():
             return _MISSING_OVERRIDES_WITH_BACKUP_MSG if repo.has_valid_backup() else None
         try:
@@ -480,11 +498,11 @@ class ParameterWorkspace:
         if runtime_root is None:
             return
         repo = ParameterConfigRepository(runtime_root)
-        if not repo.defaults_path().is_file():
+        issue = self._detect_disk_overrides_issue(repo)
+        if issue is not None:
+            self._disk_config_error = issue
             return
         if not repo.overrides_path().is_file():
-            if repo.has_valid_backup():
-                self._disk_config_error = _MISSING_OVERRIDES_WITH_BACKUP_MSG
             return
         try:
             disk_profile = repo.load_effective()
@@ -516,11 +534,17 @@ class ParameterWorkspace:
         has_defaults = False
         if runtime_root is not None:
             repo = ParameterConfigRepository(runtime_root)
-            has_backup = repo.has_valid_backup()
-            has_defaults = repo.defaults_path().is_file()
+            if repo.defaults_path().is_file():
+                try:
+                    load_profile(repo.defaults_path(), dsv=True)
+                    has_defaults = True
+                except TraderError:
+                    has_defaults = False
+            has_backup = has_defaults and repo.has_valid_backup()
         self._disk_config_recovery_label.setText(self._disk_config_error)
         self._restore_backup_button.setVisible(has_backup)
         self._restore_backup_button.setEnabled(has_backup)
+        self._reset_defaults_button.setVisible(has_defaults)
         self._reset_defaults_button.setEnabled(has_defaults)
         banner.setVisible(True)
 
@@ -583,6 +607,8 @@ class ParameterWorkspace:
             self.clear_next_boot_saved(self.profile)
         self._refresh_disk_config_recovery_banner()
         self.set_parameter_feedback(message)
+        if self._actions.on_config_recovered is not None:
+            self._actions.on_config_recovered(restored, message)
 
     def update_runtime_capabilities(self) -> None:
         view = self._get_view() or {}

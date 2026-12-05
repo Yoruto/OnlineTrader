@@ -160,6 +160,8 @@ class WorkbenchSessionToolsCoordinator:
     def runtime_account_picker_state(self) -> AccountPickerState:
         host = self._host
         root = host._resolve_runtime_root()
+        busy = host._closing or host._runtime_shutdown_in_progress or host._runtime_bootstrap is not None
+        can_reattach = bool(not busy and root is not None and host.view is None)
         if root is not None:
             from online_trader.runtime.portable_config import PortableAccountStore
 
@@ -179,21 +181,24 @@ class WorkbenchSessionToolsCoordinator:
             if rows:
                 active_key = host.view.get('account_key') if host.view is not None else None
                 selected = next((item['account_id'] for item in rows if item['account_key'] == active_key), None)
-                busy = host._closing or host._runtime_shutdown_in_progress or host._runtime_bootstrap is not None
                 return AccountPickerState(
                     choices=self.account_picker_options(rows),
                     selected_id=selected or state.get('selected_id'),
                     can_switch=not busy,
+                    can_attach=can_reattach,
                 )
         display = host.view.get('account_display') if host.view is not None else None
         if not isinstance(display, Mapping):
-            return AccountPickerState(choices=(('等待 Runtime 账号投影', None),))
+            return AccountPickerState(choices=(('等待 Runtime 账号投影', None),), can_attach=can_reattach)
         provider = {'TQ_SIMNOW': 'SimNow', 'TQKQ': '快期模拟'}.get(
             display.get('provider'), display.get('provider') or '运行时账号',
         )
         alias = display.get('alias') or '已绑定'
         masked = display.get('masked_login') or '未提供'
-        return AccountPickerState(choices=((f'{provider} · {alias} · {masked}', host.view['account_key']),))
+        return AccountPickerState(
+            choices=((f'{provider} · {alias} · {masked}', host.view['account_key']),),
+            can_attach=can_reattach,
+        )
 
     def open_legacy_daily_report(self) -> None:
         host = self._host
@@ -213,6 +218,9 @@ class WorkbenchSessionToolsCoordinator:
 
     def attach_selected(self) -> None:
         host = self._host
+        if host._runtime_mode:
+            host.reattach_runtime()
+            return
         if host.store is None or host.paired_launcher is not None:
             return
         try:

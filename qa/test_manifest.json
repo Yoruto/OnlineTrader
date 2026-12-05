@@ -4564,6 +4564,40 @@
       ],
       "case_overrides": {}
     },
+    "test_runtime_attach_and_config_recovery": {
+      "tier": "T2",
+      "domains": [
+        "recovery",
+        "runtime"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline",
+        "Runtime",
+        "Trading"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [
+        "PySide6"
+      ],
+      "timeout_seconds": 120,
+      "cases": [
+        "RuntimeAttachClassificationTests.test_attach_exact_rejects_different_running_account",
+        "RuntimeAttachClassificationTests.test_confirmed_no_runtime_requires_valid_config_before_launch",
+        "RuntimeAttachClassificationTests.test_existing_runtime_attaches_even_when_all_local_startup_configs_corrupted",
+        "RuntimeAttachClassificationTests.test_runtime_unconfirmed_lock_held_waits_without_launching_second_owner",
+        "RuntimeAttachClassificationTests.test_runtime_unconfirmed_lock_probe_failure_fails_closed_without_launch",
+        "ViewConfigRepairAndReattachQtTests.test_attached_runtime_keeps_active_profile_authoritative_while_repairing_overrides",
+        "ViewConfigRepairAndReattachQtTests.test_corrupt_defaults_file_distinguished_and_disables_override_repair_buttons",
+        "ViewConfigRepairAndReattachQtTests.test_disconnected_config_repair_offers_reattach_and_attach_button_works"
+      ],
+      "case_overrides": {}
+    },
     "test_runtime_client_foundation": {
       "tier": "T2",
       "domains": [
