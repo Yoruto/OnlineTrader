@@ -212,6 +212,7 @@ class WorkbenchWindow(StatusWindow):
             ('flatten','平仓后停开',self.flatten),('cancel','撤所选自有单',self.cancel_selected),
             ('cancel_entries','撤自有开仓单',self.cancel_entries),('buy','手动开多',lambda:self.manual_open('LONG')),
             ('sell','手动开空',lambda:self.manual_open('SHORT')),('reconcile','请求完整核对',self.reconcile),
+            ('resolve_cross_day','处置跨日异常委托',self.resolve_cross_day_orders),
             ('receipt','查询上次回执',self.receipt),('adopt','核对并调整所选持仓',self.adopt_selected),
             ('lot_review','核对等量换仓',lambda:self.adopt_selected(lot_review=True)),
             ('cancel_account','账户全部撤单',self.cancel_account),('historical_orders','回补历史原单',self.import_historical_orders),
@@ -222,6 +223,7 @@ class WorkbenchWindow(StatusWindow):
             button=QPushButton(text)
             button.clicked.connect(callback)
             self.command_buttons[name]=button
+        self.command_buttons['resolve_cross_day'].hide()
         if paired_launcher:
             self.setWindowTitle('OnlineTrader · SimNow 交易工作台')
         self.pause_button.setText('停止策略 (F6)')
@@ -305,6 +307,13 @@ class WorkbenchWindow(StatusWindow):
         )
         for name in ('close', 'flatten', 'cancel', 'cancel_entries', 'reconcile'):
             self.command_buttons[name].setEnabled(owner_controls)
+        has_cross_day = bool(
+            self.view is not None
+            and (self.view.get('connection') or {}).get('cross_day_manual_review')
+        )
+        resolve_button = self.command_buttons['resolve_cross_day']
+        resolve_button.setVisible(has_cross_day)
+        resolve_button.setEnabled(owner_controls and has_cross_day)
         self.command_buttons['arm'].setEnabled(not self._startup_in_progress and ((enabled and self.view['entry_authority']!='ARMED'
             and not self.view['configuration'].get('stop_cancel_pending')
             and not self.view['configuration'].get('strategy_stop_requested')) or
@@ -331,6 +340,7 @@ class WorkbenchWindow(StatusWindow):
                 'buy': 'MANUAL_OPEN',
                 'sell': 'MANUAL_OPEN',
                 'reconcile': 'REQUEST_RECONCILIATION',
+                'resolve_cross_day': 'REQUEST_RECONCILIATION',
                 'adopt': 'ADOPT_EXTERNAL_POSITION',
                 'lot_review': 'ADOPT_EXTERNAL_POSITION',
                 'cancel_account': 'CANCEL_NATIVE_ACCOUNT',
@@ -346,6 +356,10 @@ class WorkbenchWindow(StatusWindow):
                                else 'PAUSE_NEW_ENTRIES')
             pause_allowed, _ = self._runtime_client_store.capability(pause_operation)
             self.pause_button.setEnabled(self.pause_button.isEnabled() and pause_allowed)
+        if hasattr(self, 'dashboard'):
+            self.dashboard.home_header_panel.sync_reconcile_enabled(
+                can_reconcile=self.command_buttons['reconcile'].isEnabled(),
+            )
 
     def _apply_status_snapshot_result(self, payload):
         super()._result(payload)
@@ -695,6 +709,9 @@ class WorkbenchWindow(StatusWindow):
     def reconcile(self):
         self._commands.reconcile()
 
+    def resolve_cross_day_orders(self):
+        self._commands.resolve_cross_day_orders()
+
     def query_order_archive(self):
         self._commands.query_order_archive()
 
@@ -850,21 +867,20 @@ class WorkbenchWindow(StatusWindow):
         account_root = directory / 'desktop-starts' if selected and isinstance(directory, Path) else None
         if account_root is None and self._runtime_mode and self._runtime_root is not None:
             runtime_starts = self._runtime_root / 'desktop-starts'
-            if runtime_starts.is_dir():
-                account_root = runtime_starts
-                if view is None and not candidates:
-                    def _run_sort_key(path: Path) -> tuple[int, int]:
-                        failure = path / 'startup-failure.json'
-                        if failure.is_file():
-                            return (2, failure.stat().st_mtime_ns)
-                        phases = list(path.glob('phase-*.json'))
-                        if phases:
-                            return (1, max(p.stat().st_mtime_ns for p in phases))
-                        return (0, path.stat().st_mtime_ns)
+            account_root = runtime_starts
+            if view is None and not candidates and runtime_starts.is_dir():
+                def _run_sort_key(path: Path) -> tuple[int, int]:
+                    failure = path / 'startup-failure.json'
+                    if failure.is_file():
+                        return (2, failure.stat().st_mtime_ns)
+                    phases = list(path.glob('phase-*.json'))
+                    if phases:
+                        return (1, max(p.stat().st_mtime_ns for p in phases))
+                    return (0, path.stat().st_mtime_ns)
 
-                    runs = [p for p in runtime_starts.glob('desktop-*/run') if p.is_dir()]
-                    if runs:
-                        candidates.append(max(runs, key=_run_sort_key))
+                runs = [p for p in runtime_starts.glob('desktop-*/run') if p.is_dir()]
+                if runs:
+                    candidates.append(max(runs, key=_run_sort_key))
         paired_root = self.paired_launcher.packet / 'runs' if self.paired_launcher is not None else None
         return RunLogContext(
             view=view,

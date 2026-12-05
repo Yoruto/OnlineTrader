@@ -176,7 +176,12 @@ class WorkbenchLayout:
                 layout,
                 refresh=window.refresh,
                 show_manual=lambda: self.show_details(self.manual_tab),
-                cancel_buttons=(self.buttons['cancel'], self.buttons['cancel_entries'], self.buttons['cancel_account']),
+                cancel_buttons=(
+                    self.buttons['cancel'],
+                    self.buttons['cancel_entries'],
+                    self.buttons['cancel_account'],
+                    self.buttons['resolve_cross_day'],
+                ),
             ),
         )
         self.add_page(self.order_sections, '自有成交', self.orders.build_fills)

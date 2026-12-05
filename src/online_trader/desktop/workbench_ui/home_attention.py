@@ -135,7 +135,8 @@ def attention_summary(
     unknown_orders = [
         row
         for row in view.get('orders', ())
-        if row.get('send_state') == 'UNKNOWN' or row.get('cancel_status') == 'UNKNOWN'
+        if row.get('send_state') in {'UNKNOWN', 'SEND_POSSIBLE', 'CALL_RETURNED'}
+        or row.get('cancel_status') == 'UNKNOWN'
     ]
 
     result: Attention = {'title': '', 'items': [], 'reconcile': False, 'detail_target': None, 'detail_text': '查看详情'}
@@ -203,12 +204,21 @@ def attention_summary(
             items=['Runtime 已禁止继续交易；请保留现场并查看运行事件（E_STORAGE）'],
         )
     elif connection.get('clock_fault'):
+        is_standalone = connection.get('execution_mode') == 'STANDALONE'
+        items = (
+            [
+                '先检查并校准 Windows 系统时间，确认柜台交易日与未结委托/持仓后，再点击“重新核对”；'
+                '若仍有未知结果委托，将先核对柜台状态再解除时钟锁定，不会自动重发订单',
+            ]
+            if is_standalone
+            else ['先修复 Windows 时间或交易日证据，再点击“重新核对”；不会重发订单']
+        )
         result.update(
             title='需要校准时间并核对',
             reconcile=True,
             detail_target='blocks',
             detail_text='查看阻挡详情',
-            items=['先修复 Windows 时间或交易日证据，再点击“重新核对”；不会重发订单'],
+            items=items,
         )
     elif 'CROSS_DAY_MANUAL_REVIEW_REQUIRED' in blocks:
         cross_day_items = connection.get('cross_day_manual_review') or ()
@@ -274,7 +284,24 @@ def attention_summary(
         if issue:
             result.update(_home_issue_banner(issue))
         else:
-            return None
+            result.update(
+                title='柜台连接中断，正在自动重连',
+                detail_target='blocks',
+                detail_text='查看连接状态',
+                items=['与期货柜台连接已断开，Runtime 正在后台自动重连（已暂停自动开仓）；恢复连接后将自动同步账户事实'],
+            )
+    elif not synchronized and unknown_orders:
+        contracts = len({row.get('contract_id') for row in unknown_orders})
+        result.update(
+            title='全部合约已安全隔离，等待柜台核对',
+            reconcile=True,
+            detail_target='orders',
+            detail_text='查看异常委托',
+            items=[
+                f'{len(unknown_orders)} 笔、{contracts} 个合约存在待确认或未知结果委托，合约已被安全隔离；'
+                '可核对后点击“重新核对”，系统不会自动重复下单',
+            ],
+        )
     elif not synchronized:
         result.update(title='柜台自动同步中', items=['系统正在同步持仓、委托和成交，无需人工核对或重复启动'])
     elif unknown_orders:
@@ -326,7 +353,9 @@ def attention_summary(
     else:
         return None
 
-    if result['reconcile'] and not (connected and (synchronized or owner_faults)):
+    if result['reconcile'] and not (
+        connected and (synchronized or owner_faults or connection.get('clock_fault') or unknown_orders)
+    ):
         result['items'].append('柜台仍在重新连接或同步；完成后“重新核对”按钮才可用')
 
     if pending and result['title'] not in {'订单处理中', '命令结果待核对'}:
@@ -341,6 +370,10 @@ class HomeAttentionPanel:
         self._reconcile = reconcile
         self._show_detail = open_detail
         self._home_detail_target: str | None = None
+        self._last_reconcile_eligible = False
+
+    def sync_reconcile_enabled(self, *, can_reconcile: bool) -> None:
+        self.home_reconcile_button.setEnabled(self._last_reconcile_eligible and can_reconcile)
 
     def build(self, layout: QVBoxLayout) -> None:
         frame = QFrame(objectName='workspaceFunds')
@@ -422,20 +455,31 @@ class HomeAttentionPanel:
             self.home_pending.setToolTip('\n'.join([attention['title'], *items]))
             self.home_pending.show()
             self.home_reconcile_button.setVisible(attention['reconcile'])
+            conn = (view or {}).get('connection', {}) if isinstance(view, Mapping) else {}
             owner_fault_present = bool(
-                (view or {}).get('connection', {}).get('owner_fault_code')
+                conn.get('owner_fault_code')
                 or any(
                     isinstance(b, dict) and b.get('active', True) and b.get('reason_code') in OWNER_RECOVERY_MESSAGES
                     for b in ((view or {}).get('blocks') or ())
                 )
             )
-            self.home_reconcile_button.setEnabled(
-                attention['reconcile'] and connected and (synced or owner_fault_present) and can_reconcile
+            has_clock_fault = bool(conn.get('clock_fault'))
+            has_unknown_orders = any(
+                row.get('send_state') in {'UNKNOWN', 'SEND_POSSIBLE', 'CALL_RETURNED'}
+                or row.get('cancel_status') == 'UNKNOWN'
+                for row in ((view or {}).get('orders') or ())
             )
+            self._last_reconcile_eligible = bool(
+                attention['reconcile']
+                and connected
+                and (synced or owner_fault_present or has_clock_fault or has_unknown_orders)
+            )
+            self.home_reconcile_button.setEnabled(self._last_reconcile_eligible and can_reconcile)
             self._home_detail_target = attention['detail_target']
             self.home_detail_button.setText(attention['detail_text'])
             self.home_detail_button.setVisible(attention['detail_target'] is not None)
         else:
+            self._last_reconcile_eligible = False
             self.home_pending.clear()
             self.home_pending.hide()
             self.home_reconcile_button.hide()

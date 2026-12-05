@@ -764,9 +764,28 @@ class WorkbenchRuntimeBridge:
             host.connection_recovery_source = source
         host._update_connection_recovery()
 
+    def _is_standalone_broker_recovery(self) -> bool:
+        host = self._host
+        return (
+            host.connection_recovery_source == 'broker'
+            and (host._runtime_command_bus is not None or host._runtime_mode)
+        )
+
     def reconnect(self) -> None:
         host = self._host
         if host._closing or host.connection_recovery_source is None:
+            return
+        if self._is_standalone_broker_recovery():
+            connection = (host.view or {}).get('connection') or {}
+            if connection.get('broker_connected') and host.runtime_operation_allowed('REQUEST_RECONCILIATION'):
+                host.reconcile()
+                host.show_home_feedback('已向 Runtime 提交柜台重新核对请求，等待完整同步。')
+            elif connection.get('broker_connected'):
+                host.show_home_feedback('当前暂不允许发起重新核对，请等待 Runtime 状态恢复。')
+            else:
+                host.show_home_feedback('柜台连接已断开，Runtime 正在后台自动重连，无需手动重复连接。')
+                host.notice_label.setText('柜台连接已断开，Runtime 正在后台自动重连。')
+            host._update_connection_recovery()
             return
         host._restart_connection_query(time.monotonic_ns(), timed_out=False)
         host._update_connection_recovery()
@@ -790,10 +809,21 @@ class WorkbenchRuntimeBridge:
             host.dashboard.show_connection_recovery('')
             return
         now = time.monotonic_ns()
+        elapsed = (now - host._connection_interrupted_ns) // 1_000_000_000
+        if self._is_standalone_broker_recovery():
+            connection = (host.view or {}).get('connection') or {}
+            if connection.get('broker_connected'):
+                host.dashboard.show_connection_recovery(
+                    f'等待柜台恢复同步 {elapsed} 秒 · 可点击「立即重连」提交重新核对',
+                )
+            else:
+                host.dashboard.show_connection_recovery(
+                    f'柜台连接已断开 {elapsed} 秒 · Runtime 正在后台自动重连（点击「立即重连」查看状态说明）',
+                )
+            return
         if now >= host._connection_retry_deadline_ns:
             host._restart_connection_query(now, timed_out=True)
         remaining = (host._connection_retry_deadline_ns - now + 999_999_999) // 1_000_000_000
-        elapsed = (now - host._connection_interrupted_ns) // 1_000_000_000
         source = (
             '等待执行器响应' if host.connection_recovery_source == 'owner' else '等待柜台恢复同步'
         )
