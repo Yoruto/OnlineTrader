@@ -848,6 +848,23 @@ class WorkbenchWindow(StatusWindow):
             finished = None
         directory = getattr(self.store, 'directory', None)
         account_root = directory / 'desktop-starts' if selected and isinstance(directory, Path) else None
+        if account_root is None and self._runtime_mode and self._runtime_root is not None:
+            runtime_starts = self._runtime_root / 'desktop-starts'
+            if runtime_starts.is_dir():
+                account_root = runtime_starts
+                if view is None and not candidates:
+                    def _run_sort_key(path: Path) -> tuple[int, int]:
+                        failure = path / 'startup-failure.json'
+                        if failure.is_file():
+                            return (2, failure.stat().st_mtime_ns)
+                        phases = list(path.glob('phase-*.json'))
+                        if phases:
+                            return (1, max(p.stat().st_mtime_ns for p in phases))
+                        return (0, path.stat().st_mtime_ns)
+
+                    runs = [p for p in runtime_starts.glob('desktop-*/run') if p.is_dir()]
+                    if runs:
+                        candidates.append(max(runs, key=_run_sort_key))
         paired_root = self.paired_launcher.packet / 'runs' if self.paired_launcher is not None else None
         return RunLogContext(
             view=view,

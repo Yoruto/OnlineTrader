@@ -147,7 +147,21 @@ class ParameterWorkspace:
             self.profile = DsvProfile.from_record(strict_loads(paired_profile_path.read_bytes()))
         else:
             self.profile = default_preview_profile()
-            if self.dsv_config is not None:
+            if self._runtime_mode:
+                runtime_root = self._resolve_runtime_root()
+                if runtime_root is not None:
+                    repo = ParameterConfigRepository(runtime_root)
+                    if repo.defaults_path().is_file():
+                        try:
+                            self.profile = repo.load_effective()
+                            self.profile_source = '本地启动配置（尚未连接 Runtime）'
+                        except TraderError:
+                            try:
+                                self.profile = load_profile(repo.defaults_path(), dsv=True)
+                                self.profile_source = '本地版本默认配置 · 覆盖配置异常'
+                            except TraderError:
+                                self.profile_source = '离线预览 · 本地启动配置损坏'
+            elif self.dsv_config is not None:
                 try:
                     self.profile = load_profile(self.dsv_config, dsv=True)
                     self.profile_source = '本机 DSV 已保存参数'

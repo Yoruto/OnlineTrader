@@ -156,8 +156,8 @@ def attention_summary(
             result.update(
                 title='Runtime 后台服务已停止',
                 items=['后台交易服务已正常停止；如需继续监控或交易请重新启动 Runtime', *risk_items],
-                detail_target='logs',
-                detail_text='查看日志与诊断',
+                detail_target='reattach',
+                detail_text='重新启动 Runtime',
             )
         elif owner_state == 'OWNER_UNRESPONSIVE':
             age = snapshot_age

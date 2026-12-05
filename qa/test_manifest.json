@@ -4624,7 +4624,11 @@
         "RuntimeAttachClassificationTests.test_runtime_unconfirmed_lock_probe_failure_fails_closed_without_launch",
         "ViewConfigRepairAndReattachQtTests.test_attached_runtime_keeps_active_profile_authoritative_while_repairing_overrides",
         "ViewConfigRepairAndReattachQtTests.test_corrupt_defaults_file_distinguished_and_disables_override_repair_buttons",
-        "ViewConfigRepairAndReattachQtTests.test_disconnected_config_repair_offers_reattach_and_attach_button_works"
+        "ViewConfigRepairAndReattachQtTests.test_disconnected_config_repair_offers_reattach_and_attach_button_works",
+        "ViewConfigRepairAndReattachQtTests.test_home_attention_parameters_target_routes_to_corrupt_banner_or_symbols",
+        "ViewConfigRepairAndReattachQtTests.test_owner_exited_enables_same_account_reattach_and_banner_restart",
+        "ViewConfigRepairAndReattachQtTests.test_startup_failure_binds_runtime_log_context_and_guards_f5",
+        "ViewConfigRepairAndReattachQtTests.test_startup_failure_loads_disk_profile_instead_of_preview_defaults"
       ],
       "case_overrides": {}
     },

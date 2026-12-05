@@ -32,6 +32,7 @@ class MaintenanceHost(Protocol):
     _runtime_bootstrap: Any
     _runtime_coordinator: Any
     _runtime_command_bus: Any
+    _owner_lifecycle: dict[str, Any] | None
     _startup_in_progress: bool
     _worker: Any
     _strategy_starter: Any
@@ -85,6 +86,8 @@ class CommandsHost(Protocol):
 
     _stale: bool
     _boot: Any
+    _runtime_mode: bool
+    _owner_lifecycle: dict[str, Any] | None
     _control_notice: str | None
     _base_cycle_ids: list[str]
     _runtime_client_store: Any
@@ -266,6 +269,7 @@ class SessionToolsHost(Protocol):
     _runtime_account: str | None
     _runtime_shutdown_in_progress: bool
     _runtime_bootstrap: Any
+    _owner_lifecycle: dict[str, Any] | None
     _startup_in_progress: bool
     _worker: Any
     _boot: str | None

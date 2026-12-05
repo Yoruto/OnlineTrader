@@ -383,6 +383,118 @@ class ViewConfigRepairAndReattachQtTests(unittest.TestCase):
         self.assertEqual(launched, [('attach-any', None)])
         attach_pipe_2.assert_called_once_with(r'\\.\pipe\ot-reattached')
 
+    def test_startup_failure_loads_disk_profile_instead_of_preview_defaults(self) -> None:
+        base = single_contract_profile()
+        rec = base.to_record()
+        rec['settings']['symbols'][0]['code'] = 'SHFE.ag2706'
+        rec['settings']['symbols'][0]['name'] = '白银'
+        disk_profile = DsvProfile.from_record(rec)
+
+        root = self._new_tempdir() / 'runtime'
+        _write_runtime_root(root, disk_profile)
+        window = self._make_window(root, pipe=None)
+
+        params = window.dashboard.parameters
+        self.assertEqual(params.profile.content_hash, disk_profile.content_hash)
+        self.assertEqual([s['code'] for s in params.symbols], ['SHFE.ag2706'])
+        self.assertIn('本地启动配置', params.profile_source)
+
+    def test_home_attention_parameters_target_routes_to_corrupt_banner_or_symbols(self) -> None:
+        base = single_contract_profile()
+        root = self._new_tempdir() / 'runtime'
+        _write_runtime_root(root, base)
+        window = self._make_window(root, pipe=None)
+        window.dashboard.show_home_attention_detail('parameters')
+        self.assertIs(window.dashboard.tabs.currentWidget(), window.dashboard.parameter_tab)
+        self.assertIs(window.dashboard.parameter_sections.currentWidget(), window.dashboard.symbol_tab)
+
+        ParameterConfigRepository(root).overrides_path().write_text('{bad-json', encoding='utf-8')
+        window.dashboard.show_home_attention_detail('parameters')
+        self.assertIs(window.dashboard.tabs.currentWidget(), window.dashboard.parameter_tab)
+        self.assertIs(window.dashboard.parameter_sections.currentWidget(), window.dashboard.strategy_params_tab)
+
+    def test_startup_failure_binds_runtime_log_context_and_guards_f5(self) -> None:
+        base = single_contract_profile()
+        root = self._new_tempdir() / 'runtime'
+        _write_runtime_root(root, base)
+        run_dir = root / 'desktop-starts' / 'desktop-fail-1' / 'run'
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / 'startup-failure.json').write_text(
+            json.dumps({
+                'phase': 'STARTUP_FAILED',
+                'error_code': 'E_INVALID_CONTRACT',
+                'detail': 'SHFE.ag2401 已到期',
+                'observed_at_utc': '2026-12-05T01:00:00Z',
+            }),
+            encoding='utf-8',
+        )
+        window = self._make_window(root, pipe=None)
+        resolved = window.dashboard.log_source.latest_run()
+        self.assertEqual(resolved, run_dir.resolve())
+
+        with patch.object(window, 'open_session', side_effect=AssertionError('must not enter legacy open_session')):
+            window.start_strategy()
+        self.assertIn('重新连接 Runtime', window.home_feedback)
+        self.assertIs(window.dashboard.account_sections.currentWidget(), window.dashboard.account_tab)
+
+    def test_owner_exited_enables_same_account_reattach_and_banner_restart(self) -> None:
+        base = single_contract_profile()
+        root = self._new_tempdir() / 'runtime'
+        _write_runtime_root(root, base)
+        window = self._make_window(root, pipe=r'\\.\pipe\ot-old')
+        view = _runtime_view_from_profile(base, account_key='SIM:KQ:acct-1')
+        window._boot = view['kernel_boot_id']
+        window.view = view
+        window._stale = True
+        window._owner_lifecycle = {'state': 'OWNER_STOPPED', 'runtime_boot_id': view['kernel_boot_id']}
+        window.dashboard.render_home()
+        window.dashboard.reload_accounts()
+
+        self.assertTrue(window.attach_button.isEnabled())
+        self.assertFalse(window.dashboard.home_detail_button.isHidden())
+        self.assertEqual(window.dashboard.home_detail_button.text(), '重新启动 Runtime')
+
+        launched: list[str] = []
+
+        class _FakeBootstrapController(QObject):
+            ready = Signal(str)
+            failed = Signal(object)
+            cancelled = Signal()
+
+            def __init__(self, _rt_root, *, attach_policy='attach-any', parent=None, **_kw):
+                super().__init__(parent)
+                launched.append(attach_policy)
+
+            def start(self):
+                self.ready.emit(r'\\.\pipe\ot-restarted')
+
+            def shutdown(self):
+                pass
+
+        with (
+            patch('online_trader.desktop.runtime_bootstrap.BootstrapController', _FakeBootstrapController),
+            patch.object(window, '_attach_runtime_pipe') as attach_pipe,
+        ):
+            window.dashboard.home_detail_button.click()
+
+        self.assertEqual(launched, ['attach-any'])
+        attach_pipe.assert_called_once_with(r'\\.\pipe\ot-restarted')
+
+        # Also verify switch_runtime_account does not short-circuit on stale view after OWNER_CRASHED.
+        window.view = view
+        window._owner_lifecycle = {'state': 'OWNER_CRASHED', 'error_code': 'E_BOOM'}
+        store_account = window._portable_store_and_account()[1]
+        launched.clear()
+        with (
+            patch('online_trader.desktop.runtime_bootstrap.BootstrapController', _FakeBootstrapController),
+            patch.object(window, '_inspect_runtime_for_maintenance', return_value=(None, None, None)),
+            patch.object(window, '_attach_runtime_pipe') as attach_pipe_2,
+        ):
+            ok = window.switch_runtime_account(store_account)
+        self.assertTrue(ok)
+        self.assertEqual(launched, ['attach-exact'])
+        attach_pipe_2.assert_called_once_with(r'\\.\pipe\ot-restarted')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -236,7 +236,7 @@ class WorkbenchLayout:
                 subscribe_quotes=self.subscribe_reference_quotes,
             ),
         )
-        self.add_page(
+        self.strategy_params_tab = self.add_page(
             self.parameter_sections, '交易参数与模板',
             lambda layout: self.parameters.strategy_page(
                 layout,
@@ -656,6 +656,9 @@ class WorkbenchLayout:
         QMessageBox.information(self.window, '快捷键', 'F5 启动策略或打开模拟连接\nF6 停止策略')
 
     def show_home_attention_detail(self, target: str) -> None:
+        if target == 'reattach':
+            self.window.reattach_runtime()
+            return
         if target in {'external', 'blocks'}:
             self.show_details(self.monitor_tab)
             self.connection_monitor.show_detail(target)
@@ -670,6 +673,8 @@ class WorkbenchLayout:
         page = pages.get(target)
         if target == 'parameters':
             self.parameters.refresh_disk_config_health()
+            if self.parameters.disk_config_error is not None:
+                page = self.strategy_params_tab
         if page is not None:
             self.show_details(page)
 

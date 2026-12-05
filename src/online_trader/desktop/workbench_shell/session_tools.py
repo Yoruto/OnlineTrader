@@ -161,7 +161,11 @@ class WorkbenchSessionToolsCoordinator:
         host = self._host
         root = host._resolve_runtime_root()
         busy = host._closing or host._runtime_shutdown_in_progress or host._runtime_bootstrap is not None
-        can_reattach = bool(not busy and root is not None and host.view is None)
+        owner_exited = (getattr(host, '_owner_lifecycle', None) or {}).get('state') in {
+            'OWNER_CRASHED',
+            'OWNER_STOPPED',
+        }
+        can_reattach = bool(not busy and root is not None and (host.view is None or owner_exited))
         if root is not None:
             from online_trader.runtime.portable_config import PortableAccountStore
 

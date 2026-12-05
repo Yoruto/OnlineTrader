@@ -85,6 +85,16 @@ class WorkbenchCommandsCoordinator:
 
     def start_strategy(self) -> None:
         host = self._host
+        owner_exited = (getattr(host, '_owner_lifecycle', None) or {}).get('state') in {
+            'OWNER_CRASHED',
+            'OWNER_STOPPED',
+        }
+        if getattr(host, '_runtime_mode', False) and (host.view is None or owner_exited):
+            host.dashboard.show_account_settings()
+            host.show_home_feedback(
+                '当前尚未连接到后台 Runtime，请先在「账户」页点击「重新连接 Runtime」连接或启动服务（保持禁开）。'
+            )
+            return
         if host.view is None:
             if host.selected_account is None and host.paired_launcher is None:
                 host.dashboard.show_account_settings()

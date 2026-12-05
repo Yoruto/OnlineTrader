@@ -50,6 +50,13 @@ class WorkbenchMaintenanceCoordinator:
     def __init__(self, host: MaintenanceHost) -> None:
         self._host = host
 
+    @staticmethod
+    def _owner_exited(host: MaintenanceHost) -> bool:
+        return (getattr(host, '_owner_lifecycle', None) or {}).get('state') in {
+            'OWNER_CRASHED',
+            'OWNER_STOPPED',
+        }
+
     def inspect_runtime_for_maintenance(self) -> tuple[dict[str, Any] | None, int | None, str | None]:
         from online_trader.runtime.instance import runtime_owner_exists
         from online_trader.runtime.shutdown import inspect_runtime_for_exit
@@ -93,7 +100,7 @@ class WorkbenchMaintenanceCoordinator:
             host.dashboard.reload_accounts()
             return False
 
-        if host.view is not None and host.view.get('account_key') == account['account_key']:
+        if host.view is not None and not self._owner_exited(host) and host.view.get('account_key') == account['account_key']:
             host.show_home_feedback('当前已连接到所选账号。')
             host.dashboard.reload_accounts()
             return True
@@ -222,7 +229,8 @@ class WorkbenchMaintenanceCoordinator:
             return False
         if not host._runtime_mode:
             return False
-        if host.view is not None and host._runtime_coordinator is not None:
+        owner_exited = self._owner_exited(host)
+        if host.view is not None and host._runtime_coordinator is not None and not owner_exited:
             host.show_home_feedback('当前已连接到后台 Runtime。')
             host.dashboard.reload_accounts()
             return True
@@ -230,6 +238,14 @@ class WorkbenchMaintenanceCoordinator:
         if root is None:
             message_box.warning(host, '连接交易服务', '当前会话未绑定 runtime 目录，无法重新连接 Runtime。')
             return False
+        if owner_exited:
+            host._detach_runtime_client()
+            host.view = None
+            host._boot = None
+            host._owner_lifecycle = None
+            host._stale = True
+            host.snapshot_published_ns = None
+            host._publication_after_ns = 0
         from online_trader.desktop.runtime_bootstrap import BootstrapController
 
         target_account = account if account is not None else host._runtime_account
