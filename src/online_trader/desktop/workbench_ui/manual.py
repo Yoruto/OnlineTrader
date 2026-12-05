@@ -226,8 +226,8 @@ class ManualTradingPanel:
         ready = (
             self.manual_controls_enabled
             and view is not None
-            and view.get('entry_authority') == 'ARMED'
-            and config.get('manual_workbench', False)
+            and (config.get('manual_single_order') or
+                 (view.get('entry_authority') == 'ARMED' and config.get('manual_workbench')))
             and bound
             and self._allows_operation('MANUAL_OPEN')
         )
@@ -237,7 +237,7 @@ class ManualTradingPanel:
             control.setEnabled(ready)
         if ready:
             message = '提交前确认合约、方向、手数和限价'
-        elif config.get('manual_workbench') and not bound:
+        elif (config.get('manual_workbench') or config.get('manual_single_order')) and not bound:
             message = '请选择当前人工范围内的合约'
         else:
             message = '人工开仓需要已同步的独立人工范围'
@@ -286,9 +286,10 @@ class ManualTradingPanel:
             for item in view.get('cycles', [])
             if item['remaining_quantity'] > 0 and item.get('management_state') not in {'TAKEOVER_PENDING', 'TAKEN_OVER'}
         ]
+        inventory = view.get('configuration', {}).get('account_close_rows', ())
         selected = self.selected_manual_ids('cycles')
         position = next(
-            (item for item in owned if len(selected) == 1 and item['position_cycle_id'] == selected[0]), None
+            (item for item in (*owned, *inventory) if len(selected) == 1 and item['position_cycle_id'] == selected[0]), None
         )
         available = position['remaining_quantity'] if position else 0
         detail_unavailable = bool(view.get('detail_unavailable'))
@@ -316,7 +317,7 @@ class ManualTradingPanel:
         configuration = view.get('configuration', {})
         mode = configuration.get('manual_close_price_mode')
         self.manual_close_all.setEnabled(
-            close_all_allowed and mode is not None and (owner_close or (self.manual_controls_enabled and bool(owned)))
+            close_all_allowed and mode is not None and (owner_close or (self.manual_controls_enabled and bool(owned or inventory)))
         )
         self.manual_close_price_mode.setEnabled(mode is not None and (owner_close or self.manual_controls_enabled))
         selected = self.selected_manual_ids('orders')
@@ -357,6 +358,7 @@ class ManualTradingPanel:
         ]
         trades = [item for item in sorted_trades(view['trades']) if day is not None and item.get('trading_day') == day]
         positions = [item for item in view['cycles'] if item['remaining_quantity'] > 0]
+        positions.extend(view.get('configuration', {}).get('account_close_rows', ()))
         for name, items, cells, identity in (
             ('orders', orders, order_cells, 'child_order_id'),
             ('trades', trades, trade_cells, 'trade_key'),
@@ -367,6 +369,9 @@ class ManualTradingPanel:
             grid.clearSelection()
             populate(grid, [cells(item) for item in items])
             for index, item in enumerate(items):
+                if source := item.get('inventory_source'):
+                    label = '本机人工' if source == 'MANUAL' else '外部/未归属'
+                    grid.item(index, 0).setText(f"{item['contract_id']} · {label}")
                 row_id = tuple(item[identity]) if isinstance(item[identity], list) else item[identity]
                 grid.item(index, 0).setData(Qt.UserRole, row_id)
                 if row_id in selected:

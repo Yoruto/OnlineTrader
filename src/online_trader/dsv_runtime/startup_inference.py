@@ -170,6 +170,18 @@ def _parse_day_session_windows(raw_windows, calendar, contract_id: str, trading_
     return windows
 
 
+def _replay_protection_prices(position: dict, prices: tuple, settings: dict, spec: dict) -> tuple[dict, str | None]:
+    for price in prices:
+        position, events = protect(position, {'last': str(price)}, settings, spec)
+        for event in events:
+            remaining = event.get('remaining')
+            if remaining == 0:
+                return position, event['reason']
+            if remaining is not None and remaining < position['owned']:
+                position = position | {'owned': remaining, 'exit_target': None}
+    return position, None
+
+
 def _evaluate_side_plan_b(
     *,
     side: str,
@@ -284,43 +296,41 @@ def _evaluate_side_plan_b(
         'half_stage': 0,
         'exit_target': None,
     }
-    sim_settings = dict(trade_settings)
+    # Extremes in the entry minute may precede or follow the fill.
+    entry_paths = [(open_bar['close'],), (open_bar['high'], open_bar['close']),
+                   (open_bar['low'], open_bar['close']),
+                   (open_bar['high'], open_bar['low'], open_bar['close']),
+                   (open_bar['low'], open_bar['high'], open_bar['close'])]
+    outcomes = [_replay_protection_prices(sim_pos, path, trade_settings, spec) for path in entry_paths]
+    sim_pos, exit_reason = outcomes[0]
+    if any(reason != exit_reason or (reason is None and position != sim_pos) for position, reason in outcomes):
+        return 0, None, 'UNPROVED_INTRABAR_PROTECTION_ORDER'
     for bar in bars[open_bar_idx + 1:]:
-        # Check open -> adverse extreme -> favorable extreme -> close
-        adverse = bar['low'] if side == 'LONG' else bar['high']
-        favorable = bar['high'] if side == 'LONG' else bar['low']
-        for px in (bar['open'], adverse, favorable, bar['close']):
-            sim_pos, events = protect(sim_pos, {'last': str(px)}, sim_settings, spec)
-            for ev in events:
-                if ev.get('remaining') == 0:
-                    return 0, {
-                        'exit_reason': ev.get('reason'),
-                        'day_stop_triggered': (
-                            (ev.get('reason') == 'TAKE_PROFIT' and bool(sim_settings.get('stop_day_on_profit', True)))
-                            or (ev.get('reason') == 'TRAILING_STOP' and bool(sim_settings.get('stop_day_on_trailing')))
-                            or (ev.get('reason') == 'PROTECTED_FLOOR' and bool(sim_settings.get('protect_stop_day')))
-                        ),
-                    }, 'PROVED_SHOULD_HAVE_EXITED'
-                if 'remaining' in ev and int(ev['remaining']) < sim_pos['owned']:
-                    sim_pos['owned'] = max(0, int(ev['remaining']))
-                    sim_pos['exit_target'] = None
-
+        if exit_reason is not None:
+            break
+        high_first, high_exit = _replay_protection_prices(
+            sim_pos, (bar['open'], bar['high'], bar['low'], bar['close']), trade_settings, spec,
+        )
+        low_first, low_exit = _replay_protection_prices(
+            sim_pos, (bar['open'], bar['low'], bar['high'], bar['close']), trade_settings, spec,
+        )
+        if high_exit != low_exit or (high_exit is None and high_first != low_first):
+            return 0, None, 'UNPROVED_INTRABAR_PROTECTION_ORDER'
+        sim_pos, exit_reason = high_first, high_exit
+        if exit_reason is not None:
+            break
     tick = market.get('tick')
-    if tick is not None and price_value(tick.get('last')) is not None:
-        sim_pos, events = protect(sim_pos, tick, sim_settings, spec)
-        for ev in events:
-            if ev.get('remaining') == 0:
-                return 0, {
-                    'exit_reason': ev.get('reason'),
-                    'day_stop_triggered': (
-                        (ev.get('reason') == 'TAKE_PROFIT' and bool(sim_settings.get('stop_day_on_profit', True)))
-                        or (ev.get('reason') == 'TRAILING_STOP' and bool(sim_settings.get('stop_day_on_trailing')))
-                        or (ev.get('reason') == 'PROTECTED_FLOOR' and bool(sim_settings.get('protect_stop_day')))
-                    ),
-                }, 'PROVED_SHOULD_HAVE_EXITED'
-            if 'remaining' in ev and int(ev['remaining']) < sim_pos['owned']:
-                sim_pos['owned'] = max(0, int(ev['remaining']))
-                sim_pos['exit_target'] = None
+    if exit_reason is None and tick is not None and price_value(tick.get('last')) is not None:
+        sim_pos, exit_reason = _replay_protection_prices(sim_pos, (tick['last'],), trade_settings, spec)
+    if exit_reason is not None:
+        return 0, {
+            'exit_reason': exit_reason,
+            'day_stop_triggered': (
+                (exit_reason == 'TAKE_PROFIT' and bool(trade_settings.get('stop_day_on_profit', True)))
+                or (exit_reason == 'TRAILING_STOP' and bool(trade_settings.get('stop_day_on_trailing')))
+                or (exit_reason == 'PROTECTED_FLOOR' and bool(trade_settings.get('protect_stop_day')))
+            ),
+        }, 'PROVED_SHOULD_HAVE_EXITED'
 
     final_qty = min(today_qty, int(sim_pos['owned']))
     if final_qty <= 0:
@@ -358,10 +368,35 @@ def infer_startup_symbol_state(
     """Strictly infer startup target & protection baseline for one configured contract."""
     actual_long = int(market.get('long_qty') or 0)
     actual_short = int(market.get('short_qty') or 0)
-    long_today = int(market.get('long_today', actual_long))
-    long_hist = int(market.get('long_historical', 0))
-    short_today = int(market.get('short_today', actual_short))
-    short_hist = int(market.get('short_historical', 0))
+    raw_long_today = market.get('long_today')
+    raw_long_hist = market.get('long_historical')
+    raw_short_today = market.get('short_today')
+    raw_short_hist = market.get('short_historical')
+    long_today = int(actual_long if 'long_today' not in market else (raw_long_today or 0))
+    long_hist = int(raw_long_hist or 0)
+    short_today = int(actual_short if 'short_today' not in market else (raw_short_today or 0))
+    short_hist = int(raw_short_hist or 0)
+
+    def _bucket_valid(total: int, today_key: str, hist_key: str) -> bool:
+        if today_key not in market and hist_key not in market:
+            return True
+        raw_t = market.get(today_key)
+        raw_h = market.get(hist_key)
+        if total <= 0:
+            try:
+                t_val = 0 if raw_t is None else int(raw_t)
+                h_val = 0 if raw_h is None else int(raw_h)
+            except (TypeError, ValueError):
+                return False
+            return t_val == 0 and h_val == 0
+        if raw_t is None or raw_h is None or isinstance(raw_t, bool) or isinstance(raw_h, bool):
+            return False
+        try:
+            t_val = int(raw_t)
+            h_val = int(raw_h)
+        except (TypeError, ValueError):
+            return False
+        return t_val >= 0 and h_val >= 0 and (t_val + h_val) == total
 
     raw_windows = list(session_windows or ())
 
@@ -429,6 +464,8 @@ def infer_startup_symbol_state(
             continue
         trade_record = {
             'seq': idx,
+            'target_id': tr.get('target_id'),
+            'locally_booked': bool(tr.get('locally_booked')),
             'trade_id': str(tr.get('trade_id') or tr.get('native_trade_id') or idx),
             'order_id': str(tr.get('order_id') or tr.get('native_order_id') or idx),
             'direction': direction,
@@ -453,20 +490,11 @@ def infer_startup_symbol_state(
         parsed_trades.append(trade_record)
     parsed_trades.sort(key=lambda r: (r['time'] or datetime.min.replace(tzinfo=timezone.utc), r['seq']))
 
-    order_vol = int(spec.get('order_volume') or 0)
-    max_vol = int(trade_settings.get('max_volume') or 0)
-    if order_vol > 0 and max_vol > 0:
-        single_target_cap = min(order_vol, max_vol)
-    elif order_vol > 0:
-        single_target_cap = order_vol
-    elif max_vol > 0:
-        single_target_cap = max_vol
-    else:
-        single_target_cap = 0
-
     open_lots: dict[str, list[dict]] = {'LONG': [], 'SHORT': []}
-    active_target_qty: dict[str, int] = {'LONG': 0, 'SHORT': 0}
+    open_targets = set()
     target_count = 0
+    external_opens = set()
+    external_loss = Decimal(0)
     net_loss = Decimal(0)
     stop_streak = 0
     day_stop = False
@@ -484,18 +512,12 @@ def infer_startup_symbol_state(
                 if tr_hour >= 18 or tr_hour < 3:
                     night_had_open_fill = True
             side = 'LONG' if tr['direction'] == 'BUY' else 'SHORT'
-            # Group multiple repriced child order_ids filling into the same open target
-            # instead of counting each native order_id as a separate strategy target.
-            if not open_lots[side]:
+            identity = (side, tr['target_id'] or tr['order_id'])
+            if not tr['locally_booked']:
+                external_opens.add(identity)
+            if identity not in open_targets:
+                open_targets.add(identity)
                 target_count += 1
-                active_target_qty[side] = tr['qty']
-            else:
-                next_qty = active_target_qty[side] + tr['qty']
-                if single_target_cap > 0 and next_qty > single_target_cap:
-                    target_count += 1
-                    active_target_qty[side] = tr['qty']
-                else:
-                    active_target_qty[side] = next_qty
             open_lots[side].append({
                 'order_id': tr['order_id'],
                 'qty': tr['qty'],
@@ -510,6 +532,9 @@ def infer_startup_symbol_state(
                         break
         else:
             side = 'SHORT' if tr['direction'] == 'BUY' else 'LONG'
+            if tr['offset'] == 'CLOSEYESTERDAY' or (contract_id.partition('.')[0] in {'INE', 'SHFE'}
+                    and tr['offset'] == 'CLOSE'):
+                continue
             rem = tr['qty']
             lots = open_lots[side]
             matched_pnl = Decimal(0)
@@ -524,11 +549,11 @@ def infer_startup_symbol_state(
                 head['qty'] -= take
                 if head['qty'] <= 0:
                     lots.pop(0)
-            if not lots:
-                active_target_qty[side] = 0
             if matched_qty > 0:
                 avg_move = matched_pnl / Decimal(matched_qty)
                 net_loss -= avg_move
+                if not tr['locally_booked']:
+                    external_loss -= avg_move
                 if avg_move < 0:
                     stop_streak += 1
                 else:
@@ -550,20 +575,25 @@ def infer_startup_symbol_state(
     pending_reasons: list[str] = []
     if market.get('position_known') is False:
         pending_reasons.append('POSITION_FACTS_UNAVAILABLE')
-    has_actual_pos = (
-        actual_long > 0 or actual_short > 0 or long_today > 0 or short_today > 0 or long_hist > 0 or short_hist > 0
-    )
-    needs_kline_evidence = has_actual_pos or bool(parsed_trades) or bool(unconfirmed_trades)
+    elif not (
+        _bucket_valid(actual_long, 'long_today', 'long_historical')
+        and _bucket_valid(actual_short, 'short_today', 'short_historical')
+    ):
+        pending_reasons.append('POSITION_BUCKETS_INCOMPLETE')
+    has_today_pos = long_today > 0 or short_today > 0
+    needs_kline_evidence = has_today_pos
     if isinstance(evidence, dict):
         if evidence.get('snapshot_complete') is False:
             pending_reasons.append('BROKER_SNAPSHOT_INCOMPLETE')
+        if evidence.get('invalid_trade_count', 0) > 0:
+            pending_reasons.append('BROKER_TRADE_FACTS_INCOMPLETE')
         if evidence.get('calendar_complete') is False:
             pending_reasons.append('CALENDAR_INCOMPLETE')
-        if evidence.get('kline_read_error'):
+        if evidence.get('kline_read_error') and needs_kline_evidence:
             pending_reasons.append('KLINE_READ_ERROR')
         if evidence.get('kline_serial_ready') is False and needs_kline_evidence:
             pending_reasons.append('KLINE_NOT_READY')
-        if evidence.get('kline_buffer_truncated') is True and (has_actual_pos or bool(parsed_trades)):
+        if evidence.get('kline_buffer_truncated') is True and needs_kline_evidence:
             pending_reasons.append('KLINE_BUFFER_TRUNCATED')
     if unconfirmed_trades:
         pending_reasons.append('UNCONFIRMED_TRADE_ATTRIBUTION')
@@ -573,7 +603,12 @@ def infer_startup_symbol_state(
         for side, side_today in (('LONG', long_today), ('SHORT', short_today))
         if side_today > 0 and open_lots[side]
     ]
-    if not profit_day_stop and active_open_sides:
+    if (
+        not profit_day_stop
+        and active_open_sides
+        and 'KLINE_NOT_READY' not in pending_reasons
+        and 'KLINE_READ_ERROR' not in pending_reasons
+    ):
         if not normalized_bars:
             pending_reasons.append('KLINE_TODAY_BARS_MISSING')
         else:
@@ -643,6 +678,8 @@ def infer_startup_symbol_state(
         'actual_short': actual_short,
         'target_long': 0,
         'target_short': 0,
+        'external_open_count': len(external_opens),
+        'external_net_loss': decimal_text(external_loss),
         'target_count': target_count,
         'net_loss': decimal_text(net_loss),
         'stop_streak': stop_streak,
@@ -673,7 +710,7 @@ def infer_startup_symbol_state(
     if profit_day_stop:
         return base_summary | {'verdict': STARTUP_VERDICT_UNPROVED, 'reason': 'DAY_STOP_ACTIVE'}
 
-    if has_prior_day_force_close and long_today == 0 and short_today == 0 and (long_hist > 0 or short_hist > 0):
+    if long_today == 0 and short_today == 0 and (long_hist > 0 or short_hist > 0):
         return base_summary | {'verdict': STARTUP_VERDICT_UNPROVED, 'reason': 'UNPROVED_OVERNIGHT_POSITION'}
 
     # Evaluate today positions per side.

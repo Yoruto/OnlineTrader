@@ -9,9 +9,13 @@ from __future__ import annotations
 from decimal import Decimal
 from uuid import uuid4
 
+from online_trader.contracts.codec import content_hash
 from online_trader.domain.values import decimal_text
 from online_trader.dsv_core.transition import price_value, protect
-from online_trader.dsv_runtime.controller_convergence import sync_startup_disposal_state
+from online_trader.dsv_runtime.controller_convergence import (
+    active_startup_disposals,
+    sync_startup_disposal_state,
+)
 from online_trader.dsv_runtime.market_permissions import infer_offline_market_permission
 from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.dsv_runtime.startup_inference import (
@@ -20,11 +24,38 @@ from online_trader.dsv_runtime.startup_inference import (
     STARTUP_VERDICT_UNPROVED,
     infer_startup_symbol_state,
 )
-from online_trader.dsv_runtime.target_execution import contract_pending_summary, effective_position_target
+from online_trader.dsv_runtime.target_execution import contract_pending_summary, account_position_target
 
 
 class RunnerPreviewMixin:
     """Startup target inference and convergence preview methods for DsvSession."""
+
+    def _update_external_statistics(self, state, frame, day):
+        for code, facts in frame.get('account_trade_statistics', {}).items():
+            row = state['symbols'][code]
+            active = (state['startup_recovery'].get(code) or {}).get('locked_by_boot')
+            if not active:
+                continue
+            signature = content_hash([day, facts['today_trades'], facts['evidence'], frame.get('account_positions_complete')])
+            if row.get('statistics_signature') == signature:
+                continue
+            row['statistics_signature'] = signature
+            incomplete = facts['evidence']['invalid_trade_count'] or not frame.get('account_positions_complete')
+            stats = infer_startup_symbol_state(
+                contract_id=code, spec=self._symbols[code], trade_settings=self._trade, trading_day=day,
+                market={}, today_trades=facts['today_trades'], session_windows=facts['session_windows'],
+            )
+            row['trade_statistics_pending'] = bool(incomplete or stats['unconfirmed_trade_count'])
+            if row['trade_statistics_pending']:
+                continue
+            previous_count = row.get('external_open_count', 0)
+            previous_loss = Decimal(row.get('external_net_loss', '0'))
+            row['target_count'] += stats['external_open_count'] - previous_count
+            row['net_loss'] = decimal_text(Decimal(row['net_loss']) + Decimal(stats['external_net_loss']) - previous_loss)
+            row['external_open_count'] = stats['external_open_count']
+            row['external_net_loss'] = stats['external_net_loss']
+            if stats['day_stop'] and not row['day_stop']:
+                row.update(day_stop=True, day_stop_reason=stats['day_stop_reason'])
 
     def _infer_startup_targets(self, state, frame, day):
         market_rows = {m['contract_id']: m for m in frame['market']}
@@ -39,7 +70,10 @@ class RunnerPreviewMixin:
             prev_rec = recovery.get(contract) or {}
             pos = row.get('position')
             has_boot_orders = any(
-                o.get('contract_id') == contract and not o.get('convergence_order')
+                o.get('contract_id') == contract
+                and not o.get('convergence_order')
+                and o.get('order_source') != 'MANUAL_OPEN'
+                and (o.get('native_trading_day') == day or not execution_resolved(o))
                 for o in (state.get('orders') or {}).values()
             )
             locked = bool(
@@ -60,24 +94,22 @@ class RunnerPreviewMixin:
                     prev_rec['locked_by_boot'] = True
                     prev_rec['lifecycle_state'] = 'ACTIVE_IN_BOOT'
                     prev_rec['trading_day'] = day
-                    if prev_rec.get('status') not in {STARTUP_VERDICT_PROVED, STARTUP_VERDICT_UNPROVED}:
-                        prev_rec['status'] = STARTUP_VERDICT_PROVED
                 else:
                     recovery[contract] = {
                         'contract_id': contract,
                         'trading_day': day,
-                        'status': STARTUP_VERDICT_PROVED,
+                        'status': STARTUP_VERDICT_EVIDENCE_PENDING,
                         'lifecycle_state': 'ACTIVE_IN_BOOT',
                         'reason': 'BOOT_LIFECYCLE_CARRYOVER',
                         'pending_reasons': [],
                         'unconfirmed_trade_count': 0,
                         'unconfirmed_trades': [],
-                        'evidence_complete': True,
+                        'evidence_complete': False,
                         'fact_signature': None,
                         'locked_by_boot': True,
                         'last_refresh_seq': refresh_seq,
-                        'authorized_convergence_to_zero': None,
-                        'manual_close_request': None,
+                        'authorized_convergence_requests': {},
+                        'manual_close_requests': {},
                         'recovery_deferred_by_disposal': False,
                     }
                 continue
@@ -87,17 +119,21 @@ class RunnerPreviewMixin:
                 o.get('contract_id') == contract and not execution_resolved(o)
                 for o in (state.get('orders') or {}).values()
             )
-            active_manual = prev_rec.get('manual_close_request')
-            active_auth = prev_rec.get('authorized_convergence_to_zero')
+            active_manual = active_startup_disposals(prev_rec, 'MANUAL_CLOSE', trading_day=day)
+            active_auth = active_startup_disposals(prev_rec, 'AUTHORIZE_CONVERGENCE', trading_day=day)
             disposal_in_progress = bool(
                 has_unresolved_orders
-                or (isinstance(active_manual, dict) and active_manual.get('status') in {'PENDING', 'ACTIVE'})
-                or (
-                    isinstance(active_auth, dict)
+                or any(
+                    isinstance(entry, dict) and entry.get('status') in {'PENDING', 'ACTIVE'}
+                    for entry in active_manual.values()
+                )
+                or any(
+                    isinstance(entry, dict)
                     and (
-                        active_auth.get('status') == 'ACTIVE'
-                        or (state.get('running') and active_auth.get('status') == 'PENDING')
+                        entry.get('status') == 'ACTIVE'
+                        or (state.get('running') and entry.get('status') == 'PENDING')
                     )
+                    for entry in active_auth.values()
                 )
             )
             if disposal_in_progress and prev_rec:
@@ -119,22 +155,20 @@ class RunnerPreviewMixin:
             if not needs_eval:
                 continue
             facts = all_facts.get(contract) or {}
-            # Idempotent pre-ARM reset of startup-derived fields before re-evaluating.
-            row['target_count'] = 0
-            row['net_loss'] = '0'
-            row['stop_streak'] = 0
-            row['day_stop'] = False
-            row['day_stop_reason'] = None
-            row['last_signal_bar'] = None
-            row['night_had_open_fill'] = False
             if pos is not None and pos.get('inferred_from_startup') and not pos.get('activated_in_boot') and not pos.get('children'):
                 row['position'] = None
+            strategy_market = dict(market)
+            for side in ('long', 'short'):
+                manual_qty = market.get('manual_' + side, 0)
+                if manual_qty:
+                    for suffix in ('_qty', '_today'):
+                        strategy_market[side + suffix] -= manual_qty
             res = infer_startup_symbol_state(
                 contract_id=contract,
                 spec=spec,
                 trade_settings=self._trade,
                 trading_day=day,
-                market=market,
+                market=strategy_market,
                 today_trades=facts.get('today_trades'),
                 minute_bars=facts.get('minute_bars'),
                 has_prior_day_force_close=bool(facts.get('has_prior_day_force_close', True)),
@@ -142,17 +176,38 @@ class RunnerPreviewMixin:
                 calendar=calendar,
                 evidence=facts.get('evidence'),
             )
+            if row['day_stop']:
+                res['day_stop'] = True
+                res['day_stop_reason'] = row.get('day_stop_reason') or res['day_stop_reason']
+            wait_deadline_ms = None
+            wait_session_id = frame['session_id']
+            evidence = facts.get('evidence') or {}
+            if (
+                res['verdict'] == STARTUP_VERDICT_EVIDENCE_PENDING
+                and res['pending_reasons'] and all(reason.startswith('KLINE_') for reason in res['pending_reasons'])
+                and evidence.get('snapshot_complete') is True and evidence.get('calendar_complete') is True
+                and market.get('position_known') is True and not state.get('clock_recovery_required')
+                and not (frame.get('clock_health') or {}).get('reason')
+                and frame.get('account_positions_complete') is not False
+            ):
+                now_ms = int(frame['monotonic_ms'])
+                if prev_rec.get('trading_day') == day and prev_rec.get('wait_session_id') == wait_session_id:
+                    wait_deadline_ms = prev_rec.get('market_evidence_deadline_ms')
+                if wait_deadline_ms is None:
+                    wait_deadline_ms = now_ms + 30_000
+                if now_ms >= wait_deadline_ms:
+                    res.update(verdict=STARTUP_VERDICT_UNPROVED, reason='MARKET_EVIDENCE_TIMEOUT')
             inferred[contract] = {k: v for k, v in res.items() if k != 'proved_position'} | {
                 'has_proved_position': res['proved_position'] is not None,
             }
             verdict = res['verdict']
-            auth_conv = (
-                prev_rec.get('authorized_convergence_to_zero')
-                if verdict == STARTUP_VERDICT_EVIDENCE_PENDING else None
+            auth_conv_map = (
+                dict(active_startup_disposals(prev_rec, 'AUTHORIZE_CONVERGENCE', trading_day=day))
+                if verdict == STARTUP_VERDICT_EVIDENCE_PENDING else {}
             )
-            manual_close_req = (
-                prev_rec.get('manual_close_request')
-                if verdict == STARTUP_VERDICT_EVIDENCE_PENDING else None
+            manual_close_map = (
+                dict(active_startup_disposals(prev_rec, 'MANUAL_CLOSE', trading_day=day))
+                if verdict == STARTUP_VERDICT_EVIDENCE_PENDING else {}
             )
             fact_sig = facts.get('fact_signature')
             changed = (
@@ -161,11 +216,13 @@ class RunnerPreviewMixin:
                 or prev_rec.get('fact_signature') != fact_sig
                 or prev_rec.get('trading_day') != day
             )
+            accepted = bool(state.get('running') and verdict != STARTUP_VERDICT_EVIDENCE_PENDING)
             recovery[contract] = {
                 'contract_id': contract,
                 'trading_day': day,
                 'status': verdict,
                 'lifecycle_state': (
+                    'ACTIVE_IN_BOOT' if accepted else
                     'PENDING_RECOVERY' if verdict == STARTUP_VERDICT_EVIDENCE_PENDING else 'RECOVERED'
                 ),
                 'reason': res['reason'],
@@ -174,13 +231,18 @@ class RunnerPreviewMixin:
                 'unconfirmed_trades': list(res.get('unconfirmed_trades') or ()),
                 'evidence_complete': bool(res.get('evidence_complete', True)),
                 'fact_signature': fact_sig,
-                'locked_by_boot': False,
+                'locked_by_boot': accepted,
+                'wait_session_id': wait_session_id,
+                'market_evidence_deadline_ms': wait_deadline_ms,
                 'last_refresh_seq': refresh_seq,
-                'authorized_convergence_to_zero': auth_conv,
-                'manual_close_request': manual_close_req,
+                'authorized_convergence_requests': auth_conv_map,
+                'manual_close_requests': manual_close_map,
                 'recovery_deferred_by_disposal': False,
                 'last_disposal': prev_rec.get('last_disposal'),
+                'last_disposals': prev_rec.get('last_disposals'),
             }
+            row['external_open_count'] = res['external_open_count']
+            row['external_net_loss'] = res['external_net_loss']
             row['target_count'] = int(res['target_count'])
             row['net_loss'] = res['net_loss']
             row['stop_streak'] = int(res['stop_streak'])
@@ -218,7 +280,8 @@ class RunnerPreviewMixin:
                     'preserve_open_on_stop': False,
                     'entry_slip_checked': True,
                     'inferred_from_startup': True,
-                    'awaiting_start_arm': True,
+                    'awaiting_start_arm': not accepted,
+                    'activated_in_boot': accepted,
                     'peak': proved['peak'],
                     'protected': bool(proved['protected']),
                     'half_stage': int(proved['half_stage']),
@@ -245,6 +308,8 @@ class RunnerPreviewMixin:
                     day_stop=res['day_stop'],
                     unconfirmed_trade_count=res.get('unconfirmed_trade_count', 0),
                     reason=res['reason'],
+                    missing_evidence=list(res.get('pending_reasons') or ()),
+                    market_evidence_deadline_ms=wait_deadline_ms,
                 )
         state['startup_inferred'] = bool(self._symbols) and all(
             (recovery.get(c) or {}).get('status') in {STARTUP_VERDICT_PROVED, STARTUP_VERDICT_UNPROVED}
@@ -371,7 +436,7 @@ class RunnerPreviewMixin:
                 [state['orders'][oid] for oid in pos.get('children', ()) if oid in state.get('orders', {})]
                 if pos is not None else ()
             )
-            t_long, t_short = effective_position_target(pos, orders=pos_orders)
+            t_long, t_short = account_position_target(pos, m, orders=pos_orders)
             a_long = int(m.get('long_qty') or 0)
             a_short = int(m.get('short_qty') or 0)
             ex_long = max(0, a_long - t_long)
@@ -386,9 +451,12 @@ class RunnerPreviewMixin:
             elif (
                 (rec := (state.get('startup_recovery') or {}).get(cid) or {}).get('status')
                 == STARTUP_VERDICT_EVIDENCE_PENDING
-                and not rec.get('authorized_convergence_to_zero')
+                and not active_startup_disposals(rec, 'AUTHORIZE_CONVERGENCE', trading_day=state.get('trading_day'))
             ):
-                if rec.get('manual_close_request') and (pending['close_long'] or pending['close_short']):
+                if (
+                    active_startup_disposals(rec, 'MANUAL_CLOSE', trading_day=state.get('trading_day'))
+                    and (pending['close_long'] or pending['close_short'])
+                ):
                     st_name = 'CONVERGING_FILL_PENDING'
                     st_wait = None
                 else:
@@ -434,6 +502,7 @@ class RunnerPreviewMixin:
             }
         for m in sorted(unconfigured_markets, key=lambda item: item['contract_id']):
             cid = m['contract_id']
+            t_long, t_short = account_position_target(None, m)
             perm = m.get('market_permission') or infer_offline_market_permission(
                 m, wall_iso, clock_unverified=clock_unverified)
             a_long = int(m.get('long_qty') or 0)
@@ -443,7 +512,7 @@ class RunnerPreviewMixin:
             if m.get('position_known') is False:
                 st_name = 'DEFERRED_FACTS_INCOMPLETE'
                 st_wait = 'POSITION_FACTS_UNAVAILABLE'
-            elif a_long or a_short or has_ext:
+            elif a_long != t_long or a_short != t_short or has_ext:
                 st_name = 'PREVIEW_NEEDS_CONVERGENCE'
                 st_wait = perm.get('wait_reason')
             elif pending['total_pending']:
@@ -459,10 +528,10 @@ class RunnerPreviewMixin:
                 'failure_count': 0,
                 'actual_long': a_long,
                 'actual_short': a_short,
-                'target_long': 0,
-                'target_short': 0,
-                'excess_long': a_long,
-                'excess_short': a_short,
+                'target_long': t_long,
+                'target_short': t_short,
+                'excess_long': max(0, a_long - t_long),
+                'excess_short': max(0, a_short - t_short),
                 'deficit_long': 0,
                 'deficit_short': 0,
                 'pending_open_long': pending['open_long'],

@@ -87,6 +87,29 @@ def effective_target_qty(position, *, orders=None) -> int:
     return max(0, int(position['quantity']))
 
 
+def occupied_contracts(state: dict, markets) -> set[str]:
+    occupied = {
+        item['contract_id'] for item in markets
+        if item['long_qty'] or item['short_qty'] or item.get('external_open_qty', 0)
+    }
+    occupied.update(
+        order['contract_id'] for order in state['orders'].values()
+        if order['effect'] == 'OPEN' and order_risk(order).reservation_qty
+    )
+    occupied.update(
+        cid for cid, row in state['symbols'].items()
+        if (pos := row['position']) and (pos['owned'] or not pos['entry_stopped'])
+    )
+    return occupied
+
+
+def account_position_target(position, market: dict, *, orders=None) -> tuple[int, int]:
+    long_qty, short_qty = effective_position_target(position, orders=orders)
+    if market.get('manual_force_close'):
+        return long_qty, short_qty
+    return long_qty + market.get('manual_long', 0), short_qty + market.get('manual_short', 0)
+
+
 def effective_position_target(position, *, orders=None) -> tuple[int, int]:
     """Return ``(target_long, target_short)`` using unified effective-target rules."""
     qty = effective_target_qty(position, orders=orders)

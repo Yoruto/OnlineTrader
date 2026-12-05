@@ -8,8 +8,9 @@ import re
 from online_trader.contracts.codec import canonical_bytes, content_hash
 from online_trader.domain.values import decimal_text
 from online_trader.dsv_runtime.controller import cross_day_unresolved_orders
+from online_trader.dsv_runtime.controller_convergence import active_startup_disposals
 from online_trader.dsv_runtime.order_risk import execution_resolved, order_risk
-from online_trader.dsv_runtime.target_execution import contract_pending_summary, effective_position_target
+from online_trader.dsv_runtime.target_execution import contract_pending_summary, account_position_target
 from online_trader.dsv_core.entry_rules import trigger_prices
 from online_trader.errors import TraderError
 from online_trader.gateway.dsv_facts import native_integer
@@ -209,7 +210,8 @@ def projection_batch(snapshot):
             'record_revision': ord_rev,
             'child_order_id': child_id, 'intent_id': order['intent_id'],
             'position_cycle_id': order['position_id'], 'contract_id': order['contract_id'],
-            'origin': 'STRATEGY' if order['effect'] == 'OPEN' else 'PROTECTION',
+            'origin': ('MANUAL' if order.get('order_source') in {'MANUAL_OPEN', 'MANUAL_PENDING_CLOSE'}
+                       else 'STRATEGY' if order['effect'] == 'OPEN' else 'PROTECTION'),
             'order_quantity': order['original_qty'],
             'confirmed_fill_quantity': order['filled_qty'],
             'broker_order_key': broker_key, 'attempt_state': send_state,
@@ -342,8 +344,8 @@ def workbench_view(
         )
         actual_long = int(market.get('long_qty', 0) or 0)
         actual_short = int(market.get('short_qty', 0) or 0)
-        target_long, target_short = effective_position_target(
-            position, orders=pos_orders)
+        target_long, target_short = account_position_target(
+            position, market, orders=pos_orders)
         excess_long = max(0, actual_long - target_long)
         excess_short = max(0, actual_short - target_short)
         deficit_long = max(0, target_long - actual_long)
@@ -355,8 +357,8 @@ def workbench_view(
         startup_verdict = rec.get('status') or inf.get('verdict')
         pending_reasons = list(rec.get('pending_reasons') or inf.get('pending_reasons') or ())
         unconfirmed_cnt = int(rec.get('unconfirmed_trade_count', inf.get('unconfirmed_trade_count', 0)) or 0)
-        auth_conv = bool(rec.get('authorized_convergence_to_zero'))
-        manual_close_pending = bool(rec.get('manual_close_request'))
+        auth_conv = bool(active_startup_disposals(rec, 'AUTHORIZE_CONVERGENCE'))
+        manual_close_pending = bool(active_startup_disposals(rec, 'MANUAL_CLOSE'))
         perm = market.get('market_permission') or {}
         if conv.get('status'):
             conv_state = conv['status']
@@ -542,11 +544,12 @@ def workbench_view(
         perm = um.get('market_permission') or {}
         actual_long = int(um.get('long_qty', conv.get('actual_long', 0)) or 0)
         actual_short = int(um.get('short_qty', conv.get('actual_short', 0)) or 0)
+        target_long, target_short = account_position_target(None, um)
         last_px = um.get('last_price')
         if last_px is None and um.get('ticks'):
             last_px = um['ticks'][-1].get('last')
         conv_state = conv.get('status') or (
-            'ALIGNED' if (actual_long == 0 and actual_short == 0)
+            'ALIGNED' if (actual_long == target_long and actual_short == target_short)
             else ('PREVIEW_NEEDS_CONVERGENCE' if not snapshot['running'] else 'CONVERGING')
         )
         account_positions.append({
@@ -555,10 +558,10 @@ def workbench_view(
             'configured': False,
             'actual_long': actual_long,
             'actual_short': actual_short,
-            'target_long': 0,
-            'target_short': 0,
-            'excess_long': actual_long,
-            'excess_short': actual_short,
+            'target_long': target_long,
+            'target_short': target_short,
+            'excess_long': max(0, actual_long - target_long),
+            'excess_short': max(0, actual_short - target_short),
             'last': last_px,
             'status': conv_state,
             'wait_reason': conv.get('wait_reason') or perm.get('wait_reason'),
@@ -573,6 +576,7 @@ def workbench_view(
         if order.get('convergence_order'):
             for cfill in order.get('convergence_fills', ()):
                 trades.append(dict(cfill))
+        trades.extend(dict(fill) for fill in order.get('manual_fills', ()))
         remaining = order_risk(order).reservation_qty
         strategy_direction = ('LONG' if (order['direction'] == 'BUY') == (order['effect'] == 'OPEN')
                               else 'SHORT')
@@ -607,6 +611,7 @@ def workbench_view(
         'ARM_ENTRIES': 'ACCOUNT',
         'PAUSE_NEW_ENTRIES': 'ACCOUNT',
         'STOP_DSV_STRATEGY': 'ACCOUNT',
+        'MANUAL_OPEN': 'CONTRACT',
         'MANUAL_CLOSE': 'CYCLE',
         'MANUAL_CLOSE_ALL': 'ACCOUNT',
         'CANCEL_SELECTED': 'SELECTED_ORDERS',
@@ -633,7 +638,7 @@ def workbench_view(
                       owner_fault if owner_fault else
                       'SCOPE_EXPIRED' if scope_expired else
                       'ALREADY_ARMED' if snapshot['running'] else 'RUNTIME_NOT_READY')
-        elif operation == 'SAVE_DSV_PARAMETERS':
+        elif operation in {'SAVE_DSV_PARAMETERS', 'MANUAL_OPEN'}:
             allowed = synchronized and not clock_fault and not owner_fault and maintenance is None
             reason = (None if allowed else
                       'MAINTENANCE_IN_FLIGHT' if maintenance is not None else
@@ -663,7 +668,8 @@ def workbench_view(
         'scoped_contracts': list(symbols), 'strategy_symbols': list(symbols.values()),
         'cancel_on_stop': settings['trade']['cancel_on_stop'],
         'manual_close_price_mode': settings['trade']['close_price_mode'],
-        'manual_workbench': False, 'live_parameter_save': True,
+        'manual_workbench': False, 'manual_single_order': True, 'live_parameter_save': True,
+        'account_close_rows': list((snapshot.get('account_close_rows') or {}).values()),
         'calendar_hash': calendar_hash,
         'runtime_identity': snapshot.get('runtime_identity'),
         'run_directory': snapshot.get('run_directory'),

@@ -1099,6 +1099,7 @@
     "Params_MANUAL_OPEN": {
       "type": "object",
       "properties": {
+        "expected_trading_day": {"type": "string", "format": "date"},
         "contract_id": {
           "$ref": "#/$defs/id"
         },

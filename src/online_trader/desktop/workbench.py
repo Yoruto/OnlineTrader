@@ -323,8 +323,9 @@ class WorkbenchWindow(StatusWindow):
             and not self.view['configuration'].get('strategy_stop_requested')))))
         self.dashboard.update_manual_controls(enabled, owner_controls=owner_controls)
         manual_open = bool(enabled and self.view is not None
-                           and self.view['entry_authority'] == 'ARMED'
-                           and self.view['configuration'].get('manual_workbench'))
+                           and (self.view['configuration'].get('manual_single_order') or
+                                (self.view['entry_authority'] == 'ARMED'
+                                 and self.view['configuration'].get('manual_workbench'))))
         for name in ('buy', 'sell'):
             self.command_buttons[name].setEnabled(manual_open)
         receipt_enabled = (not self._closing and self.receipt_identity is not None

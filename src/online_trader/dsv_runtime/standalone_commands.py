@@ -6,7 +6,7 @@ Replacement/offline protocol to the product UI.
 
 from online_trader.configuration.dsv import DsvProfile, MAX_SYMBOLS
 from online_trader.configuration.offsets import dsv_startup_profile
-from online_trader.domain.values import identifier, quantity, sequence
+from online_trader.domain.values import decimal_text, decimal_value, identifier, quantity, sequence
 from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.errors import TraderError
 
@@ -80,10 +80,33 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
                 or scope.get('scope_ids') != children):
             raise TraderError('E_SCOPE', 'Selected-order scope differs from its child identities')
         return common | {'action': 'CANCEL_MANY', 'child_order_ids': children}
+    if operation == 'MANUAL_OPEN':
+        code = identifier(parameters.get('contract_id'))
+        if scope != {'scope_type': 'CONTRACT', 'scope_ids': [code]} or code not in snapshot['symbols']:
+            raise TraderError('E_SCOPE', '人工开仓合约与当前授权范围不符')
+        if parameters.get('direction') not in {'LONG', 'SHORT'} or parameters.get('protection_plan') is not None:
+            raise TraderError('E_SCHEMA', '人工开仓需要明确方向，使用本机当日人工仓规则')
+        if parameters.get('order_policy_id') != 'target-execution-current-boot':
+            raise TraderError('E_RULE_UNAPPROVED', '人工委托的执行政策已失效')
+        if parameters.get('expected_trading_day') != snapshot['trading_day']:
+            raise TraderError('E_REVISION_CONFLICT', '人工开仓确认交易日与当前交易日不符，请刷新后重新确认')
+        return common | {'action': 'MANUAL_OPEN', 'expected_day': snapshot['trading_day'], 'contract_id': code, 'direction': parameters['direction'],
+                         'quantity': quantity(parameters['quantity'], positive=True),
+                         'limit_price': decimal_text(decimal_value(parameters['limit_price'], positive=True))}
     if operation == 'MANUAL_CLOSE':
         position_id = identifier(parameters.get('position_cycle_id'))
         if type(scope) is not dict or scope.get('scope_type') != 'CYCLE' or scope.get('scope_ids') != [position_id]:
             raise TraderError('E_SCOPE', 'Manual close scope differs from its strategy position')
+        inventory = snapshot.get('account_close_rows', {}).get(position_id)
+        if inventory is not None:
+            revision = parameters.get('expected_target_revision') or str(
+                parameters.get('external_takeover_id', '')).removeprefix('target-rev-')
+            if revision != inventory['plan_revision']:
+                raise TraderError('E_REVISION_CONFLICT', '柜台持仓已变化，请重新确认平仓')
+            return common | {'action': 'CLOSE_ACCOUNT_INVENTORY', 'inventory_id': position_id,
+                             'contract_id': inventory['contract_id'], 'side': inventory['direction'],
+                             'expected_revision': revision, 'expected_day': inventory['trading_day'],
+                             'quantity': quantity(parameters['quantity'], positive=True), 'price_mode': _price_mode(parameters)}
         position = _position(snapshot, position_id)
         current_revision = int(position.get('target_revision', 1))
         raw_expected = parameters.get('expected_target_revision')
@@ -111,6 +134,7 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
                              and (operation == 'FLATTEN_THEN_STOP' or row['position']['owned'])}
         current = {pid: pos['owned'] for pid, pos in current_positions.items()}
         current_revisions = {pid: int(pos.get('target_revision', 1)) for pid, pos in current_positions.items()}
+        inventory_rows = snapshot.get('account_close_rows', {}) if operation == 'MANUAL_CLOSE_ALL' else {}
         if operation == 'MANUAL_CLOSE_ALL':
             submitted = parameters.get('positions')
             if type(submitted) is not dict or not submitted:
@@ -149,10 +173,12 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
                     submitted_rev[pid] = rev
             if not submitted_rev or set(submitted_rev) != set(submitted_qty):
                 raise TraderError('E_SCHEMA', 'Bulk close requires expected target revision for every position')
-            if submitted_qty != current or submitted_rev != current_revisions:
+            if (submitted_qty != current | {k: v['remaining_quantity'] for k, v in inventory_rows.items()}
+                    or submitted_rev != current_revisions | {k: int(v['plan_revision']) for k, v in inventory_rows.items()}):
                 raise TraderError('E_REVISION_CONFLICT', 'Bulk close quantities or target revisions changed before submission')
         return common | {'action': 'FLATTEN_STOP' if operation == 'FLATTEN_THEN_STOP' else 'REDUCE_ALL',
                          'position_ids': list(current), 'price_mode': _price_mode(parameters),
+                         'inventory_rows': list(inventory_rows.values()),
                          **(({'expected_target_revisions': current_revisions}) if operation == 'MANUAL_CLOSE_ALL' else {})}
     if operation == 'SAFE_STOP_FOR_MAINTENANCE':
         _account_scope(scope)
@@ -198,46 +224,8 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
                     raise TraderError('E_SCHEMA', 'Startup recovery refresh requires unique contract_ids')
                 cids = [identifier(cid) for cid in raw_cids]
             return common | {'action': 'REFRESH_STARTUP_EVIDENCE', 'contract_ids': cids}
-        pending_dispose = parameters.get('startup_pending_dispose')
-        if pending_dispose is not None:
-            if type(pending_dispose) is not dict:
-                raise TraderError('E_SCHEMA', 'Startup pending disposal requires an object payload')
-            allowed_dispose_keys = {
-                'contract_id', 'mode', 'side', 'expected_long_qty', 'expected_short_qty',
-                'quantity', 'price_mode', 'operator_confirmed',
-            }
-            if set(pending_dispose) - allowed_dispose_keys:
-                raise TraderError('E_SCHEMA', 'Startup pending disposal contains unexpected fields')
-            cid = identifier(pending_dispose.get('contract_id'))
-            if cid not in snapshot.get('symbols', {}):
-                raise TraderError('E_SCOPE', f'Contract {cid} is not in current strategy scope')
-            mode = pending_dispose.get('mode')
-            if mode not in {'MANUAL_CLOSE', 'AUTHORIZE_CONVERGENCE'}:
-                raise TraderError('E_DSV_COMMAND', 'Startup pending disposal requires a valid mode')
-            side = pending_dispose.get('side')
-            if side not in {'LONG', 'SHORT', 'BOTH'}:
-                raise TraderError('E_DSV_COMMAND', 'Startup pending disposal requires LONG, SHORT, or BOTH')
-            exp_long = quantity(pending_dispose.get('expected_long_qty'))
-            exp_short = quantity(pending_dispose.get('expected_short_qty'))
-            if exp_long + exp_short <= 0:
-                raise TraderError('E_DSV_OWNERSHIP', 'Startup pending disposal requires non-zero broker holdings')
-            if pending_dispose.get('operator_confirmed') is not True:
-                raise TraderError('E_SCHEMA', 'Startup pending disposal requires operator_confirmed=true')
-            raw_qty = pending_dispose.get('quantity')
-            close_qty = None if raw_qty is None else quantity(raw_qty, positive=True)
-            if mode == 'AUTHORIZE_CONVERGENCE' and close_qty is not None:
-                raise TraderError('E_SCHEMA', 'Authorize convergence does not accept partial quantity')
-            return common | {
-                'action': 'DISPOSE_STARTUP_PENDING_POSITION',
-                'contract_id': cid,
-                'mode': mode,
-                'side': side,
-                'expected_long_qty': exp_long,
-                'expected_short_qty': exp_short,
-                'quantity': close_qty,
-                'price_mode': _price_mode(pending_dispose),
-                'operator_confirmed': True,
-            }
+        if 'startup_pending_dispose' in parameters:
+            raise TraderError('E_REVISION_CONFLICT', '待核对处置命令已退役，请刷新工作台后选择实际持仓平仓')
         manual_resolve = parameters.get('cross_day_manual_resolve')
         if manual_resolve is not None:
             if type(manual_resolve) is not dict:

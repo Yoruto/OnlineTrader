@@ -150,6 +150,7 @@ class ExplicitOrderController(
             order['price_intent'] = price_intent
         if not opening:
             order['exit_revision'] = position.get('exit_revision', 0)
+            order['target_reason'] = position.get('target_reason')
         tick = market.get('tick')
         if tick is not None and tick.get('native_time') is not None:
             order['quote_at'] = tick['native_time']
@@ -178,6 +179,20 @@ class ExplicitOrderController(
         return effect_record
 
     _is_cancel_risk_blocked = staticmethod(cancel_risk_blocked)
+
+    def new_manual_open(self, state: dict, command: dict) -> dict:
+        child_id = 'child-' + uuid4().hex
+        direction = 'BUY' if command['direction'] == 'LONG' else 'SELL'
+        order = OrderState(
+            child_id, command['id'], child_id, 'OPEN', command['quantity'], command['limit_price'],
+            native_offset='OPEN', native_trading_day=state['trading_day'],
+        ).to_dict()
+        order.update(contract_id=command['contract_id'], position_id=command['id'], direction=direction,
+                     order_source='MANUAL_OPEN', native_id=None, cancel_reason=None)
+        state['orders'][child_id] = order
+        return self._prepare(order, 'SEND', quantity=command['quantity'], limit_price=command['limit_price'],
+                             native_offset='OPEN', direction=direction, order_source='MANUAL_OPEN',
+                             command_id=command['id'])
 
     _cancel_elapsed_seconds = staticmethod(cancel_elapsed_seconds)
 
@@ -239,17 +254,19 @@ class ExplicitOrderController(
         own = 'long_qty' if position['direction'] == 'LONG' else 'short_qty'
         other = 'short_qty' if own == 'long_qty' else 'long_qty'
         if market.get('standalone_external_model'):
+            strategy_own = market[own] - market.get('manual_' + position['direction'].lower(), 0)
+            strategy_other = market[other] - market.get('manual_' + other.split('_')[0], 0)
             if for_effect == 'REDUCE':
-                if market[own] < position['owned']:
+                if strategy_own < position['owned']:
                     return f'OWN_QTY_UNDERCOVERED({position["owned"]}>{market[own]})'
                 if not position['owned']:
                     return None
                 routes, reason = ExplicitOrderController._reduction_routes_with_reason(
                     state, position, market, position['owned'], include_pending_orders=False)
                 return None if routes else (reason or 'REDUCTION_ROUTES_EMPTY')
-            if market[own] != position['owned']:
+            if strategy_own != position['owned']:
                 return f'OWN_QTY_MISMATCH({position["owned"]}!={market[own]})'
-            if market[other]:
+            if strategy_other:
                 return f'OPPOSITE_SIDE_PRESENT({market[other]})'
             if market.get('external_active_orders'):
                 return 'EXTERNAL_ACTIVE_ORDERS'
@@ -726,6 +743,7 @@ class ExplicitOrderController(
         orders = [
             order for order in state['orders'].values()
             if order['contract_id'] == contract and not order.get('convergence_order')
+            and order.get('order_source') != 'MANUAL_OPEN'
             and not execution_resolved(order)
         ]
         current = [] if position is None else self.child_orders(state, position)

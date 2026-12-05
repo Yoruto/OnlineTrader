@@ -22,6 +22,8 @@ from online_trader.dsv_runtime.execution_planner import SymbolExecution, plan_ex
 from online_trader.dsv_runtime.market_permissions import infer_offline_market_permission
 from online_trader.dsv_runtime.order_diagnostics import OrderDiagnosticTracker
 from online_trader.dsv_runtime.order_risk import execution_resolved
+from online_trader.dsv_runtime.target_execution import occupied_contracts
+from online_trader.dsv_runtime.manual_inventory import update_account_close_rows
 from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
 from online_trader.dsv_runtime.runner_commands import RunnerCommandsMixin
 from online_trader.dsv_runtime.runner_preview import RunnerPreviewMixin
@@ -594,6 +596,8 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 raise TraderError('E_DSV_SCOPE', 'Expected an ordered complete trading-day calendar')
         if 'synchronized' in frame and type(frame['synchronized']) is not bool:
             raise TraderError('E_DSV_ROUND', 'Synchronization status must be explicit')
+        if 'account_positions_complete' in frame and type(frame['account_positions_complete']) is not bool:
+            raise TraderError('E_DSV_ROUND', 'Account position inventory completeness must be explicit')
         if 'sync_orders' in frame and (type(frame['sync_orders']) is not list or
                                        len(set(frame['sync_orders'])) != len(frame['sync_orders'])):
             raise TraderError('E_DSV_ROUND', 'Expected an ordered unique list of synchronized child IDs')
@@ -837,6 +841,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             )
             if needs_startup:
                 self._infer_startup_targets(state, frame, day)
+            self._update_external_statistics(state, frame, day)
             if not state['running']:
                 self._sync_disarmed_inferred_positions(state, frame)
         state.update(sequence=frame['sequence'], monotonic_ms=mono, session_id=frame['session_id'])
@@ -1029,6 +1034,8 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 )
                 return effects
         effects = plan_execution_round(self._controller, state, execution_work, converge=converge)
+        if self._standalone_convergence:
+            update_account_close_rows(state, list(market_rows.values()) + frame.get('unconfigured_markets', []))
         return decisions, effects
 
     def _observe_clock(self, state, frame, timing):
@@ -1328,14 +1335,16 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             return [{'reason': 'USER_STOPPED', 'rule_ids': ['D14']}]
         if getattr(self, '_standalone_convergence', False):
             rec = (state.get('startup_recovery') or {}).get(market['contract_id'])
-            if rec is None or rec.get('status') == 'EVIDENCE_PENDING':
+            if row.get('trade_statistics_pending') or rec is None or rec.get('status') == 'EVIDENCE_PENDING':
                 return [{'reason': 'STARTUP_EVIDENCE_PENDING', 'rule_ids': ['I01', 'I02']}]
         if market.get('standalone_external_model'):
             has_conv_pending = any(
                 o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not execution_resolved(o)
                 for o in state['orders'].values()
             )
-            if market.get('external_active_orders') or market['long_qty'] or market['short_qty'] or has_conv_pending:
+            if (market.get('external_active_orders') or has_conv_pending or market.get('manual_origin_pending')
+                    or market['long_qty'] > market.get('manual_long', 0)
+                    or market['short_qty'] > market.get('manual_short', 0) or market.get('manual_force_close')):
                 return [{'reason': 'CONVERGENCE_FLATTEN_PENDING', 'rule_ids': ['I01', 'I02']}]
         perm = market.get('market_permission') or {}
         if tick is None:
@@ -1372,14 +1381,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                               cooldown < int(stop_timer['duration_ns']) if cooldown is not None else True)))
         if frame.get('feed_entry_blocked'):
             return [{'reason': 'FEED_HEALTH_BLOCK', 'rule_ids': ['D01', 'I02']}]
-        if market.get('standalone_external_model'):
-            has_conv_pending = any(
-                o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not execution_resolved(o)
-                for o in state['orders'].values()
-            )
-            if market.get('external_active_orders') or market['long_qty'] or market['short_qty'] or has_conv_pending:
-                return [{'reason': 'CONVERGENCE_FLATTEN_PENDING', 'rule_ids': ['I01', 'I02']}]
-        elif market['long_qty'] or market['short_qty'] or market.get('external_orders'):
+        if not market.get('standalone_external_model') and (market['long_qty'] or market['short_qty'] or market.get('external_orders')):
             return [{'reason': 'UNOWNED_POSITION', 'rule_ids': ['I01', 'I02']}]
         if 'quote_age_seconds' in market:
             age_limit = float(self._trade['max_quote_age_seconds'])
@@ -1401,28 +1403,24 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             )
             if reason:
                 return [{'reason': reason, 'rule_ids': ['I02']}]
+        if frame.get('account_positions_complete') is False:
+            return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
         if self._trade.get('max_symbols_enabled') and isinstance(all_markets, dict):
             if any(m.get('position_known') is False for m in all_markets.values()):
                 return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
         rows = tuple(state['symbols'].values())
         active = sum(not candidate['day_stop'] for candidate in rows)
-        # Source counts established strategy directions, plus pending contracts holding real broker lots.
-        recovery_map = state.get('startup_recovery') or {}
-        opened = sum(
-            bool(
-                (candidate['position'] and candidate['position']['owned'])
-                or (
-                    getattr(self, '_standalone_convergence', False)
-                    and (recovery_map.get(cid) or {}).get('status') == 'EVIDENCE_PENDING'
-                    and isinstance(all_markets, dict)
-                    and (
-                        int((all_markets.get(cid) or {}).get('long_qty') or 0) > 0
-                        or int((all_markets.get(cid) or {}).get('short_qty') or 0) > 0
-                    )
-                )
+        opened = sum(bool(candidate['position'] and candidate['position']['owned']) for candidate in rows)
+        if self._standalone_convergence and self._trade.get('max_symbols_enabled'):
+            inventory = list((all_markets or {}).values()) + frame.get('unconfigured_markets', [])
+            if any(item.get('position_known') is False for item in inventory):
+                return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
+            occupied = occupied_contracts(state, inventory)
+            occupied.update(
+                order['contract_id'] for order in frame.get('non_strategy_orders', ())
+                if order['native_offset'] == 'OPEN' and order['volume_left'] > 0
             )
-            for cid, candidate in state['symbols'].items()
-        )
+            opened = len(occupied - {market['contract_id']})
         sizes = {'active_symbols': max(1, active), 'open_symbols': opened}
         decision = continuation_entry(row, frame, market, spec, self._trade, **sizes)
         if decision is not None:

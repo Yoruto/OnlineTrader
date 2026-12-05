@@ -20,12 +20,20 @@ from online_trader.dsv_runtime.order_risk import PENDING_CANCEL, execution_resol
 from online_trader.dsv_runtime.target_execution import (
     close_budget,
     contract_pending_summary,
-    effective_position_target,
+    account_position_target,
 )
 from online_trader.errors import TraderError
 
 
 _TERMINAL_DISPOSAL_STATUSES = frozenset({'COMPLETED', 'CANCELLED', 'EXPIRED'})
+_DISPOSAL_MODE_FIELD = {
+    'MANUAL_CLOSE': 'manual_close_requests',
+    'AUTHORIZE_CONVERGENCE': 'authorized_convergence_requests',
+}
+_LEGACY_DISPOSAL_FIELD = {
+    'MANUAL_CLOSE': 'manual_close_request',
+    'AUTHORIZE_CONVERGENCE': 'authorized_convergence_to_zero',
+}
 
 
 def external_order_position_side(ext_order: dict) -> str | None:
@@ -47,20 +55,153 @@ def external_order_position_side(ext_order: dict) -> str | None:
     return None
 
 
-def disposal_authorized_sides(auth: dict | None) -> set[str]:
-    """Return currently active authorized sides for a startup pending disposal record."""
-    if not isinstance(auth, dict):
+def _disposal_entry_remaining(entry: dict, side: str) -> int:
+    if 'remaining' in entry and entry['remaining'] is not None:
+        return max(0, int(entry['remaining']))
+    key = f'remaining_{side.lower()}'
+    if key in entry and entry[key] is not None:
+        return max(0, int(entry[key]))
+    max_val = entry.get('max_close')
+    if max_val is None:
+        max_val = entry.get(f'max_close_{side.lower()}')
+    if max_val is not None:
+        filled_val = entry.get('filled')
+        if filled_val is None:
+            filled_val = entry.get(f'filled_{side.lower()}', 0)
+        return max(0, int(max_val) - int(filled_val or 0))
+    return 0
+
+
+def _split_legacy_disposal_entry(auth: dict, mode_name: str) -> dict[str, dict]:
+    if 'remaining' in auth or 'max_close' in auth:
+        side = auth.get('side')
+        if side in {'LONG', 'SHORT'}:
+            return {side: dict(auth)}
+        return {}
+    auth_side = auth.get('side')
+    split: dict[str, dict] = {}
+    for side in ('LONG', 'SHORT'):
+        if auth_side not in {side, 'BOTH'}:
+            continue
+        side_lower = side.lower()
+        explicit_max = auth.get(f'max_close_{side_lower}')
+        explicit_rem = auth.get(f'remaining_{side_lower}')
+        filled_val = int(auth.get(f'filled_{side_lower}') or 0)
+        if explicit_max is not None and int(explicit_max) <= 0 and int(explicit_rem or 0) <= 0 and filled_val <= 0:
+            continue
+        max_close = None if explicit_max is None else max(0, int(explicit_max))
+        remaining = (
+            max(0, int(explicit_rem))
+            if explicit_rem is not None
+            else (max_close if max_close is not None else 0)
+        )
+        entry = {
+            'command_id': auth.get('command_id'),
+            'trading_day': auth.get('trading_day'),
+            'mode': auth.get('mode') or mode_name,
+            'side': side,
+            'expected_long_qty': auth.get('expected_long_qty'),
+            'expected_short_qty': auth.get('expected_short_qty'),
+            'max_close': max_close,
+            'filled': filled_val,
+            'remaining': remaining,
+            'status': auth.get('status', 'PENDING'),
+        }
+        if max_close is not None:
+            entry[f'max_close_{side_lower}'] = max_close
+        entry[f'filled_{side_lower}'] = filled_val
+        entry[f'remaining_{side_lower}'] = remaining
+        if mode_name == 'MANUAL_CLOSE':
+            entry['price_mode'] = auth.get('price_mode')
+            if auth.get(f'target_{side_lower}') is not None:
+                entry['target'] = int(auth[f'target_{side_lower}'])
+                entry[f'target_{side_lower}'] = int(auth[f'target_{side_lower}'])
+        split[side] = entry
+    return split
+
+
+def startup_disposal_map(rec: dict | None, mode_name: str) -> dict[str, dict]:
+    """Return mutable per-side disposal map for ``mode_name``, migrating legacy single-slot dicts."""
+    if not isinstance(rec, dict):
+        return {}
+    field = _DISPOSAL_MODE_FIELD[mode_name]
+    legacy_field = _LEGACY_DISPOSAL_FIELD[mode_name]
+    side_map = rec.get(field)
+    if not isinstance(side_map, dict):
+        side_map = {}
+        rec[field] = side_map
+    legacy = rec.pop(legacy_field, None)
+    if isinstance(legacy, dict):
+        for side, entry in _split_legacy_disposal_entry(legacy, mode_name).items():
+            side_map.setdefault(side, entry)
+    return side_map
+
+
+def active_startup_disposals(
+    rec: dict | None,
+    mode_name: str,
+    *,
+    trading_day: str | None = None,
+) -> dict[str, dict]:
+    """Return active per-side disposal entries without mutating ``rec``."""
+    if not isinstance(rec, dict):
+        return {}
+    field = _DISPOSAL_MODE_FIELD[mode_name]
+    legacy_field = _LEGACY_DISPOSAL_FIELD[mode_name]
+    raw_entries: dict[str, dict] = {}
+    side_map = rec.get(field)
+    if isinstance(side_map, dict):
+        for side, entry in side_map.items():
+            if side in {'LONG', 'SHORT'} and isinstance(entry, dict):
+                raw_entries[side] = entry
+    legacy = rec.get(legacy_field)
+    if isinstance(legacy, dict):
+        for side, entry in _split_legacy_disposal_entry(legacy, mode_name).items():
+            raw_entries.setdefault(side, entry)
+    active: dict[str, dict] = {}
+    for side, entry in raw_entries.items():
+        if entry.get('status') in _TERMINAL_DISPOSAL_STATUSES:
+            continue
+        auth_day = entry.get('trading_day')
+        if trading_day is not None and auth_day is not None and auth_day != trading_day:
+            continue
+        active[side] = entry
+    return active
+
+
+def disposal_authorized_sides(auth_or_map: dict | None, *, trading_day: str | None = None) -> set[str]:
+    """Return currently active authorized sides for a per-side map or legacy disposal record."""
+    if not isinstance(auth_or_map, dict):
         return set()
-    if auth.get('status') in _TERMINAL_DISPOSAL_STATUSES:
+    if any(side in auth_or_map for side in ('LONG', 'SHORT')):
+        sides: set[str] = set()
+        for side in ('LONG', 'SHORT'):
+            entry = auth_or_map.get(side)
+            if not isinstance(entry, dict):
+                continue
+            if entry.get('status') in _TERMINAL_DISPOSAL_STATUSES:
+                continue
+            auth_day = entry.get('trading_day')
+            if trading_day is not None and auth_day is not None and auth_day != trading_day:
+                continue
+            if _disposal_entry_remaining(entry, side) > 0:
+                sides.add(side)
+        return sides
+    if auth_or_map.get('status') in _TERMINAL_DISPOSAL_STATUSES:
         return set()
-    if 'remaining_long' in auth or 'remaining_short' in auth:
+    auth_day = auth_or_map.get('trading_day')
+    if trading_day is not None and auth_day is not None and auth_day != trading_day:
+        return set()
+    if 'remaining' in auth_or_map and auth_or_map.get('side') in {'LONG', 'SHORT'}:
+        return {auth_or_map['side']} if int(auth_or_map.get('remaining') or 0) > 0 else set()
+    if 'remaining_long' in auth_or_map or 'remaining_short' in auth_or_map:
         sides = set()
-        if int(auth.get('remaining_long') or 0) > 0:
+        if int(auth_or_map.get('remaining_long') or 0) > 0:
             sides.add('LONG')
-        if int(auth.get('remaining_short') or 0) > 0:
+        if int(auth_or_map.get('remaining_short') or 0) > 0:
             sides.add('SHORT')
         return sides
-    side = auth.get('side')
+    side = auth_or_map.get('side')
     if side == 'LONG':
         return {'LONG'}
     if side == 'SHORT':
@@ -76,6 +217,8 @@ def _legacy_max_close_for_side(
     side: str,
     actual_qty: int | None,
 ) -> int:
+    if auth.get('max_close') is not None:
+        return max(0, int(auth['max_close']))
     side_lower = side.lower()
     explicit_max = auth.get(f'max_close_{side_lower}')
     if explicit_max is not None:
@@ -85,7 +228,7 @@ def _legacy_max_close_for_side(
         return 0
     if mode_name == 'AUTHORIZE_CONVERGENCE':
         return max(0, int(auth.get(f'expected_{side_lower}_qty') or 0))
-    target = auth.get(f'target_{side_lower}')
+    target = auth.get('target') if auth.get('target') is not None else auth.get(f'target_{side_lower}')
     if target is None:
         return 0
     expected = auth.get(f'expected_{side_lower}_qty')
@@ -114,86 +257,84 @@ def sync_startup_disposal_state(state: dict, cid: str, market: dict | None = Non
     actual_short = int(market['short_qty']) if position_known else None
     all_orders = list((state.get('orders') or {}).values())
 
-    for field, mode_name in (
-        ('manual_close_request', 'MANUAL_CLOSE'),
-        ('authorized_convergence_to_zero', 'AUTHORIZE_CONVERGENCE'),
-    ):
-        auth = rec.get(field)
-        if not isinstance(auth, dict):
-            continue
-        cmd_id = auth.get('command_id')
-        if cmd_id:
-            auth_orders = [
-                o for o in all_orders
-                if o.get('convergence_order')
-                and o.get('contract_id') == cid
-                and (
-                    o.get('disposal_command_id') == cmd_id
-                    or (
-                        o.get('disposal_command_id') is None
-                        and mode_name == 'MANUAL_CLOSE'
-                        and o.get('order_source') == 'MANUAL_PENDING_CLOSE'
+    for mode_name in ('MANUAL_CLOSE', 'AUTHORIZE_CONVERGENCE'):
+        side_map = startup_disposal_map(rec, mode_name)
+        for side in list(side_map.keys()):
+            auth = side_map.get(side)
+            if not isinstance(auth, dict) or side not in {'LONG', 'SHORT'}:
+                side_map.pop(side, None)
+                continue
+            cmd_id = auth.get('command_id')
+            if cmd_id:
+                auth_orders = [
+                    o for o in all_orders
+                    if o.get('convergence_order')
+                    and o.get('contract_id') == cid
+                    and o.get('convergence_side') == side
+                    and (
+                        o.get('disposal_command_id') == cmd_id
+                        or (
+                            o.get('disposal_command_id') is None
+                            and mode_name == 'MANUAL_CLOSE'
+                            and o.get('order_source') == 'MANUAL_PENDING_CLOSE'
+                        )
                     )
+                ]
+            elif mode_name == 'MANUAL_CLOSE':
+                auth_orders = [
+                    o for o in all_orders
+                    if o.get('convergence_order')
+                    and o.get('contract_id') == cid
+                    and o.get('convergence_side') == side
+                    and o.get('order_source') == 'MANUAL_PENDING_CLOSE'
+                ]
+            else:
+                auth_orders = []
+
+            side_lower = side.lower()
+            actual_side = actual_long if side == 'LONG' else actual_short
+            max_close = _legacy_max_close_for_side(auth, mode_name, side, actual_side)
+            filled = sum(int(o.get('filled_qty') or 0) for o in auth_orders)
+            active_orders = [o for o in auth_orders if not execution_resolved(o)]
+            remaining = max(0, max_close - filled)
+            if position_known and actual_side == 0 and not active_orders:
+                remaining = 0
+
+            auth['side'] = side
+            auth['max_close'] = max_close
+            auth['filled'] = filled
+            auth['remaining'] = remaining
+            auth[f'max_close_{side_lower}'] = max_close
+            auth[f'filled_{side_lower}'] = filled
+            auth[f'remaining_{side_lower}'] = remaining
+
+            any_active = bool(active_orders)
+            user_cancelled = (
+                mode_name == 'MANUAL_CLOSE'
+                and any(
+                    o.get('broker_state') == 'CANCELLED'
+                    and o.get('cancel_reason') in {'USER_CANCEL', 'USER_STOP'}
+                    for o in auth_orders
                 )
-            ]
-        elif mode_name == 'MANUAL_CLOSE':
-            auth_orders = [
-                o for o in all_orders
-                if o.get('convergence_order')
-                and o.get('contract_id') == cid
-                and o.get('order_source') == 'MANUAL_PENDING_CLOSE'
-            ]
-        else:
-            auth_orders = []
-
-        max_long = _legacy_max_close_for_side(auth, mode_name, 'LONG', actual_long)
-        max_short = _legacy_max_close_for_side(auth, mode_name, 'SHORT', actual_short)
-        long_orders = [o for o in auth_orders if o.get('convergence_side') == 'LONG']
-        short_orders = [o for o in auth_orders if o.get('convergence_side') == 'SHORT']
-        filled_long = sum(int(o.get('filled_qty') or 0) for o in long_orders)
-        filled_short = sum(int(o.get('filled_qty') or 0) for o in short_orders)
-        active_long = [o for o in long_orders if not execution_resolved(o)]
-        active_short = [o for o in short_orders if not execution_resolved(o)]
-        remaining_long = max(0, max_long - filled_long)
-        remaining_short = max(0, max_short - filled_short)
-        if position_known and actual_long == 0 and not active_long:
-            remaining_long = 0
-        if position_known and actual_short == 0 and not active_short:
-            remaining_short = 0
-
-        auth['max_close_long'] = max_long
-        auth['max_close_short'] = max_short
-        auth['filled_long'] = filled_long
-        auth['filled_short'] = filled_short
-        auth['remaining_long'] = remaining_long
-        auth['remaining_short'] = remaining_short
-
-        any_active = bool(active_long or active_short)
-        user_cancelled = (
-            mode_name == 'MANUAL_CLOSE'
-            and any(
-                o.get('broker_state') == 'CANCELLED'
-                and o.get('cancel_reason') in {'USER_CANCEL', 'USER_STOP'}
-                for o in auth_orders
             )
-        )
-        auth_day = auth.get('trading_day')
-        if auth_day is not None and trading_day is not None and auth_day != trading_day and not any_active:
-            auth['status'] = 'EXPIRED'
-        elif user_cancelled and not any_active:
-            auth['status'] = 'CANCELLED'
-        elif auth.get('status') in _TERMINAL_DISPOSAL_STATUSES and not any_active:
-            pass
-        elif remaining_long == 0 and remaining_short == 0 and not any_active:
-            auth['status'] = 'COMPLETED'
-        elif any_active or filled_long > 0 or filled_short > 0:
-            auth['status'] = 'ACTIVE'
-        else:
-            auth.setdefault('status', 'PENDING')
+            auth_day = auth.get('trading_day')
+            if auth_day is not None and trading_day is not None and auth_day != trading_day and not any_active:
+                auth['status'] = 'EXPIRED'
+            elif user_cancelled and not any_active:
+                auth['status'] = 'CANCELLED'
+            elif auth.get('status') in _TERMINAL_DISPOSAL_STATUSES and not any_active:
+                pass
+            elif remaining == 0 and not any_active:
+                auth['status'] = 'COMPLETED'
+            elif any_active or filled > 0:
+                auth['status'] = 'ACTIVE'
+            else:
+                auth.setdefault('status', 'PENDING')
 
-        if auth.get('status') in _TERMINAL_DISPOSAL_STATUSES and not any_active:
-            rec['last_disposal'] = dict(auth)
-            rec[field] = None
+            if auth.get('status') in _TERMINAL_DISPOSAL_STATUSES and not any_active:
+                rec['last_disposal'] = dict(auth)
+                rec.setdefault('last_disposals', {})[side] = dict(auth)
+                side_map.pop(side, None)
 
 
 class ControllerConvergenceMixin:
@@ -262,28 +403,28 @@ class ControllerConvergenceMixin:
         return cls._startup_recovery_entry(state, cid).get('status') == 'EVIDENCE_PENDING'
 
     @classmethod
-    def _startup_authorized_convergence(cls, state, cid):
-        auth = cls._startup_recovery_entry(state, cid).get('authorized_convergence_to_zero')
-        if not isinstance(auth, dict):
-            return None
-        if auth.get('status') in _TERMINAL_DISPOSAL_STATUSES:
-            return None
-        trading_day = state.get('trading_day')
-        if auth.get('trading_day') is not None and trading_day is not None and auth['trading_day'] != trading_day:
-            return None
-        return auth
+    def _startup_authorized_convergences(cls, state, cid):
+        return active_startup_disposals(
+            cls._startup_recovery_entry(state, cid),
+            'AUTHORIZE_CONVERGENCE',
+            trading_day=state.get('trading_day'),
+        )
 
     @classmethod
     def _startup_authorized_sides(cls, state, cid):
-        auth = cls._startup_authorized_convergence(state, cid)
-        sides = disposal_authorized_sides(auth)
-        if isinstance(auth, dict) and auth.get('command_id'):
-            cmd_id = auth['command_id']
+        auth_by_side = cls._startup_authorized_convergences(state, cid)
+        sides = disposal_authorized_sides(auth_by_side, trading_day=state.get('trading_day'))
+        cmd_ids = {
+            entry.get('command_id')
+            for entry in auth_by_side.values()
+            if isinstance(entry, dict) and entry.get('command_id')
+        }
+        if cmd_ids:
             for order in (state.get('orders') or {}).values():
                 if (
                     order.get('convergence_order')
                     and order.get('contract_id') == cid
-                    and order.get('disposal_command_id') == cmd_id
+                    and order.get('disposal_command_id') in cmd_ids
                     and not execution_resolved(order)
                     and order.get('convergence_side') in {'LONG', 'SHORT'}
                 ):
@@ -291,16 +432,156 @@ class ControllerConvergenceMixin:
         return sides
 
     @classmethod
-    def _startup_pending_manual_close(cls, state, cid):
-        req = cls._startup_recovery_entry(state, cid).get('manual_close_request')
-        if not isinstance(req, dict):
+    def _startup_pending_manual_closes(cls, state, cid):
+        return active_startup_disposals(
+            cls._startup_recovery_entry(state, cid),
+            'MANUAL_CLOSE',
+            trading_day=state.get('trading_day'),
+        )
+
+    def _check_convergence_rejection_backoff(
+        self,
+        state,
+        cid,
+        pos_side,
+        *,
+        cond_fp,
+        wall_time,
+        needed,
+    ):
+        """Classify prior unfilled convergence failures and return defer tuple when backed off."""
+        side_history = [
+            o for o in state['orders'].values()
+            if o.get('convergence_order') and o['contract_id'] == cid
+            and o.get('convergence_side') == pos_side
+            and o.get('native_trading_day') == state['trading_day']
+            and execution_resolved(o)
+        ]
+        recent_failures = []
+        for prev in side_history:
+            if prev['filled_qty'] > 0:
+                recent_failures.clear()
+                continue
+            local_rej = prev.get('local_send_rejection') or {}
+            local_code = local_rej.get('error_code')
+            local_reason = local_rej.get('rejection_reason')
+            if prev['send_state'] == 'DEFINITELY_NOT_SENT' and (
+                local_code == 'E_DSV_MARKET_PHASE'
+                or local_reason in self._RETRYABLE_UNSENT_OPEN_REASONS
+            ):
+                continue
+            if prev.get('convergence_failure_at') is None and wall_time is not None:
+                prev['convergence_failure_at'] = str(wall_time)
+            recent_failures.append(prev)
+
+        if not recent_failures:
             return None
-        if req.get('status') in _TERMINAL_DISPOSAL_STATUSES:
+
+        last_fail = recent_failures[-1]
+        last_local = last_fail.get('local_send_rejection') or {}
+        last_cat = last_fail.get('broker_rejection_category')
+        last_detail = last_fail.get('broker_rejection_detail') or last_local.get('rejection_reason')
+        last_code = last_local.get('error_code')
+        if last_detail in {'NO_TRADING_PERMISSION', 'SDK_PERMISSION_REFUSED'}:
+            return (
+                'DEFERRED_NO_TRADING_PERMISSION',
+                'NO_TRADING_PERMISSION',
+                1,
+                {
+                    'event': 'CONVERGENCE_DEFERRED',
+                    'contract_id': cid,
+                    'side': pos_side,
+                    'reason': 'NO_TRADING_PERMISSION',
+                    'excess_qty': needed,
+                },
+            )
+
+        is_phase_temp = (
+            last_cat == 'TRANSIENT'
+            and last_detail in {'BROKER_MARKET_PHASE', 'BROKER_TEMP_STATE'}
+        )
+        is_transient = (
+            last_cat == 'TRANSIENT'
+            or (last_fail['broker_state'] == 'CANCELLED' and last_fail.get('cancel_reason') is None)
+        )
+        if is_transient:
+            trans_streak = 0
+            for item in reversed(recent_failures):
+                icat = item.get('broker_rejection_category')
+                if icat == 'TRANSIENT' or (item['broker_state'] == 'CANCELLED' and item.get('cancel_reason') is None):
+                    trans_streak += 1
+                else:
+                    break
+            failures = 0 if is_phase_temp else trans_streak
+            if last_detail == 'BROKER_MARKET_PHASE':
+                delay = 5
+            else:
+                schedule = (0, 1, 2, 4, 8, 15, 30)
+                delay = schedule[min(max(0, trans_streak - 1), len(schedule) - 1)]
+            if wall_time is None:
+                elapsed = 0.0
+            else:
+                fail_at = float(last_fail.get('convergence_failure_at') or wall_time)
+                elapsed = float(wall_time) - fail_at
+            if elapsed < delay:
+                wait_reason = last_detail or 'TRANSIENT_RETRY_BACKOFF'
+                return (
+                    'DEFERRED_TRANSIENT_RETRY_BACKOFF',
+                    wait_reason,
+                    failures,
+                    {
+                        'event': 'CONVERGENCE_DEFERRED',
+                        'contract_id': cid,
+                        'side': pos_side,
+                        'reason': wait_reason,
+                        'excess_qty': needed,
+                    },
+                )
             return None
-        trading_day = state.get('trading_day')
-        if req.get('trading_day') is not None and trading_day is not None and req['trading_day'] != trading_day:
-            return None
-        return req
+
+        is_structural = (
+            last_cat == 'STRUCTURAL'
+            or last_code in {'E_DSV_SDK_SEND_VALIDATION', 'E_DSV_SDK_SEND_RISK'}
+        )
+        matching = 0
+        for item in reversed(recent_failures):
+            icat = item.get('broker_rejection_category')
+            icode = (item.get('local_send_rejection') or {}).get('error_code')
+            item_fp = item.get('convergence_cond_fp')
+            if icat == 'TRANSIENT':
+                break
+            if item_fp is not None and item_fp != cond_fp:
+                break
+            if icat == 'STRUCTURAL' or icode in {'E_DSV_SDK_SEND_VALIDATION', 'E_DSV_SDK_SEND_RISK'} or not is_structural:
+                matching += 1
+        cap = 2 if is_structural else 3
+        if matching >= cap:
+            wait_reason = last_detail or 'STRUCTURAL_REJECTION_CAP'
+            return (
+                'DEFERRED_STRUCTURAL_REJECTION',
+                wait_reason,
+                matching,
+                {
+                    'event': 'CONVERGENCE_DEFERRED',
+                    'contract_id': cid,
+                    'side': pos_side,
+                    'reason': wait_reason,
+                    'excess_qty': needed,
+                },
+            )
+        if wall_time is None:
+            elapsed = 0.0
+        else:
+            fail_at = float(last_fail.get('convergence_failure_at') or wall_time)
+            elapsed = float(wall_time) - fail_at
+        if matching >= 1 and elapsed < 1:
+            return (
+                'DEFERRED_TRANSIENT_RETRY_BACKOFF',
+                last_detail or 'RETRY_BACKOFF',
+                matching,
+                None,
+            )
+        return None
 
     @classmethod
     def _manual_pending_close_price(cls, market, pos_side, price_mode):
@@ -479,7 +760,43 @@ class ControllerConvergenceMixin:
         for nid in [k for k in cancels if k not in active_ext_ids]:
             cancels.pop(nid, None)
 
-    def _plan_pending_manual_close_for_contract(
+    def _available_account_close(self, state, market, ext_orders, owned_positions, pos_side, *, inventory_source=None):
+        cid = market['contract_id']
+        budget_market = market | {'external_order_reservations': ext_orders}
+        budget = close_budget(
+            market=budget_market, orders=state['orders'].values(), direction=pos_side,
+            trading_day=state['trading_day'],
+        )
+        same_side = [p for p in owned_positions if p['direction'] == pos_side and p['owned']]
+        budget_fact_reason = None
+        try:
+            if budget.separated:
+                owner_buckets = {p['id']: self.position_buckets(state, p, cid) for p in same_side}
+                free_today = budget.available('CLOSETODAY', owned_buckets={
+                    identity: lots['today'] for identity, lots in owner_buckets.items()
+                })
+                free_hist = budget.available('CLOSE', owned_buckets={
+                    identity: lots['historical'] for identity, lots in owner_buckets.items()
+                })
+            else:
+                free_today = 0
+                free_hist = budget.available('CLOSE', owned_buckets={p['id']: p['owned'] for p in same_side})
+        except TraderError as error:
+            if error.code not in {'E_OWNERSHIP', 'E_FACT_BARRIER'}:
+                raise
+            budget_fact_reason = error.code
+            free_today = free_hist = 0
+        manual = market.get('manual_' + pos_side.lower(), 0)
+        if budget.separated and inventory_source == 'MANUAL':
+            free_hist = 0
+        elif inventory_source not in {'MANUAL', 'ALL'} and not market.get('manual_force_close'):
+            if budget.separated:
+                free_today = max(0, free_today - manual)
+            else:
+                free_hist = max(0, free_hist - manual)
+        return free_today, free_hist, budget, budget_fact_reason
+
+    def _plan_inventory_close(
         self,
         state,
         cid,
@@ -493,39 +810,58 @@ class ControllerConvergenceMixin:
         perm_meta=None,
     ):
         sync_startup_disposal_state(state, cid, market)
-        req = self._startup_pending_manual_close(state, cid)
-        if req is None:
+        manual_by_side = self._startup_pending_manual_closes(state, cid)
+        if not manual_by_side:
             return None
         row = state['symbols'].get(cid, {})
-        position_unproved = market.get('position_known') is False or bool(row.get('native_conflicts'))
+        position_unproved = market.get('position_known') is False or market.get('manual_origin_pending') or bool(row.get('native_conflicts'))
         actual_long = 0 if position_unproved else int(market.get('long_qty') or 0)
         actual_short = 0 if position_unproved else int(market.get('short_qty') or 0)
-        needed_by_side = (
-            {'LONG': 0, 'SHORT': 0}
-            if position_unproved
-            else {
-                'LONG': min(actual_long, int(req.get('remaining_long') or 0)),
-                'SHORT': min(actual_short, int(req.get('remaining_short') or 0)),
-            }
-        )
-        cmd_id = req.get('command_id')
+        needed_by_side = {
+            pos_side: (
+                0 if position_unproved or pos_side not in manual_by_side
+                else min(
+                    actual_long if pos_side == 'LONG' else actual_short,
+                    _disposal_entry_remaining(manual_by_side[pos_side], pos_side),
+                )
+            )
+            for pos_side in ('LONG', 'SHORT')
+        }
+        for side, req in manual_by_side.items():
+            source = req.get('inventory_source')
+            if source is None:
+                continue
+            manual = market.get('manual_' + side.lower(), 0)
+            position = row.get('position') or {}
+            owned = position.get('owned', 0) if position.get('direction') == side else 0
+            available = manual if source == 'MANUAL' else max(0, market[side.lower() + '_qty'] - manual - owned)
+            if source == 'ALL':
+                available = max(0, market[side.lower() + '_qty'] - owned)
+            needed_by_side[side] = min(needed_by_side[side], available)
         manual_orders = [
             o for o in state['orders'].values()
             if o.get('convergence_order')
             and o['contract_id'] == cid
             and not execution_resolved(o)
+            and o.get('convergence_side') in manual_by_side
             and (
-                o.get('disposal_command_id') == cmd_id
-                if cmd_id and o.get('disposal_command_id') is not None
+                o.get('disposal_command_id') == manual_by_side[o['convergence_side']].get('command_id')
+                if (
+                    manual_by_side[o['convergence_side']].get('command_id')
+                    and o.get('disposal_command_id') is not None
+                )
                 else o.get('order_source') == 'MANUAL_PENDING_CLOSE'
             )
         ]
         if not position_unproved and needed_by_side['LONG'] == 0 and needed_by_side['SHORT'] == 0 and not manual_orders:
             rec = (state.get('startup_recovery') or {}).get(cid)
             if isinstance(rec, dict):
-                req['status'] = 'COMPLETED'
-                rec['last_disposal'] = dict(req)
-                rec['manual_close_request'] = None
+                side_map = startup_disposal_map(rec, 'MANUAL_CLOSE')
+                for pos_side, req in list(side_map.items()):
+                    req['status'] = 'COMPLETED'
+                    rec['last_disposal'] = dict(req)
+                    rec.setdefault('last_disposals', {})[pos_side] = dict(req)
+                    side_map.pop(pos_side, None)
             return None
 
         effects = []
@@ -537,6 +873,8 @@ class ControllerConvergenceMixin:
         excess_cancel_status = None
         excess_cancel_wait = None
         for pos_side in ('LONG', 'SHORT'):
+            if pos_side not in manual_by_side:
+                continue
             side_orders = [o for o in manual_orders if o.get('convergence_side') == pos_side]
             risks = [order_risk(order) for order in side_orders]
             over = 0 if position_unproved else sum(risk.reservation_qty for risk in risks) - needed_by_side[pos_side]
@@ -556,6 +894,7 @@ class ControllerConvergenceMixin:
 
         contract_status = excess_cancel_status or 'CONVERGING'
         contract_wait_reason = excess_cancel_wait
+        contract_failures = 0
         ticks = market.get('ticks') or ()
         if position_unproved:
             contract_status = 'DEFERRED_FACTS_INCOMPLETE'
@@ -564,10 +903,14 @@ class ControllerConvergenceMixin:
             contract_status = excess_cancel_status or self._convergence_deferred_status(perm)
             contract_wait_reason = excess_cancel_wait or perm.get('wait_reason') or 'OUTSIDE_SESSION_OR_NO_QUOTE'
         else:
+            tick = market.get('tick') or ticks[-1]
+            has_ext = bool(ext_by_contract.get(cid))
             for pos_side in ('LONG', 'SHORT'):
                 side_needed = needed_by_side[pos_side]
-                if side_needed <= 0:
+                if side_needed <= 0 or pos_side not in manual_by_side:
                     continue
+                req = manual_by_side[pos_side]
+                cmd_id = req.get('command_id')
                 side_orders = [o for o in manual_orders if o.get('convergence_side') == pos_side]
                 close_dir = 'SELL' if pos_side == 'LONG' else 'BUY'
                 desired, price_reason = self._manual_pending_close_price(market, pos_side, req.get('price_mode'))
@@ -605,30 +948,9 @@ class ControllerConvergenceMixin:
                 if needed <= 0:
                     contract_status = 'SEND_RESULT_UNKNOWN' if uncertain else 'CONVERGING_FILL_PENDING'
                     continue
-                budget_market = market | {'external_order_reservations': ext_by_contract.get(cid, ())}
-                budget = close_budget(
-                    market=budget_market, orders=state['orders'].values(), direction=pos_side,
-                    trading_day=state['trading_day'],
+                free_today, free_hist, budget, budget_fact_reason = self._available_account_close(
+                    state, market, ext_by_contract.get(cid, ()), owned_positions, pos_side, inventory_source=req.get('inventory_source'),
                 )
-                same_side = [p for p in owned_positions if p['direction'] == pos_side and p['owned']]
-                budget_fact_reason = None
-                try:
-                    if budget.separated:
-                        owner_buckets = {p['id']: self.position_buckets(state, p, cid) for p in same_side}
-                        free_today = budget.available('CLOSETODAY', owned_buckets={
-                            identity: lots['today'] for identity, lots in owner_buckets.items()
-                        })
-                        free_hist = budget.available('CLOSE', owned_buckets={
-                            identity: lots['historical'] for identity, lots in owner_buckets.items()
-                        })
-                    else:
-                        free_today = 0
-                        free_hist = budget.available('CLOSE', owned_buckets={p['id']: p['owned'] for p in same_side})
-                except TraderError as error:
-                    if error.code not in {'E_OWNERSHIP', 'E_FACT_BARRIER'}:
-                        raise
-                    budget_fact_reason = error.code
-                    free_today = free_hist = 0
                 if not (free_today or free_hist):
                     contract_status = 'DEFERRED_FACTS_INCOMPLETE'
                     contract_wait_reason = (
@@ -644,11 +966,30 @@ class ControllerConvergenceMixin:
                     contract_status = 'DEFERRED_BELOW_MIN_QTY'
                     contract_wait_reason = 'BELOW_MIN_ORDER_QTY'
                     continue
+                side_key = pos_side.lower()
+                cond_fp = self._convergence_cond_fp(
+                    offset, desired, free_today, free_hist, side_needed, has_ext, perm, tick,
+                    broker_today=market.get(f'{side_key}_today'),
+                    broker_hist=market.get(f'{side_key}_historical'),
+                )
+                backoff = self._check_convergence_rejection_backoff(
+                    state, cid, pos_side, cond_fp=cond_fp, wall_time=wall_time, needed=needed,
+                )
+                if backoff is not None:
+                    b_status, b_reason, b_failures, b_event = backoff
+                    contract_failures += b_failures
+                    contract_status = b_status
+                    contract_wait_reason = b_reason
+                    if b_event is not None:
+                        events.append(b_event)
+                    continue
                 send_req = self.new_convergence_order(
                     state, cid, pos_side, market, send_qty, desired, offset,
+                    cond_fp=cond_fp,
                     order_source='MANUAL_PENDING_CLOSE',
                     disposal_command_id=cmd_id,
                 )
+                state['orders'][send_req['child_order_id']]['inventory_source'] = req.get('inventory_source')
                 req['status'] = 'ACTIVE'
                 effects.append(send_req)
                 events.append({
@@ -667,7 +1008,7 @@ class ControllerConvergenceMixin:
             'configured': True,
             'status': contract_status,
             'wait_reason': contract_wait_reason,
-            'failure_count': 0,
+            'failure_count': contract_failures,
             **(qty_meta or {}),
             'pending_open_long': post_pending['open_long'],
             'pending_open_short': post_pending['open_short'],
@@ -701,24 +1042,29 @@ class ControllerConvergenceMixin:
             if cid in (state.get('symbols') or {}):
                 sync_startup_disposal_state(state, cid, market)
         for cid, perm in perm_by_cid.items():
-            manual_req = (
-                self._startup_pending_manual_close(state, cid)
-                if self._startup_evidence_pending(state, cid) else None
-            )
+            manual_by_side = self._startup_pending_manual_closes(state, cid)
             orders = [
                 order for order in state['orders'].values()
                 if order.get('convergence_order') and order['contract_id'] == cid
                 and not execution_resolved(order)
-                and not (manual_req is not None and order.get('order_source') == 'MANUAL_PENDING_CLOSE')
+                and not (
+                    order.get('order_source') == 'MANUAL_PENDING_CLOSE'
+                    and order.get('convergence_side') in manual_by_side
+                    and (
+                        order.get('disposal_command_id') is None
+                        or order.get('disposal_command_id') == manual_by_side[order['convergence_side']].get('command_id')
+                    )
+                )
             ]
             effects.extend(self._plan_owned_cancellations(
                 state, orders, excess_qty=sum(order_risk(order).reservation_qty for order in orders),
                 permitted=bool(perm.get('can_cancel')), wall_time=wall_time, mono_time=mono_time,
                 reason='USER_STOPPED',
             ))
-        for cid, market in sorted((configured_markets or {}).items()):
-            if self._startup_evidence_pending(state, cid) and self._startup_pending_manual_close(state, cid) is not None:
-                manual_res = self._plan_pending_manual_close_for_contract(
+        markets = dict(configured_markets or {}) | {m['contract_id']: m for m in (unconfigured_markets or ())}
+        for cid, market in sorted(markets.items()):
+            if self._startup_pending_manual_closes(state, cid):
+                manual_res = self._plan_inventory_close(
                     state, cid, market, perm_by_cid[cid], ext_by_contract, wall_time, mono_time,
                 )
                 if manual_res is not None:
@@ -790,7 +1136,7 @@ class ControllerConvergenceMixin:
                 continue
             mkt = market_by_cid.get(cid) or {}
             sym_row = state['symbols'].get(cid, {})
-            if mkt.get('position_known') is False or sym_row.get('native_conflicts'):
+            if mkt.get('position_known') is False or mkt.get('manual_origin_pending') or sym_row.get('native_conflicts'):
                 continue
             for ext_order in eligible:
                 req = self._cancel_non_strategy_order(
@@ -813,8 +1159,8 @@ class ControllerConvergenceMixin:
             perm = perm_by_cid[cid]
             pos = state['symbols'][cid]['position'] if (is_configured and cid in state['symbols']) else None
             pos_orders = self.child_orders(state, pos) if pos is not None else ()
-            target_long, target_short = effective_position_target(
-                pos, orders=pos_orders)
+            target_long, target_short = account_position_target(
+                pos, market, orders=pos_orders)
             actual_long = int(market.get('long_qty') or 0)
             actual_short = int(market.get('short_qty') or 0)
             # Desired-based excess/deficit for unified Account vs Desired reporting.
@@ -836,21 +1182,24 @@ class ControllerConvergenceMixin:
             ]
             # A snapshot can lead an opening TRADE. Convergence cannot claim
             # lots that may still belong to that opening or a detached cycle.
-            conv_excess_long = min(excess_long, max(0, actual_long - pending_summary['open_long'] - sum(
+            manual_long, manual_short = account_position_target(None, market)
+            conv_excess_long = min(excess_long, max(0, actual_long - manual_long - pending_summary['open_long'] - sum(
                 p['owned'] for p in owned_positions if p['direction'] == 'LONG')))
-            conv_excess_short = min(excess_short, max(0, actual_short - pending_summary['open_short'] - sum(
+            conv_excess_short = min(excess_short, max(0, actual_short - manual_short - pending_summary['open_short'] - sum(
                 p['owned'] for p in owned_positions if p['direction'] == 'SHORT')))
-            startup_auth = self._startup_authorized_convergence(state, cid) if is_configured else None
+            auth_by_side = self._startup_authorized_convergences(state, cid) if is_configured else {}
             auth_sides = self._startup_authorized_sides(state, cid) if is_configured else set()
             if is_configured and self._startup_evidence_pending(state, cid):
-                if startup_auth and auth_sides:
+                if auth_by_side:
                     conv_excess_long = (
-                        min(conv_excess_long, int(startup_auth.get('remaining_long') or 0))
-                        if 'LONG' in auth_sides else 0
+                        min(conv_excess_long, _disposal_entry_remaining(auth_by_side['LONG'], 'LONG'))
+                        if 'LONG' in auth_by_side
+                        else (conv_excess_long if 'LONG' in auth_sides else 0)
                     )
                     conv_excess_short = (
-                        min(conv_excess_short, int(startup_auth.get('remaining_short') or 0))
-                        if 'SHORT' in auth_sides else 0
+                        min(conv_excess_short, _disposal_entry_remaining(auth_by_side['SHORT'], 'SHORT'))
+                        if 'SHORT' in auth_by_side
+                        else (conv_excess_short if 'SHORT' in auth_sides else 0)
                     )
                 elif auth_sides:
                     if 'LONG' not in auth_sides:
@@ -884,22 +1233,23 @@ class ControllerConvergenceMixin:
                 'pending_close_long': pending_summary['close_long'],
                 'pending_close_short': pending_summary['close_short'],
             }
-            position_unproved = market.get('position_known') is False or bool(row.get('native_conflicts'))
-            manual_req = (
-                self._startup_pending_manual_close(state, cid)
-                if (is_configured and self._startup_evidence_pending(state, cid)) else None
-            )
-            manual_sides = disposal_authorized_sides(manual_req)
+            position_unproved = (market.get('position_known') is False or market.get('manual_origin_pending')
+                                 or bool(row.get('native_conflicts')))
+            manual_by_side = self._startup_pending_manual_closes(state, cid)
             excess_cancel_status = None
             excess_cancel_wait = None
             for pos_side, conv_excess in (('LONG', conv_excess_long), ('SHORT', conv_excess_short)):
+                manual_req = manual_by_side.get(pos_side)
                 side_orders = [
                     order for order in conv_orders
                     if order.get('convergence_side') == pos_side
                     and not (
                         manual_req is not None
-                        and pos_side in manual_sides
                         and order.get('order_source') == 'MANUAL_PENDING_CLOSE'
+                        and (
+                            order.get('disposal_command_id') is None
+                            or order.get('disposal_command_id') == manual_req.get('command_id')
+                        )
                     )
                 ]
                 risks = [order_risk(order) for order in side_orders]
@@ -950,8 +1300,8 @@ class ControllerConvergenceMixin:
                 })
                 continue
 
-            if is_configured and self._startup_evidence_pending(state, cid) and manual_req is not None:
-                manual_res = self._plan_pending_manual_close_for_contract(
+            if manual_by_side:
+                manual_res = self._plan_inventory_close(
                     state, cid, market, perm, ext_by_contract, wall_time, mono_time,
                     qty_meta=qty_meta, perm_meta=perm_meta,
                 )
@@ -1135,30 +1485,9 @@ class ControllerConvergenceMixin:
                     contract_status = 'SEND_RESULT_UNKNOWN' if uncertain else 'CONVERGING_FILL_PENDING'
                     continue
 
-                budget_market = market | {'external_order_reservations': ext_by_contract.get(cid, ())}
-                budget = close_budget(
-                    market=budget_market, orders=state['orders'].values(), direction=pos_side,
-                    trading_day=state['trading_day'],
+                free_today, free_hist, budget, budget_fact_reason = self._available_account_close(
+                    state, market, ext_by_contract.get(cid, ()), owned_positions, pos_side,
                 )
-                same_side = [p for p in owned_positions if p['direction'] == pos_side and p['owned']]
-                budget_fact_reason = None
-                try:
-                    if budget.separated:
-                        owner_buckets = {p['id']: self.position_buckets(state, p, cid) for p in same_side}
-                        free_today = budget.available('CLOSETODAY', owned_buckets={
-                            identity: lots['today'] for identity, lots in owner_buckets.items()
-                        })
-                        free_hist = budget.available('CLOSE', owned_buckets={
-                            identity: lots['historical'] for identity, lots in owner_buckets.items()
-                        })
-                    else:
-                        free_today = 0
-                        free_hist = budget.available('CLOSE', owned_buckets={p['id']: p['owned'] for p in same_side})
-                except TraderError as error:
-                    if error.code not in {'E_OWNERSHIP', 'E_FACT_BARRIER'}:
-                        raise
-                    budget_fact_reason = error.code
-                    free_today = free_hist = 0
                 if not (free_today or free_hist):
                     contract_status = 'DEFERRED_FACTS_INCOMPLETE'
                     contract_wait_reason = (
@@ -1199,133 +1528,30 @@ class ControllerConvergenceMixin:
                     broker_hist=market.get(f'{side_key}_historical'),
                 )
 
-                # Classify prior unfilled convergence failures on this side (since last fill, current day).
-                side_history = [
-                    o for o in state['orders'].values()
-                    if o.get('convergence_order') and o['contract_id'] == cid
-                    and o.get('convergence_side') == pos_side
-                    and o.get('native_trading_day') == state['trading_day']
-                    and execution_resolved(o)
-                ]
-                recent_failures = []
-                for prev in side_history:
-                    if prev['filled_qty'] > 0:
-                        recent_failures.clear()
-                        continue
-                    local_rej = prev.get('local_send_rejection') or {}
-                    local_code = local_rej.get('error_code')
-                    local_reason = local_rej.get('rejection_reason')
-                    # Market phase pre-send guards and quote-race unsent proofs never count as failures.
-                    if prev['send_state'] == 'DEFINITELY_NOT_SENT' and (
-                        local_code == 'E_DSV_MARKET_PHASE'
-                        or local_reason in self._RETRYABLE_UNSENT_OPEN_REASONS
-                    ):
-                        continue
-                    if prev.get('convergence_failure_at') is None:
-                        prev['convergence_failure_at'] = str(wall_time)
-                    recent_failures.append(prev)
+                backoff = self._check_convergence_rejection_backoff(
+                    state, cid, pos_side, cond_fp=cond_fp, wall_time=wall_time, needed=needed,
+                )
+                if backoff is not None:
+                    b_status, b_reason, b_failures, b_event = backoff
+                    contract_failures += b_failures
+                    contract_status = b_status
+                    contract_wait_reason = b_reason
+                    if b_event is not None:
+                        events.append(b_event)
+                    continue
 
-                if recent_failures:
-                    last_fail = recent_failures[-1]
-                    last_local = last_fail.get('local_send_rejection') or {}
-                    last_cat = last_fail.get('broker_rejection_category')
-                    last_detail = last_fail.get('broker_rejection_detail') or last_local.get('rejection_reason')
-                    last_code = last_local.get('error_code')
-                    if last_detail in {'NO_TRADING_PERMISSION', 'SDK_PERMISSION_REFUSED'}:
-                        contract_failures += 1
-                        contract_status = 'DEFERRED_NO_TRADING_PERMISSION'
-                        contract_wait_reason = 'NO_TRADING_PERMISSION'
-                        events.append({
-                            'event': 'CONVERGENCE_DEFERRED',
-                            'contract_id': cid,
-                            'side': pos_side,
-                            'reason': 'NO_TRADING_PERMISSION',
-                            'excess_qty': needed,
-                        })
-                        continue
-
-                    is_phase_temp = (
-                        last_cat == 'TRANSIENT'
-                        and last_detail in {'BROKER_MARKET_PHASE', 'BROKER_TEMP_STATE'}
-                    )
-                    is_transient = (
-                        last_cat == 'TRANSIENT'
-                        or (last_fail['broker_state'] == 'CANCELLED' and last_fail.get('cancel_reason') is None)
-                    )
-                    if is_transient:
-                        # Count consecutive transient failures; BROKER_MARKET_PHASE / BROKER_TEMP_STATE do not penalize failure count.
-                        trans_streak = 0
-                        for item in reversed(recent_failures):
-                            icat = item.get('broker_rejection_category')
-                            if icat == 'TRANSIENT' or (item['broker_state'] == 'CANCELLED' and item.get('cancel_reason') is None):
-                                trans_streak += 1
-                            else:
-                                break
-                        if not is_phase_temp:
-                            contract_failures += trans_streak
-                        if last_detail == 'BROKER_MARKET_PHASE':
-                            delay = 5
-                        else:
-                            schedule = (0, 1, 2, 4, 8, 15, 30)
-                            delay = schedule[min(max(0, trans_streak - 1), len(schedule) - 1)]
-                        fail_at = float(last_fail.get('convergence_failure_at') or wall_time)
-                        if float(wall_time) - fail_at < delay:
-                            contract_status = 'DEFERRED_TRANSIENT_RETRY_BACKOFF'
-                            contract_wait_reason = last_detail or 'TRANSIENT_RETRY_BACKOFF'
-                            events.append({
-                                'event': 'CONVERGENCE_DEFERRED',
-                                'contract_id': cid,
-                                'side': pos_side,
-                                'reason': contract_wait_reason,
-                                'excess_qty': needed,
-                            })
-                            continue
-                    else:
-                        is_structural = (
-                            last_cat == 'STRUCTURAL'
-                            or last_code in {'E_DSV_SDK_SEND_VALIDATION', 'E_DSV_SDK_SEND_RISK'}
-                        )
-                        matching = 0
-                        for item in reversed(recent_failures):
-                            icat = item.get('broker_rejection_category')
-                            icode = (item.get('local_send_rejection') or {}).get('error_code')
-                            item_fp = item.get('convergence_cond_fp')
-                            if icat == 'TRANSIENT':
-                                break
-                            if item_fp is not None and item_fp != cond_fp:
-                                break
-                            if icat == 'STRUCTURAL' or icode in {'E_DSV_SDK_SEND_VALIDATION', 'E_DSV_SDK_SEND_RISK'} or not is_structural:
-                                matching += 1
-                        contract_failures += matching
-                        cap = 2 if is_structural else 3
-                        if matching >= cap:
-                            contract_status = 'DEFERRED_STRUCTURAL_REJECTION'
-                            contract_wait_reason = last_detail or 'STRUCTURAL_REJECTION_CAP'
-                            events.append({
-                                'event': 'CONVERGENCE_DEFERRED',
-                                'contract_id': cid,
-                                'side': pos_side,
-                                'reason': contract_wait_reason,
-                                'excess_qty': needed,
-                            })
-                            continue
-                        fail_at = float(last_fail.get('convergence_failure_at') or wall_time)
-                        if matching >= 1 and float(wall_time) - fail_at < 1:
-                            contract_status = 'DEFERRED_TRANSIENT_RETRY_BACKOFF'
-                            contract_wait_reason = last_detail or 'RETRY_BACKOFF'
-                            continue
-
+                side_auth = auth_by_side.get(pos_side)
                 disposal_cmd_id = (
-                    startup_auth.get('command_id')
-                    if is_configured and self._startup_evidence_pending(state, cid) and startup_auth is not None
+                    side_auth.get('command_id')
+                    if is_configured and self._startup_evidence_pending(state, cid) and side_auth is not None
                     else None
                 )
                 req = self.new_convergence_order(
                     state, cid, pos_side, market, send_qty, desired, offset,
                     cond_fp=cond_fp, disposal_command_id=disposal_cmd_id,
                 )
-                if disposal_cmd_id is not None and startup_auth is not None:
-                    startup_auth['status'] = 'ACTIVE'
+                if disposal_cmd_id is not None and side_auth is not None:
+                    side_auth['status'] = 'ACTIVE'
                 effects.append(req)
                 events.append({
                     'event': 'CONVERGENCE_ACTION',

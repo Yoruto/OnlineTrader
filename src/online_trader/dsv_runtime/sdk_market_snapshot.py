@@ -487,6 +487,9 @@ def projection_market_snapshot(
         }
         if mtick is not None and mtick.get('last') is not None:
             dispatch_copy[contract]['last_price'] = mtick.get('last')
+        dispatch_copy[contract].update({key: market[key] for key in
+            ('manual_long', 'manual_short', 'manual_force_close', 'manual_origin_pending', 'position_known')
+            if key in market})
         sym = (symbols_state or {}).get(contract) or {}
         tick = sym.get('tick') or {}
         quote_obs = sym.get('quote_observation') or {}
@@ -504,6 +507,9 @@ def projection_market_snapshot(
         utick = (market.get('ticks') or [None])[-1]
         unconfigured_dispatch[contract] = {
             'long_qty': market.get('long_qty', 0),
+            'manual_long': market.get('manual_long', 0),
+            'manual_short': market.get('manual_short', 0),
+            'manual_force_close': market.get('manual_force_close', False),
             'short_qty': market.get('short_qty', 0),
             'long_today': market.get('long_today', 0),
             'long_historical': market.get('long_historical', 0),

@@ -519,7 +519,7 @@ class StandaloneDsvOwner:
         command = translate_workbench_command(
             body, self.session.snapshot(), runtime_boot_id=self.boot_id,
             configuration_revision=self.configuration_revision)
-        if self.maintenance is not None and command['action'] in {'START', 'SAVE_PARAMETERS'}:
+        if self.maintenance is not None and command['action'] in {'START', 'SAVE_PARAMETERS', 'MANUAL_OPEN'}:
             raise TraderError('E_NOT_READY', '维护停机进行中，已禁止启动或修改生效配置')
         if command['action'] == 'SAFE_STOP_FOR_MAINTENANCE':
             summary = self.responsibility_summary()
@@ -562,7 +562,7 @@ class StandaloneDsvOwner:
         else:
             receipt = self.adapter.command(self.session, command)
         if command['action'] in {
-            'RECONCILE', 'RESOLVE_CROSS_DAY_ORDERS', 'REFRESH_STARTUP_EVIDENCE', 'DISPOSE_STARTUP_PENDING_POSITION',
+            'RECONCILE', 'RESOLVE_CROSS_DAY_ORDERS', 'REFRESH_STARTUP_EVIDENCE',
         }:
             self._history_sync_requested = True
         if command['action'] == 'START':
@@ -869,6 +869,7 @@ class StandaloneDsvOwner:
             for item in decisions
         )
         receipt_status = 'SUCCEEDED'
+        receipt_error = 'NONE'
         if body['operation'] == 'SAVE_DSV_PARAMETERS' and added_contracts:
             receipt_reason = '新合约参数已保存并生效，已开始同步行情。'
         elif body['operation'] == 'SAVE_DSV_PARAMETERS':
@@ -889,27 +890,46 @@ class StandaloneDsvOwner:
             elif 'CLOCK_RECOVERED' in decision_reasons:
                 receipt_reason = '时钟异常核对已完成（策略保持停开，请核对行情与持仓后再决定是否启动）。'
             elif 'STARTUP_EVIDENCE_REFRESHED' in decision_reasons:
-                pending_left = [
-                    cid for cid, rec in sorted((state.get('startup_recovery') or {}).items())
-                    if isinstance(rec, dict) and rec.get('status') == 'EVIDENCE_PENDING'
-                ]
-                if pending_left:
-                    receipt_reason = (
-                        f'已完成本轮启动证据刷新；仍有 {len(pending_left)} 个合约待核对'
-                        f'（{"、".join(pending_left)}），未变更策略启停状态。'
-                    )
+                recovery = state.get('startup_recovery') or {}
+                symbols = state.get('symbols') or {}
+                pending = [code for code in sorted(symbols)
+                           if recovery.get(code, {}).get('status') not in {'PROVED', 'UNPROVED'}]
+                unproved = [code for code in sorted(symbols) if recovery.get(code, {}).get('status') == 'UNPROVED']
+                if not state.get('synchronized') or state.get('sync_pending_by_contract') or not symbols:
+                    receipt_status = 'COMMITTED'
+                    receipt_reason = '刷新请求已受理，正在等待柜台快照同步。'
+                elif pending:
+                    receipt_status = 'COMMITTED'
+                    receipt_reason = '刷新请求已受理，仍待核对的合约为 ' + '、'.join(pending)
+                elif unproved:
+                    receipt_reason = '已核对，以下合约的非人工仓未能证明策略目标：' + '、'.join(unproved)
                 else:
-                    receipt_reason = '已完成启动证据刷新，全部合约均已核对就绪，未变更策略启停状态。'
-            elif 'STARTUP_PENDING_POSITION_DISPOSED' in decision_reasons:
-                receipt_reason = '已提交待核对持仓人工处置（不清除未确认成交证据与风险统计限制）。'
+                    receipt_reason = '已核对，当前配置合约的启动证据均已就绪。'
             else:
                 receipt_reason = '柜台事实核对完成。'
+        elif 'INVENTORY_CLOSE_ACCEPTED' in {item.get('reason') for item in decisions}:
+            receipt_status = 'COMMITTED'
+            receipt_reason = '已受理限量平仓，等待执行与柜台成交回报'
+        elif body['operation'] == 'MANUAL_OPEN':
+            child_id = next((item['child_order_id'] for item in decisions if 'child_order_id' in item), None)
+            order = (state.get('orders') or {}).get(child_id, {})
+            result_state = order.get('send_state')
+            receipt_status = 'COMMITTED'
+            if result_state == 'DEFINITELY_NOT_SENT':
+                receipt_status = 'FAILED'
+                receipt_error = 'E_NOT_READY'
+                rejection = order.get('local_send_rejection') or {}
+                receipt_reason = f"人工开仓未发送（{rejection.get('rejection_reason') or rejection.get('error_code')}）"
+            elif result_state in {'SEND_POSSIBLE', 'UNKNOWN'}:
+                receipt_reason = '人工开仓发送结果待核对，已保留委托占量'
+            else:
+                receipt_reason = '人工委托已提交，成交数量以柜台回报为准'
         else:
             receipt_reason = 'Target execution command committed'
         result = {'command_id': command_id, 'payload_hash': digest, 'status': receipt_status,
                   'receipt_revision': '1', 'tx_id': 'target-' + content_hash(command_id)[:40],
                   'event_seq': seq, 'durable_seq': seq, 'state_revision': seq,
-                  'error_code': 'NONE',
+                  'error_code': receipt_error,
                   'reason': receipt_reason,
                   'evidence_ids': [dsv_receipt['state_after_digest'][:32]]}
         self.session.record_runtime_command_receipt(command_body, result)

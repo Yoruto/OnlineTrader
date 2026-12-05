@@ -9,6 +9,7 @@ from typing import Any
 from online_trader.contracts.codec import strict_loads
 from online_trader.desktop.runtime_client.state import OWNER_RECHECK_OPERATIONS
 from online_trader.desktop.workbench_shell.host import CommandsHost
+from online_trader.desktop.workbench_ui.market_status import current_trading_day
 from online_trader.errors import TraderError
 
 
@@ -264,11 +265,22 @@ class WorkbenchCommandsCoordinator:
             if host.view is None:
                 raise TraderError('E_NOT_READY', '请先刷新持仓')
             cycle = next((row for row in host.view['cycles'] if row['position_cycle_id'] == cycle_id), None)
+            if cycle is None:
+                cycle = next((row for row in host.view['configuration'].get('account_close_rows', ())
+                              if row['position_cycle_id'] == cycle_id), None)
             if cycle is None or cycle['remaining_quantity'] <= 0:
                 raise TraderError('E_SCOPE', '所选周期没有可平的自有持仓')
             remaining = cycle['remaining_quantity']
             amount = remaining if quantity is None else min(quantity, remaining)
             params = host._manual_close_params(cycle_id, amount, cycle, include_price_mode=True)
+            if cycle.get('inventory_source'):
+                binding = host._command_binding()
+                source = '本机人工' if cycle['inventory_source'] == 'MANUAL' else '外部/未归属'
+                box = host.message_box_cls()
+                if box.question(host, '确认平仓', f"{cycle['contract_id']} · {source} · {cycle['direction']} · 平 {amount} 手") != box.Yes:
+                    return
+                if host.view is None or host._stale or binding != host._command_binding():
+                    raise TraderError('E_SCOPE', '账户或配置已切换，请重新确认平仓')
             host.send('MANUAL_CLOSE', {'scope_type': 'CYCLE', 'scope_ids': [cycle_id]}, params)
 
         host._action(action)
@@ -287,6 +299,7 @@ class WorkbenchCommandsCoordinator:
                 if row['remaining_quantity'] > 0
                 and row.get('management_state') not in {'TAKEOVER_PENDING', 'TAKEN_OVER'}
             ]
+            cycles.extend(host.view['configuration'].get('account_close_rows', ()))
             host._confirm_manual_close_all(cycles)
 
         host._action(action)
@@ -380,7 +393,9 @@ class WorkbenchCommandsCoordinator:
         identity = host._command_binding()
         mode = host.dashboard.manual.price_mode()
         policy_id = host.policy('EXECUTION')
-        message = f'按{mode}平掉 {len(positions)} 个自有持仓周期，共 {sum(positions.values())} 手？'
+        message = f'按{mode}平掉所列 {len(positions)} 项持仓，共 {sum(positions.values())} 手？'
+        if any(row.get('inventory_source') for row in cycles):
+            message += '本次包括人工或外部持仓。'
         message_box = host.message_box_cls()
         if message_box.question(host, '平所有自有持仓', message) != message_box.Yes:
             return
@@ -616,106 +631,8 @@ class WorkbenchCommandsCoordinator:
 
     def dispose_startup_pending(self) -> None:
         host = self._host
-        if host.view is None or host._stale or host.published_snapshot_expired() or host.view.get('truncated'):
-            host.notice_label.setText('当前状态非最新完整快照，请等待状态恢复后再处置待核对持仓。')
-            host.show_home_feedback(host.notice_label.text())
-            return
-        connection = host.view.get('connection') or {}
-        pending_rows = [
-            row
-            for row in (connection.get('startup_evidence_pending') or ())
-            if isinstance(row, Mapping)
-            and row.get('contract_id')
-            and (int(row.get('actual_long') or 0) > 0 or int(row.get('actual_short') or 0) > 0)
-        ]
-        if not pending_rows:
-            host.notice_label.setText('当前没有需要处置持仓的待核对合约；如缺少成交或 K 线证据，请点击“重新核对”。')
-            host.show_home_feedback(host.notice_label.text())
-            return
-        binding = host._command_binding()
-        input_dialog = host.input_dialog_cls()
-        if len(pending_rows) == 1:
-            chosen = pending_rows[0]
-        else:
-            labels = [
-                f"{row['contract_id']} (多 {int(row.get('actual_long') or 0)} / 空 {int(row.get('actual_short') or 0)})"
-                for row in pending_rows
-            ]
-            label, ok = input_dialog.getItem(host, '选择待核对合约', '请选择要处置持仓的合约：', labels, 0, False)
-            if not ok:
-                return
-            chosen = pending_rows[labels.index(label)]
-        cid = str(chosen['contract_id'])
-        actual_long = int(chosen.get('actual_long') or 0)
-        actual_short = int(chosen.get('actual_short') or 0)
-        mode_labels = ['人工平仓（立即按限价平仓）', '明确授权收敛至 0（策略启动后自动平清）']
-        mode_label, ok = input_dialog.getItem(host, f'处置待核对持仓 · {cid}', '选择处置方式：', mode_labels, 0, False)
-        if not ok:
-            return
-        mode = 'MANUAL_CLOSE' if mode_labels.index(mode_label) == 0 else 'AUTHORIZE_CONVERGENCE'
-        if actual_long > 0 and actual_short > 0:
-            side_labels = [f'双向全部（多 {actual_long} / 空 {actual_short}）', f'仅平多头（{actual_long} 手）', f'仅平空头（{actual_short} 手）']
-            side_label, ok = input_dialog.getItem(host, f'选择方向 · {cid}', '请选择处置方向：', side_labels, 0, False)
-            if not ok:
-                return
-            side = ('BOTH', 'LONG', 'SHORT')[side_labels.index(side_label)]
-        else:
-            side = 'LONG' if actual_long > 0 else 'SHORT'
-        close_qty: int | None = None
-        price_mode: str | None = None
-        if mode == 'MANUAL_CLOSE':
-            if side in {'LONG', 'SHORT'}:
-                side_qty = actual_long if side == 'LONG' else actual_short
-                qty_val, ok = input_dialog.getInt(
-                    host,
-                    f'人工平仓手数 · {cid}',
-                    f'{"多头" if side == "LONG" else "空头"}平仓手数（最多 {side_qty} 手）：',
-                    side_qty,
-                    1,
-                    side_qty,
-                )
-                if not ok:
-                    return
-                close_qty = int(qty_val)
-            price_modes = ['对手价', '最新价', '排队价']
-            pm_label, ok = input_dialog.getItem(host, f'选择平仓价格 · {cid}', '平仓价格模式：', price_modes, 0, False)
-            if not ok:
-                return
-            price_mode = pm_label
-        action_desc = (
-            f'人工平仓（{side}，{close_qty if close_qty is not None else "全部"} 手，{price_mode}）'
-            if mode == 'MANUAL_CLOSE'
-            else f'明确授权在策略启动后将 {side} 收敛至 0'
-        )
-        message = (
-            f'确认对启动证据待核对合约 {cid}（实多 {actual_long} / 实空 {actual_short} 手）执行：\n'
-            f'{action_desc}\n\n'
-            '注意：本操作仅用于处置当前持仓，不会清除未确认成交证据、业务日停或当日自动开仓限制。'
-        )
-        message_box = host.message_box_cls()
-        if message_box.warning(host, '确认处置待核对持仓', message, message_box.Yes | message_box.No, message_box.No) != message_box.Yes:
-            return
-        if host.view is None or host._stale or binding != host._command_binding():
-            host.notice_label.setText('账户、执行器或参数已变化，请重新核对后再提交。')
-            host.show_home_feedback(host.notice_label.text())
-            return
-        payload: dict[str, Any] = {
-            'contract_id': cid,
-            'mode': mode,
-            'side': side,
-            'expected_long_qty': actual_long,
-            'expected_short_qty': actual_short,
-            'operator_confirmed': True,
-        }
-        if close_qty is not None:
-            payload['quantity'] = close_qty
-        if price_mode is not None:
-            payload['price_mode'] = price_mode
-        host.send(
-            'REQUEST_RECONCILIATION',
-            {'scope_type': 'ACCOUNT', 'scope_ids': []},
-            {'startup_pending_dispose': payload},
-        )
+        host.dashboard.show_details(host.dashboard.manual_tab)
+        host.notice_label.setText('请在持仓明细选择合约、方向和归属，按实际可平手数提交。')
 
     def query_order_archive(self) -> None:
         host = self._host
@@ -775,7 +692,8 @@ class WorkbenchCommandsCoordinator:
         def action() -> None:
             config = host.view['configuration']
             input_dialog = host.input_dialog_cls()
-            if config.get('manual_workbench'):
+            if config.get('manual_workbench') or config.get('manual_single_order'):
+                binding = host._command_binding()
                 code, ok = input_dialog.getItem(host, '人工开仓', '合约', config['scoped_contracts'], 0, False)
                 if not ok:
                     return
@@ -786,6 +704,11 @@ class WorkbenchCommandsCoordinator:
                     host, '人工限价', f"{code} · {'开多' if direction == 'LONG' else '开空'} {qty}手 · 限价",
                 )
                 if ok:
+                    if host.view is None or binding != host._command_binding():
+                        raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新确认人工开仓。')
+                    if config.get('manual_single_order'):
+                        self.submit_manual(code, direction, qty, price)
+                        return
                     host.send(
                         'MANUAL_OPEN',
                         {'scope_type': 'CONTRACT', 'scope_ids': [code]},
@@ -838,7 +761,8 @@ class WorkbenchCommandsCoordinator:
         def action() -> None:
             from online_trader.domain.values import decimal_value
 
-            if host._stale or not host.view or not host.view['configuration'].get('manual_workbench'):
+            config = host.view['configuration'] if host.view else {}
+            if host._stale or not (config.get('manual_single_order') or config.get('manual_workbench')):
                 raise TraderError('E_NOT_READY', '当前执行范围未启用人工开仓')
             if code not in host.view['configuration']['scoped_contracts']:
                 raise TraderError('E_SCOPE', '请选择已授权的合约')
@@ -853,24 +777,31 @@ class WorkbenchCommandsCoordinator:
                     raise TraderError('E_NOT_READY', '所选合约没有新鲜的下单报价')
                 limit = quote[field]
             decimal_value(limit, positive=True)
+            day = current_trading_day(host.view) if config.get('manual_single_order') else None
+            if config.get('manual_single_order') and not day:
+                raise TraderError('E_NOT_READY', '当前交易日待核对，请刷新后确认人工开仓')
+            day_params = {'expected_trading_day': day} if day else {}
+            account = host.view['account_key']
             binding = host._command_binding()
             message_box = host.message_box_cls()
             if (
                 message_box.question(
                     host,
                     '确认人工开仓',
-                    f"{code} · {'开多' if direction == 'LONG' else '开空'} {qty} 手 · 限价 {limit}",
+                    f"{account} · {day or ''} {code} · {'开多' if direction == 'LONG' else '开空'} {qty} 手 · 限价 {limit}",
                 )
                 == message_box.Yes
             ):
-                if host.view is None or binding != host._command_binding():
-                    raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新确认开仓。')
+                if (host.view is None or host._stale or binding != host._command_binding()
+                        or (day and day != current_trading_day(host.view))):
+                    raise TraderError('E_SCOPE', '账户、交易日、执行器或参数已变化，请重新确认开仓。')
                 host.send(
                     'MANUAL_OPEN',
                     {'scope_type': 'CONTRACT', 'scope_ids': [code]},
                     {
                         'contract_id': code,
                         'direction': direction,
+                        **day_params,
                         'quantity': qty,
                         'limit_price': limit,
                         'order_policy_id': host.policy('EXECUTION'),

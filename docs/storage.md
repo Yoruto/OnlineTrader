@@ -10,6 +10,7 @@
 | --- | --- | --- | --- |
 | **持仓、今昨仓桶、活动委托、成交、资金** | 期货账户（柜台）；Runtime 单向同步 | 每次 boot 与重连全量刷新 | 覆盖账户内全部合约；其他电脑可独立使用同一账户，不使用账号级本地锁互斥 |
 | **当前执行事实、子单、`UNKNOWN` 占量** | 当前 boot 临时执行库（`Journal`，单写者） | 仅当前 boot 存活，退出即删除 | 严禁跨 boot 交接；历史遗留 `ledger.db` 只读，绝不阻塞启动 |
+| **本机委托来源** | Standalone Owner 写入当前 Windows 用户 LocalAppData 下 OnlineTrader 目录中的 SQLite 来源库，文件名绑定 MachineGuid 的摘要 | 当日使用，每次登记清理本账户及提供方超过 31 天的记录 | 以交易日、合约、方向、开平和原生订单关联柜台成交。仅凭命令或来源记录不增加保留量 |
 | **历史成交与账户收益缓存** | `account-history.db`（`BrokerHistoryWriter`） | 本机跨 boot 持久 | 仅用于辅助展示、历史统计与只读报表导出（`runtime/account_cache.py` 与 `runtime/export.py` 强制统一 WAL checkpoint 一致性并以 `?mode=ro` + `PRAGMA query_only=ON` 读取），可从柜台重建，**不是下单或持仓权威** |
 | **合约目录缓存（品种编辑辅助）** | `<runtime-root>/cache/contract-catalog.json`（`ONLINE_TRADER_CONTRACT_CATALOG_CACHE/1`，`configuration/contract_catalog_cache.py`） | 最近一次成功联网读取的在市合约代码，本机跨 boot 持久 | 仅含公开合约代码（无凭据或账户事实）；原子写入，加载时重新剔除已过期合约，损坏/缺失/全过期视为不存在并由下一次成功读取重建；仅用于联网读取缓慢或失败时给品种编辑器提供联想，**不是交易或合约元数据权威**，启动合约校验仍以联网元数据为准 |
 | **配置默认值与用户覆盖** | `OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`runtime.json` | 随交付与用户编辑持久保留 | 便携目录使用相对路径，不依赖 Windows 凭据库；更新时保留根目录既有配置 |

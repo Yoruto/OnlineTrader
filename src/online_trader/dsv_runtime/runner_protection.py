@@ -15,6 +15,7 @@ from online_trader.dsv_core.business_statistics import reduce_stops
 from online_trader.dsv_core.price_rules import scheduled_close_mode
 from online_trader.dsv_core.transition import price_value, protect
 from online_trader.dsv_runtime.controller import tighten_target
+from online_trader.dsv_runtime.controller_convergence import active_startup_disposals
 from online_trader.dsv_runtime.execution_planner import SymbolExecution
 from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.errors import TraderError
@@ -136,6 +137,8 @@ class RunnerProtectionMixin:
         state['trading_day'] = day
         inferred = state.get('startup_inference')
         recovery = state.get('startup_recovery')
+        is_standalone = bool(getattr(self, '_standalone_convergence', False))
+        journal = getattr(self, '_journal', None)
         for contract, row in state['symbols'].items():
             position, last_stop = row['position'], row['last_stop']
             history = row.get('stop_days', [])
@@ -145,83 +148,75 @@ class RunnerProtectionMixin:
                 reviews['expiry_days_checked'] = row['expiry_days_checked']
             if cooldown := row.get('timers', {}).get('stop_cooldown'):
                 reviews['timers'] = {'stop_cooldown': cooldown}
-            row.clear()
-            row.update(_initial_symbol(), position=position, last_stop=last_stop, month_stop=month, stop_days=history, **reviews)
             prev_rec = recovery.get(contract) if isinstance(recovery, dict) else None
-            has_boot_orders = any(
-                o.get('contract_id') == contract and not o.get('convergence_order')
+            if isinstance(prev_rec, dict) and (
+                active_startup_disposals(prev_rec, 'MANUAL_CLOSE')
+                or active_startup_disposals(prev_rec, 'AUTHORIZE_CONVERGENCE')
+            ):
+                if journal is not None:
+                    journal.event('STARTUP_DISPOSAL_EXPIRED_ON_ROLL_DAY', {
+                        'contract_id': contract,
+                        'trading_day': day,
+                    })
+            has_unresolved_strategy_orders = any(
+                o.get('contract_id') == contract
+                and not o.get('convergence_order')
+                and not execution_resolved(o)
                 for o in (state.get('orders') or {}).values()
             )
-            in_boot_lifecycle = bool(
-                position is not None
-                or has_boot_orders
-                or (
-                    isinstance(prev_rec, dict)
-                    and (
-                        prev_rec.get('locked_by_boot')
-                        or prev_rec.get('lifecycle_state') == 'ACTIVE_IN_BOOT'
-                    )
-                )
-            )
+            has_position_conflicts = bool(row.get('detached_positions') or row.get('native_conflicts'))
+            if (
+                is_standalone
+                and position is not None
+                and not has_unresolved_strategy_orders
+                and not has_position_conflicts
+            ):
+                if journal is not None:
+                    journal.event('CROSS_DAY_RESIDUAL_POSITION_RESET', {
+                        'contract_id': contract,
+                        'prior_position_id': position.get('id'),
+                        'prior_direction': position.get('direction'),
+                        'prior_owned': position.get('owned'),
+                        'trading_day': day,
+                    })
+                position = None
+            row.clear()
+            row.update(_initial_symbol(), position=position, last_stop=last_stop, month_stop=month, stop_days=history, **reviews)
             if position is not None:
                 position.update(entry_stopped=True, preserve_open_on_stop=False)
                 for key in ('close_started', 'close_refresh', 'close_mode'):
                     position.pop(key, None)
+                if is_standalone and int(position.get('owned') or 0) > 0 and position.get('exit_target') != 0:
+                    tighten_target(position, 0)
+                    position['target_reason'] = 'CROSS_DAY_RESIDUAL_FLATTEN'
+                    position['awaiting_start_arm'] = True
                 if isinstance(recovery, dict):
                     base_rec = dict(prev_rec) if isinstance(prev_rec, dict) else {}
+                    base_rec.pop('authorized_convergence_to_zero', None)
+                    base_rec.pop('manual_close_request', None)
                     base_rec.update({
                         'contract_id': contract,
                         'trading_day': day,
-                        'status': 'PROVED',
+                        'status': 'EVIDENCE_PENDING',
                         'lifecycle_state': 'ACTIVE_IN_BOOT',
-                        'reason': base_rec.get('reason') or 'BOOT_LIFECYCLE_CARRYOVER',
-                        'pending_reasons': [],
+                        'reason': 'CROSS_DAY_RESIDUAL_FLATTEN',
+                        'pending_reasons': ['CROSS_DAY_RESIDUAL_FLATTEN'],
                         'unconfirmed_trade_count': 0,
                         'unconfirmed_trades': [],
-                        'evidence_complete': True,
-                        'fact_signature': base_rec.get('fact_signature'),
+                        'evidence_complete': False,
+                        'fact_signature': None,
                         'locked_by_boot': True,
                         'last_refresh_seq': int(state.get('startup_recovery_refresh_seq') or 0),
-                        'authorized_convergence_to_zero': None,
-                        'manual_close_request': None,
+                        'authorized_convergence_requests': {},
+                        'manual_close_requests': {},
                         'recovery_deferred_by_disposal': False,
                     })
                     recovery[contract] = base_rec
             else:
                 if isinstance(inferred, dict):
                     inferred.pop(contract, None)
-                if in_boot_lifecycle:
-                    if isinstance(recovery, dict):
-                        recovery[contract] = {
-                            'contract_id': contract,
-                            'trading_day': day,
-                            'status': 'PROVED',
-                            'lifecycle_state': 'ACTIVE_IN_BOOT',
-                            'reason': 'BOOT_LIFECYCLE_CARRYOVER',
-                            'pending_reasons': [],
-                            'unconfirmed_trade_count': 0,
-                            'unconfirmed_trades': [],
-                            'evidence_complete': True,
-                            'fact_signature': None,
-                            'locked_by_boot': True,
-                            'last_refresh_seq': int(state.get('startup_recovery_refresh_seq') or 0),
-                            'authorized_convergence_to_zero': None,
-                            'manual_close_request': None,
-                            'recovery_deferred_by_disposal': False,
-                        }
-                else:
-                    if isinstance(prev_rec, dict) and (
-                        prev_rec.get('authorized_convergence_to_zero')
-                        or prev_rec.get('manual_close_request')
-                    ):
-                        journal = getattr(self, '_journal', None)
-                        if journal is not None:
-                            journal.event('STARTUP_DISPOSAL_EXPIRED_ON_ROLL_DAY', {
-                                'contract_id': contract,
-                                'trading_day': day,
-                            })
-                    if isinstance(recovery, dict):
-                        recovery.pop(contract, None)
+                if isinstance(recovery, dict):
+                    recovery.pop(contract, None)
         if 'startup_inferred' in state:
             state['startup_inferred'] = bool(state['symbols']) and isinstance(recovery, dict) and all(
                 (recovery.get(c) or {}).get('status') in {'PROVED', 'UNPROVED'}

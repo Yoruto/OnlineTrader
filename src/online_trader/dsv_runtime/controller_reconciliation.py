@@ -668,26 +668,27 @@ class ControllerReconciliationMixin:
             normalized['source_time_ns'] = fact['source_time_ns']
         if not self.journal.record_trade(order_day, native_id, trade_id, normalized):
             return
-        if order.get('convergence_order'):
+        if order.get('convergence_order') or order.get('order_source') == 'MANUAL_OPEN':
             if order['filled_qty'] + qty > order['original_qty']:
                 raise TraderError('E_DSV_NATIVE_FACT', 'Trade would exceed original child quantity')
             order['filled_qty'] += qty
-            fills = order.setdefault('convergence_fills', [])
+            manual_open = order.get('order_source') == 'MANUAL_OPEN'
+            fills = order.setdefault('manual_fills' if manual_open else 'convergence_fills', [])
             fills.append({
                 'event_seq': max(len(fills) + 1, int(state.get('sequence') or 0)),
                 'contract_id': order['contract_id'],
                 'child_order_id': order['child_order_id'],
-                'direction': order['convergence_side'],
+                'direction': ('LONG' if order['direction'] == 'BUY' else 'SHORT') if manual_open else order['convergence_side'],
                 'trade_key': [order_day, native_id, trade_id],
                 'native_trade_id': trade_id,
                 'source_time_ns': fact.get('source_time_ns'),
                 'trading_day': fill_day,
                 'quantity': qty,
                 'price': fact['price'],
-                'effect': 'REDUCE',
+                'effect': order['effect'],
                 'offset_kind': order['native_offset'],
                 'position_cycle_id': order['position_id'],
-                'order_source': 'CONVERGENCE',
+                'order_source': order.get('order_source', 'CONVERGENCE'),
             })
             if order.get('terminal_conflict') and terminal(order):
                 order.pop('terminal_conflict')
