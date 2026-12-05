@@ -139,6 +139,37 @@ def _belongs_to_trading_day(
     )
 
 
+def _parse_day_session_windows(raw_windows, calendar, contract_id: str, trading_day: str) -> list[tuple[datetime, datetime]]:
+    """Return sorted UTC (open_dt, close_dt) tuples for ``trading_day``."""
+    items = list(raw_windows or ())
+    if not items and calendar is not None and hasattr(calendar, 'contract_sessions'):
+        items = [
+            p for p in (calendar.contract_sessions(contract_id) or ())
+            if p.get('trading_day') == trading_day
+        ]
+    windows: list[tuple[datetime, datetime]] = []
+    for item in items:
+        if isinstance(item, dict):
+            item_day = item.get('trading_day')
+            if item_day is not None and str(item_day) != str(trading_day):
+                continue
+            raw_o, raw_c = item.get('open_utc'), item.get('close_utc')
+            o_dt = raw_o.astimezone(timezone.utc) if isinstance(raw_o, datetime) else _utc(raw_o)
+            c_dt = raw_c.astimezone(timezone.utc) if isinstance(raw_c, datetime) else _utc(raw_c)
+        elif isinstance(item, tuple) and len(item) >= 2:
+            o_dt, c_dt = item[0], item[1]
+        else:
+            continue
+        if isinstance(o_dt, datetime) and isinstance(c_dt, datetime):
+            if o_dt.utcoffset() is None:
+                o_dt = o_dt.replace(tzinfo=timezone.utc)
+            if c_dt.utcoffset() is None:
+                c_dt = c_dt.replace(tzinfo=timezone.utc)
+            windows.append((o_dt.astimezone(timezone.utc), c_dt.astimezone(timezone.utc)))
+    windows.sort(key=lambda pair: pair[0])
+    return windows
+
+
 def _evaluate_side_plan_b(
     *,
     side: str,
@@ -536,6 +567,74 @@ def infer_startup_symbol_state(
             pending_reasons.append('KLINE_BUFFER_TRUNCATED')
     if unconfirmed_trades:
         pending_reasons.append('UNCONFIRMED_TRADE_ATTRIBUTION')
+
+    active_open_sides = [
+        (side, open_lots[side])
+        for side, side_today in (('LONG', long_today), ('SHORT', short_today))
+        if side_today > 0 and open_lots[side]
+    ]
+    if not profit_day_stop and active_open_sides:
+        if not normalized_bars:
+            pending_reasons.append('KLINE_TODAY_BARS_MISSING')
+        else:
+            bar_minutes = {_minute_floor(b['time']): idx for idx, b in enumerate(normalized_bars)}
+            for _side, lots in active_open_sides:
+                t_open = lots[0].get('time')
+                if t_open is not None and _minute_floor(t_open) not in bar_minutes:
+                    pending_reasons.append('KLINE_OPEN_BAR_MISSING')
+            if isinstance(evidence, dict) and 'KLINE_OPEN_BAR_MISSING' not in pending_reasons:
+                day_windows = _parse_day_session_windows(raw_windows, calendar, contract_id, trading_day)
+                earliest_bar_dt = normalized_bars[0]['time']
+                latest_bar_dt = normalized_bars[-1]['time']
+                tick = market.get('tick') or {}
+                tick_last = float(tick['last']) if price_value(tick.get('last')) is not None else None
+                day_low = float(tick['day_low']) if price_value(tick.get('day_low')) is not None else None
+                day_high = float(tick['day_high']) if price_value(tick.get('day_high')) is not None else None
+                all_bar_low = min(b['low'] for b in normalized_bars)
+                all_bar_high = max(b['high'] for b in normalized_bars)
+                if evidence.get('kline_covers_day_start') is False:
+                    for side, lots in active_open_sides:
+                        t_open = lots[0].get('time')
+                        if t_open is not None and any(
+                            w_close <= _minute_floor(t_open) and earliest_bar_dt >= w_close
+                            for _w_open, w_close in day_windows
+                        ):
+                            pending_reasons.append('KLINE_DAY_RANGE_INCOMPLETE')
+                        if (
+                            side == 'LONG'
+                            and day_low is not None
+                            and all_bar_low > day_low
+                            and (tick_last is None or tick_last > day_low)
+                        ):
+                            pending_reasons.append('KLINE_DAY_RANGE_INCOMPLETE')
+                        if (
+                            side == 'SHORT'
+                            and day_high is not None
+                            and all_bar_high < day_high
+                            and (tick_last is None or tick_last < day_high)
+                        ):
+                            pending_reasons.append('KLINE_DAY_RANGE_INCOMPLETE')
+                tick_dt = _utc(tick.get('native_time'))
+                if tick_dt is not None:
+                    for _side, lots in active_open_sides:
+                        t_open = lots[0].get('time')
+                        if t_open is None or tick_dt <= _minute_floor(t_open) + timedelta(minutes=5):
+                            continue
+                        for w_open, w_close in day_windows:
+                            if (
+                                w_open <= tick_dt <= w_close
+                                and tick_dt - w_open > timedelta(minutes=5)
+                                and latest_bar_dt < tick_dt - timedelta(minutes=5)
+                            ):
+                                pending_reasons.append('KLINE_PROTECTION_TAIL_INCOMPLETE')
+                            if (
+                                w_open <= t_open < w_close
+                                and tick_dt > w_close
+                                and latest_bar_dt < w_close - timedelta(minutes=5)
+                            ):
+                                pending_reasons.append('KLINE_PROTECTION_TAIL_INCOMPLETE')
+
+    pending_reasons = list(dict.fromkeys(pending_reasons))
 
     base_summary = {
         'contract_id': contract_id,

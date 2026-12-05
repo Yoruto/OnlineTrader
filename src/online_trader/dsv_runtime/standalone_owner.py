@@ -889,7 +889,17 @@ class StandaloneDsvOwner:
             elif 'CLOCK_RECOVERED' in decision_reasons:
                 receipt_reason = '时钟异常核对已完成（策略保持停开，请核对行情与持仓后再决定是否启动）。'
             elif 'STARTUP_EVIDENCE_REFRESHED' in decision_reasons:
-                receipt_reason = '已重新采集并核对启动证据，未变更策略启停状态。'
+                pending_left = [
+                    cid for cid, rec in sorted((state.get('startup_recovery') or {}).items())
+                    if isinstance(rec, dict) and rec.get('status') == 'EVIDENCE_PENDING'
+                ]
+                if pending_left:
+                    receipt_reason = (
+                        f'已完成本轮启动证据刷新；仍有 {len(pending_left)} 个合约待核对'
+                        f'（{"、".join(pending_left)}），未变更策略启停状态。'
+                    )
+                else:
+                    receipt_reason = '已完成启动证据刷新，全部合约均已核对就绪，未变更策略启停状态。'
             elif 'STARTUP_PENDING_POSITION_DISPOSED' in decision_reasons:
                 receipt_reason = '已提交待核对持仓人工处置（不清除未确认成交证据与风险统计限制）。'
             else:

@@ -11,7 +11,9 @@ from uuid import uuid4
 
 from online_trader.domain.values import decimal_text
 from online_trader.dsv_core.transition import price_value, protect
+from online_trader.dsv_runtime.controller_convergence import sync_startup_disposal_state
 from online_trader.dsv_runtime.market_permissions import infer_offline_market_permission
+from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.dsv_runtime.startup_inference import (
     STARTUP_VERDICT_EVIDENCE_PENDING,
     STARTUP_VERDICT_PROVED,
@@ -42,6 +44,7 @@ class RunnerPreviewMixin:
             )
             locked = bool(
                 prev_rec.get('locked_by_boot')
+                or prev_rec.get('lifecycle_state') == 'ACTIVE_IN_BOOT'
                 or has_boot_orders
                 or (
                     pos is not None
@@ -55,11 +58,62 @@ class RunnerPreviewMixin:
             if locked:
                 if prev_rec:
                     prev_rec['locked_by_boot'] = True
+                    prev_rec['lifecycle_state'] = 'ACTIVE_IN_BOOT'
+                    prev_rec['trading_day'] = day
+                    if prev_rec.get('status') not in {STARTUP_VERDICT_PROVED, STARTUP_VERDICT_UNPROVED}:
+                        prev_rec['status'] = STARTUP_VERDICT_PROVED
+                else:
+                    recovery[contract] = {
+                        'contract_id': contract,
+                        'trading_day': day,
+                        'status': STARTUP_VERDICT_PROVED,
+                        'lifecycle_state': 'ACTIVE_IN_BOOT',
+                        'reason': 'BOOT_LIFECYCLE_CARRYOVER',
+                        'pending_reasons': [],
+                        'unconfirmed_trade_count': 0,
+                        'unconfirmed_trades': [],
+                        'evidence_complete': True,
+                        'fact_signature': None,
+                        'locked_by_boot': True,
+                        'last_refresh_seq': refresh_seq,
+                        'authorized_convergence_to_zero': None,
+                        'manual_close_request': None,
+                        'recovery_deferred_by_disposal': False,
+                    }
+                continue
+            if prev_rec:
+                sync_startup_disposal_state(state, contract, market)
+            has_unresolved_orders = any(
+                o.get('contract_id') == contract and not execution_resolved(o)
+                for o in (state.get('orders') or {}).values()
+            )
+            active_manual = prev_rec.get('manual_close_request')
+            active_auth = prev_rec.get('authorized_convergence_to_zero')
+            disposal_in_progress = bool(
+                has_unresolved_orders
+                or (isinstance(active_manual, dict) and active_manual.get('status') in {'PENDING', 'ACTIVE'})
+                or (
+                    isinstance(active_auth, dict)
+                    and (
+                        active_auth.get('status') == 'ACTIVE'
+                        or (state.get('running') and active_auth.get('status') == 'PENDING')
+                    )
+                )
+            )
+            if disposal_in_progress and prev_rec:
+                prev_rec['recovery_deferred_by_disposal'] = True
+                continue
+            if (
+                prev_rec.get('recovery_deferred_by_disposal')
+                and contract not in all_facts
+                and self._sdk_port is not None
+            ):
                 continue
             needs_eval = (
                 contract in all_facts
                 or contract not in recovery
                 or prev_rec.get('trading_day') != day
+                or bool(prev_rec.get('recovery_deferred_by_disposal'))
                 or (not state.get('running') and refresh_seq > int(prev_rec.get('last_refresh_seq') or 0))
             )
             if not needs_eval:
@@ -111,6 +165,9 @@ class RunnerPreviewMixin:
                 'contract_id': contract,
                 'trading_day': day,
                 'status': verdict,
+                'lifecycle_state': (
+                    'PENDING_RECOVERY' if verdict == STARTUP_VERDICT_EVIDENCE_PENDING else 'RECOVERED'
+                ),
                 'reason': res['reason'],
                 'pending_reasons': list(res.get('pending_reasons') or ()),
                 'unconfirmed_trade_count': int(res.get('unconfirmed_trade_count') or 0),
@@ -121,6 +178,8 @@ class RunnerPreviewMixin:
                 'last_refresh_seq': refresh_seq,
                 'authorized_convergence_to_zero': auth_conv,
                 'manual_close_request': manual_close_req,
+                'recovery_deferred_by_disposal': False,
+                'last_disposal': prev_rec.get('last_disposal'),
             }
             row['target_count'] = int(res['target_count'])
             row['net_loss'] = res['net_loss']
@@ -201,7 +260,9 @@ class RunnerPreviewMixin:
                 continue
             market = market_rows.get(contract) or {}
             own_key = 'long_qty' if pos['direction'] == 'LONG' else 'short_qty'
-            actual_own = int(market.get(own_key) or 0)
+            if not market or market.get('position_known') is False or market.get(own_key) is None:
+                continue
+            actual_own = int(market.get(own_key))
             if actual_own <= 0:
                 row['position'] = None
                 row.pop('ownership_conflict', None)

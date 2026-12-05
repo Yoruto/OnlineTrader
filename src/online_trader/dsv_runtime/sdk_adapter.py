@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR, localcontext
-from hashlib import sha256
+from hashlib import blake2b, sha256
 import logging
 from threading import Event, Lock, Thread, current_thread, get_ident
 import time
@@ -426,26 +426,9 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             )
             self.enabled = False
             receipt = session.command(command)
-            if (
-                command.get('action') == 'RECONCILE'
-                and getattr(self, 'owner_mode', None) == 'STANDALONE'
-                and any(
-                    isinstance(rec, dict) and rec.get('status') == 'EVIDENCE_PENDING'
-                    for rec in (session.snapshot().get('startup_recovery') or {}).values()
-                )
-            ):
-                self.enabled = False
-                self._last_idle_signature = None
-                complete_fn = (
-                    (lambda: bool(self.connection.broker_connected and self.connection.complete()))
-                    if self.connection is not None else True
-                )
-                self.step(
-                    session,
-                    trading_day=self._reconcile_trading_day_arg(),
-                    complete=complete_fn,
-                    force_full_round=True,
-                )
+            poll_cache = getattr(self, '_startup_fact_poll_state', None)
+            if isinstance(poll_cache, dict):
+                poll_cache.clear()
             self._last_idle_signature = None
             self.step(
                 session,
@@ -485,6 +468,9 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 }
             self.enabled = False
             receipt = session.command(command, broker_positions_by_contract=broker_positions)
+            poll_cache = getattr(self, '_startup_fact_poll_state', None)
+            if isinstance(poll_cache, dict):
+                poll_cache.clear()
             self._last_idle_signature = None
             self.step(
                 session,
@@ -607,6 +593,9 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 )
             ):
                 self.enabled = False
+                poll_cache = getattr(self, '_startup_fact_poll_state', None)
+                if isinstance(poll_cache, dict):
+                    poll_cache.clear()
                 self._last_idle_signature = None
                 complete_fn = (
                     (lambda: bool(self.connection.broker_connected and self.connection.complete()))
@@ -829,6 +818,8 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 self._trading_status_failed.clear()
             if hasattr(self, '_broker_phase_overrides'):
                 self._broker_phase_overrides.clear()
+            if hasattr(self, '_startup_fact_poll_state'):
+                self._startup_fact_poll_state.clear()
             self._trading_status_supported = None
             self._last_committed_round_mono_ns = None
             self._last_idle_signature = None
@@ -1049,7 +1040,9 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             for market in frame['unconfigured_markets']:
                 if active_orders := active_closes.get(market['contract_id']):
                     market['active_close_order_qty'] = active_orders
-            targets = self._contracts_needing_startup_facts(state, day)
+            targets = self._contracts_needing_startup_facts(
+                state, day, trades=trades, sample=sample, snapshot_complete=snapshot_complete,
+            )
             if targets:
                 frame['startup_account_facts'] = self._collect_startup_facts(
                     day,
@@ -1057,6 +1050,38 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                     target_contracts=targets,
                     snapshot_complete=snapshot_complete,
                 )
+                poll_cache = getattr(self, '_startup_fact_poll_state', None)
+                if poll_cache is None:
+                    poll_cache = {}
+                    self._startup_fact_poll_state = poll_cache
+                for code in targets:
+                    ready_state = self._startup_serial_ready_state(code)
+                    trade_fp = self._startup_trade_fingerprint(code, trades)
+                    pos_fp = self._startup_position_fingerprint(code)
+                    serial_fp = self._startup_serial_fingerprint(code)
+                    prev = poll_cache.get(code) or {}
+                    unchanged_streak = (
+                        int(prev.get('unchanged_streak') or 0) + 1
+                        if (
+                            prev.get('day') == day
+                            and prev.get('snapshot_complete') == bool(snapshot_complete)
+                            and prev.get('ready_state') == ready_state
+                            and prev.get('trade_fp') == trade_fp
+                            and prev.get('pos_fp') == pos_fp
+                            and prev.get('serial_fp') == serial_fp
+                        )
+                        else 0
+                    )
+                    poll_cache[code] = {
+                        'day': day,
+                        'snapshot_complete': bool(snapshot_complete),
+                        'ready_state': ready_state,
+                        'trade_fp': trade_fp,
+                        'pos_fp': pos_fp,
+                        'serial_fp': serial_fp,
+                        'last_check_mono_ns': sample.monotonic,
+                        'unchanged_streak': unchanged_streak,
+                    }
         return frame, {row['contract_id']: row for row in markets}
 
     def _read_all_positions(self):
@@ -1511,29 +1536,115 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         seconds, nanos = divmod(int(ns_val), 1_000_000_000)
         return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=seconds, microseconds=nanos // 1000)
 
-    def _contracts_needing_startup_facts(self, state, day):
+    _STARTUP_POLL_BACKOFF_SECONDS = (1, 2, 5, 10, 15)
+
+    def _startup_serial_ready_state(self, code):
+        serial = (getattr(self, 'minutes', None) or {}).get(code)
+        if serial is None:
+            return ('NO_SERIAL',)
+        ready = getattr(getattr(self, 'api', None), 'is_serial_ready', None)
+        try:
+            if callable(ready) and not ready(serial):
+                return ('NOT_READY',)
+            return ('READY',)
+        except (AttributeError, TypeError, ValueError, ArithmeticError) as error:
+            return ('ERROR', type(error).__name__)
+
+    def _startup_position_fingerprint(self, code):
+        try:
+            pos = self.api.get_position(code, account=self.account)
+        except Exception as error:
+            self._emit_throttled_diag(
+                ('startup_position_fingerprint', code),
+                'SDK_STARTUP_POSITION_READ_FAILED',
+                contract_id=code,
+                reason=type(error).__name__,
+            )
+            return ('ERR', type(error).__name__)
+        if pos is None:
+            return None
+        return (
+            getattr(pos, 'pos_long', None),
+            getattr(pos, 'pos_short', None),
+            getattr(pos, 'pos_long_today', None),
+            getattr(pos, 'pos_long_his', None),
+            getattr(pos, 'pos_short_today', None),
+            getattr(pos, 'pos_short_his', None),
+        )
+
+    def _contracts_needing_startup_facts(self, state, day, *, trades=None, sample=None, snapshot_complete=None):
         recovery = state.get('startup_recovery')
         if recovery is None:
             if state.get('startup_inferred'):
                 return []
             recovery = {}
         refresh_seq = int(state.get('startup_recovery_refresh_seq') or 0)
-        targets = []
+        candidates = []
         for code in self.contracts:
             rec = recovery.get(code)
             if rec is None:
-                targets.append(code)
+                candidates.append(code)
                 continue
-            if rec.get('locked_by_boot'):
+            if rec.get('locked_by_boot') or rec.get('lifecycle_state') == 'ACTIVE_IN_BOOT':
                 continue
             if rec.get('trading_day') != day:
-                targets.append(code)
+                candidates.append(code)
+                continue
+            if rec.get('recovery_deferred_by_disposal'):
+                candidates.append(code)
                 continue
             if rec.get('status') == 'EVIDENCE_PENDING':
-                targets.append(code)
+                candidates.append(code)
                 continue
             if not state.get('running') and refresh_seq > int(rec.get('last_refresh_seq') or 0):
+                candidates.append(code)
+        if sample is None or not candidates:
+            return candidates
+
+        poll_cache = getattr(self, '_startup_fact_poll_state', None)
+        if poll_cache is None:
+            poll_cache = {}
+            self._startup_fact_poll_state = poll_cache
+
+        targets = []
+        for code in candidates:
+            rec = recovery.get(code)
+            if (
+                rec is None
+                or rec.get('trading_day') != day
+                or rec.get('recovery_deferred_by_disposal')
+                or (not state.get('running') and refresh_seq > int(rec.get('last_refresh_seq') or 0))
+                or code not in poll_cache
+            ):
                 targets.append(code)
+                continue
+            cached = poll_cache[code]
+            ready_state = self._startup_serial_ready_state(code)
+            trade_fp = self._startup_trade_fingerprint(code, trades)
+            pos_fp = self._startup_position_fingerprint(code)
+            if (
+                cached.get('day') != day
+                or cached.get('snapshot_complete') != bool(snapshot_complete)
+                or ready_state != cached.get('ready_state')
+                or trade_fp != cached.get('trade_fp')
+                or pos_fp != cached.get('pos_fp')
+            ):
+                targets.append(code)
+                continue
+            streak = int(cached.get('unchanged_streak') or 0)
+            backoff_s = self._STARTUP_POLL_BACKOFF_SECONDS[
+                min(streak, len(self._STARTUP_POLL_BACKOFF_SECONDS) - 1)
+            ]
+            elapsed_ns = sample.monotonic - int(cached.get('last_check_mono_ns') or 0)
+            if elapsed_ns < backoff_s * NS_PER_SECOND:
+                continue
+            serial_fp = self._startup_serial_fingerprint(code)
+            cached['last_check_mono_ns'] = sample.monotonic
+            if serial_fp != cached.get('serial_fp'):
+                cached['unchanged_streak'] = 0
+                targets.append(code)
+            else:
+                cached['unchanged_streak'] = min(streak + 1, len(self._STARTUP_POLL_BACKOFF_SECONDS))
         return targets
 
     def _collect_startup_facts(self, day, trades, *, target_contracts=None, snapshot_complete=True):
@@ -1553,8 +1664,10 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                     'kline_serial_ready': False,
                     'kline_subscribed_length': 800,
                     'kline_raw_count': 0,
+                    'kline_today_count': 0,
                     'kline_earliest_utc': None,
                     'kline_latest_utc': None,
+                    'kline_covers_day_start': False,
                     'kline_buffer_truncated': False,
                     'kline_read_error': None,
                 },
@@ -1628,6 +1741,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                                 'close': ohlc[3],
                             })
                         facts[code]['minute_bars'] = formatted_bars
+                        evidence['kline_today_count'] = len(formatted_bars)
                         if raw_stamps:
                             earliest_ns = min(raw_stamps)
                             latest_ns = max(raw_stamps)
@@ -1635,12 +1749,13 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                             latest_dt = DsvSdkAdapter._ns_to_utc_dt(latest_ns)
                             evidence['kline_earliest_utc'] = utc_text(earliest_dt)
                             evidence['kline_latest_utc'] = utc_text(latest_dt)
-                            if len(rows) >= subscribed_len and facts[code]['session_windows']:
+                            if facts[code]['session_windows']:
                                 first_open = min(
                                     datetime.fromisoformat(w['open_utc'].replace('Z', '+00:00'))
                                     for w in facts[code]['session_windows']
                                 )
-                                if earliest_dt > first_open:
+                                evidence['kline_covers_day_start'] = bool(earliest_dt <= first_open)
+                                if len(rows) >= subscribed_len and earliest_dt > first_open:
                                     evidence['kline_buffer_truncated'] = True
                 except (AttributeError, TypeError, ValueError, ArithmeticError) as error:
                     evidence['kline_read_error'] = type(error).__name__
@@ -1733,20 +1848,24 @@ class DsvSdkAdapter(SdkReconciliationMixin):
     def _startup_serial_fingerprint(self, code):
         serial = (getattr(self, 'minutes', None) or {}).get(code)
         if serial is None:
-            return ('NO_SERIAL', 0, None, None)
+            return ('NO_SERIAL', 0, None, None, None)
         ready = getattr(getattr(self, 'api', None), 'is_serial_ready', None)
         try:
             if callable(ready) and not ready(serial):
-                return ('NOT_READY', 0, None, None)
+                return ('NOT_READY', 0, None, None, None)
             lengths = getattr(self, '_minute_serial_lengths', None) or {}
             subscribed_len = int(lengths.get(code) or self._kline_data_length(code))
             raw_df = serial.tail(subscribed_len) if hasattr(serial, 'tail') else serial
             rows = self._extract_raw_bar_rows(raw_df)
             if not rows:
-                return ('READY', 0, None, None)
-            return ('READY', len(rows), rows[0][0], rows[-1][0])
+                return ('READY', 0, None, None, None)
+            hasher = blake2b(digest_size=16)
+            for row in rows:
+                hasher.update(repr(tuple(row[:5])).encode('utf-8'))
+                hasher.update(b'\n')
+            return ('READY', len(rows), rows[0][0], rows[-1][0], hasher.hexdigest())
         except (AttributeError, TypeError, ValueError, ArithmeticError) as error:
-            return ('ERROR', type(error).__name__, None, None)
+            return ('ERROR', type(error).__name__, None, None, None)
 
     def _startup_trade_fingerprint(self, code, trades):
         rows = []

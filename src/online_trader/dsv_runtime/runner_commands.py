@@ -10,6 +10,7 @@ import logging
 from online_trader.configuration.dsv import DsvProfile, MAX_SYMBOLS
 from online_trader.domain.values import identifier, quantity
 from online_trader.dsv_runtime.controller import tighten_target
+from online_trader.dsv_runtime.controller_convergence import disposal_authorized_sides, sync_startup_disposal_state
 from online_trader.dsv_runtime.order_risk import CANCEL_RETRY_INTERVAL_SECONDS, execution_resolved
 from online_trader.dsv_runtime.runner_protection import _initial_symbol, _utc
 from online_trader.errors import TraderError
@@ -208,6 +209,10 @@ class RunnerCommandsMixin:
                         row['position']['activated_in_boot'] = True
                         if cid in recovery:
                             recovery[cid]['locked_by_boot'] = True
+                            recovery[cid]['lifecycle_state'] = 'ACTIVE_IN_BOOT'
+                    elif isinstance(recovery.get(cid), dict) and recovery[cid].get('status') in {'PROVED', 'UNPROVED'}:
+                        recovery[cid]['locked_by_boot'] = True
+                        recovery[cid]['lifecycle_state'] = 'ACTIVE_IN_BOOT'
             effects = []
             if action == 'STOP':
                 stop_now = self._command_wall_time(state)
@@ -223,6 +228,17 @@ class RunnerCommandsMixin:
                                     wall_time=stop_now, mono_time=stop_mono)
                                 if request:
                                     effects.append(request)
+                for cid, rec in (state.get('startup_recovery') or {}).items():
+                    if isinstance(rec, dict) and isinstance(rec.get('authorized_convergence_to_zero'), dict):
+                        auth = rec['authorized_convergence_to_zero']
+                        auth['status'] = 'CANCELLED'
+                        rec['last_disposal'] = dict(auth)
+                        rec['authorized_convergence_to_zero'] = None
+                        self._journal.event('STARTUP_DISPOSAL_CANCELLED_ON_STOP', {
+                            'contract_id': cid,
+                            'command_id': auth.get('command_id'),
+                            'side': auth.get('side'),
+                        })
             return [{'reason': action, 'rule_ids': ['D14']}], effects
         if action == 'CANCEL':
             if not state['synchronized']:
@@ -289,6 +305,10 @@ class RunnerCommandsMixin:
             tighten_target(position, target, new_request=True)
             position.pop('awaiting_start_arm', None)
             position['activated_in_boot'] = True
+            recovery = state.get('startup_recovery') or {}
+            if isinstance(recovery.get(command['contract_id']), dict):
+                recovery[command['contract_id']]['locked_by_boot'] = True
+                recovery[command['contract_id']]['lifecycle_state'] = 'ACTIVE_IN_BOOT'
             position['target_reason'] = 'USER_REDUCE'
             if command.get('price_mode') is not None and not (urgent_auto_exit and command['price_mode'] == '排队价'):
                 position['manual_close_mode'] = command['price_mode']
@@ -329,10 +349,15 @@ class RunnerCommandsMixin:
             state['running'] = False if action == 'FLATTEN_STOP' else state['running']
             started_stamp = (str(_utc(state['time_sample']['now_utc']).timestamp())
                              if state.get('time_sample') and state['time_sample'].get('now_utc') else None)
+            recovery = state.get('startup_recovery') or {}
             for position_id in requested:
                 position = current[position_id]
                 position.pop('awaiting_start_arm', None)
                 position['activated_in_boot'] = True
+                pos_cid = position.get('contract_id')
+                if pos_cid and isinstance(recovery.get(pos_cid), dict):
+                    recovery[pos_cid]['locked_by_boot'] = True
+                    recovery[pos_cid]['lifecycle_state'] = 'ACTIVE_IN_BOOT'
                 urgent_auto_exit = (
                     position.get('calendar_exit') is not None
                     or (position['exit_target'] == 0
@@ -378,7 +403,7 @@ class RunnerCommandsMixin:
                 'contract_ids': list(command.get('contract_ids') or sorted(state['symbols'])),
             })
             return [{'reason': 'STARTUP_EVIDENCE_REFRESHED', 'refresh_seq': next_seq,
-                     'rule_ids': ['I01', 'I02']}], []
+                     'refresh_requested': True, 'rule_ids': ['I01', 'I02']}], []
         if action == 'DISPOSE_STARTUP_PENDING_POSITION':
             if not state['synchronized'] or state.get('sync_pending_by_contract'):
                 raise TraderError('E_DSV_SYNC', '处置待核对持仓前需要完整的柜台同步快照。')
@@ -419,12 +444,44 @@ class RunnerCommandsMixin:
                 raise TraderError('E_DSV_OWNERSHIP', f'合约 {cid} 当前无空头实仓可处置。')
             if side == 'BOTH' and live_long <= 0 and live_short <= 0:
                 raise TraderError('E_DSV_OWNERSHIP', f'合约 {cid} 当前无实仓可处置。')
+            sync_startup_disposal_state(state, cid, live_pos)
+            req_sides = {'LONG', 'SHORT'} if side == 'BOTH' else {side}
+            active_sides = (
+                disposal_authorized_sides(rec.get('manual_close_request'))
+                | disposal_authorized_sides(rec.get('authorized_convergence_to_zero'))
+            )
+            active_cmd_ids = {
+                auth.get('command_id')
+                for auth in (rec.get('manual_close_request'), rec.get('authorized_convergence_to_zero'))
+                if isinstance(auth, dict) and auth.get('command_id')
+            }
+            for order in (state.get('orders') or {}).values():
+                if not order.get('convergence_order') or order.get('contract_id') != cid or execution_resolved(order):
+                    continue
+                if order.get('order_source') == 'MANUAL_PENDING_CLOSE' or (
+                    order.get('disposal_command_id') in active_cmd_ids
+                ):
+                    if order.get('convergence_side') in {'LONG', 'SHORT'}:
+                        active_sides.add(order['convergence_side'])
+            if req_sides & active_sides:
+                raise TraderError('E_DSV_OWNERSHIP', f'合约 {cid} 当前方向已有在途的人工处置授权，请等待终结后再提交。')
             if mode == 'AUTHORIZE_CONVERGENCE':
+                max_long = live_long if side in {'LONG', 'BOTH'} else 0
+                max_short = live_short if side in {'SHORT', 'BOTH'} else 0
                 rec['authorized_convergence_to_zero'] = {
                     'command_id': command['id'],
+                    'trading_day': state['trading_day'],
+                    'mode': mode,
                     'side': side,
                     'expected_long_qty': live_long,
                     'expected_short_qty': live_short,
+                    'max_close_long': max_long,
+                    'max_close_short': max_short,
+                    'filled_long': 0,
+                    'filled_short': 0,
+                    'remaining_long': max_long,
+                    'remaining_short': max_short,
+                    'status': 'PENDING',
                 }
             else:
                 price_mode = command.get('price_mode')
@@ -438,20 +495,33 @@ class RunnerCommandsMixin:
                     side_avail = live_long if side == 'LONG' else live_short
                     if close_qty > side_avail:
                         raise TraderError('E_DSV_OWNERSHIP', f'平仓手数 {close_qty} 超过柜台实仓 {side_avail} 手。')
-                target_long = (
-                    (0 if close_qty is None else max(0, live_long - close_qty))
-                    if side in {'LONG', 'BOTH'} and live_long > 0 else None
+                max_long = (
+                    (live_long if close_qty is None else min(live_long, close_qty))
+                    if side in {'LONG', 'BOTH'} and live_long > 0 else 0
                 )
-                target_short = (
-                    (0 if close_qty is None else max(0, live_short - close_qty))
-                    if side in {'SHORT', 'BOTH'} and live_short > 0 else None
+                max_short = (
+                    (live_short if close_qty is None else min(live_short, close_qty))
+                    if side in {'SHORT', 'BOTH'} and live_short > 0 else 0
                 )
+                target_long = max(0, live_long - max_long) if max_long > 0 else None
+                target_short = max(0, live_short - max_short) if max_short > 0 else None
                 rec['manual_close_request'] = {
                     'command_id': command['id'],
+                    'trading_day': state['trading_day'],
+                    'mode': mode,
                     'side': side,
+                    'expected_long_qty': live_long,
+                    'expected_short_qty': live_short,
+                    'max_close_long': max_long,
+                    'max_close_short': max_short,
+                    'filled_long': 0,
+                    'filled_short': 0,
+                    'remaining_long': max_long,
+                    'remaining_short': max_short,
                     'target_long': target_long,
                     'target_short': target_short,
                     'price_mode': price_mode,
+                    'status': 'PENDING',
                 }
             self._journal.event('STARTUP_PENDING_POSITION_DISPOSED', {
                 'command_id': command['id'],
@@ -460,6 +530,8 @@ class RunnerCommandsMixin:
                 'side': side,
                 'expected_long_qty': live_long,
                 'expected_short_qty': live_short,
+                'max_close_long': max_long,
+                'max_close_short': max_short,
                 'unconfirmed_trade_count': rec.get('unconfirmed_trade_count', 0),
             })
             return [{
@@ -501,6 +573,7 @@ class RunnerCommandsMixin:
                         'contract_id': code,
                         'trading_day': state['trading_day'],
                         'status': 'EVIDENCE_PENDING',
+                        'lifecycle_state': 'PENDING_RECOVERY',
                         'reason': 'STARTUP_INFERENCE_PENDING',
                         'pending_reasons': ['STARTUP_INFERENCE_PENDING'],
                         'unconfirmed_trade_count': 0,
@@ -511,6 +584,7 @@ class RunnerCommandsMixin:
                         'last_refresh_seq': int(state.get('startup_recovery_refresh_seq') or 0),
                         'authorized_convergence_to_zero': None,
                         'manual_close_request': None,
+                        'recovery_deferred_by_disposal': False,
                     }
             if added_contracts and 'startup_inferred' in state:
                 state['startup_inferred'] = False

@@ -37,13 +37,13 @@ Standalone 模式不区分“策略自有仓”和“外部/人工仓”，统�
 
 ## 3. Plan B 启动状态推算与合约级启动恢复
 
-由于每次 boot 使用全新的临时 `Journal`，启动时通过**唯一权威交易日历**（`gateway/native_days.py` `classify_trading_day_attribution`，在保留 `native_day()` 严格实盘事实验证合同的同时覆盖开盘前 300 秒集合竞价与精确收盘整点边界，不保留生产路径日期猜测）、**日历驱动覆盖的分钟 K 线与完整性采集**（`sdk_adapter.py` 按日历全天分钟跨度动态订阅并移除 400 根截断，校验序列就绪与缓冲区未截断）以及纯确定性推算函数（`startup_inference.py`）按合约独立判定三态恢复结论（`startup_recovery`）：
-- **可证持仓（`PROVED`）**：完整证据下，当日开仓成交时间、方向与当日 K 线信号匹配策略规则且开仓至今未触发止损/全平/强平（或空仓基线），则保留策略应持目标并建立均价、`peak` 与 `half_stage` 基线；已进入本 boot 执行或策略持仓激活后锁定不再被 Plan B 覆盖。
+由于每次 boot 使用全新的临时 `Journal`，启动时通过**唯一权威交易日历**（`gateway/native_days.py` `classify_trading_day_attribution`，在保留 `native_day()` 严格实盘事实验证合同的同时覆盖开盘前 300 秒集合竞价与精确收盘整点边界，不保留生产路径日期猜测）、**日历驱动覆盖的分钟 K 线与完整性采集**（`sdk_adapter.py` 按日历全天分钟跨度动态订阅并移除 400 根截断，独立校验序列就绪、缓冲区未截断与全内容指纹，并以事件变化触发 + 有界退避重采）以及纯确定性推算函数（`startup_inference.py`）按合约独立判定三态恢复结论（`startup_recovery`）：
+- **可证持仓（`PROVED`）**：完整证据下，当日开仓成交时间、方向与当日 K 线信号匹配策略规则且开仓至今未触发止损/全平/强平（或空仓基线），则保留策略应持目标并建立均价、`peak` 与 `half_stage` 基线；已进入本 boot 正常执行生命周期（`ACTIVE_IN_BOOT` / `locked_by_boot`）后不再被 Plan B 覆盖。
 - **不可证持仓（`UNPROVED`）**：完整证据下仍无当日开仓成交、非信号点位、已过隔夜强平边界的昨仓、或已触发日停/止损的残余持仓，目标一律设为 `0`（`ARMED` 后自动清仓）。
-- **证据待核对（`EVIDENCE_PENDING`）**：当 `position_known=False`、快照未完结、日历不完整、K 线序列未就绪/缓冲截断或存在 `UNCONFIRMED` 交易日归属成交时，单合约保持隔离等待并按事实内容签名增量重采（不写入业务 `day_stop`，不因暂缺证据自动平仓或误撤非策略委托）：
-  - **门禁与共享风险**：禁止该合约新开仓与未授权自动收敛（`DEFERRED_STARTUP_EVIDENCE_PENDING`）；保留既有可信保护与撤单权限；`opening_limit()` 与 `max_symbols` 按实仓保守核算共享风险与占用（`position_known=False` 时全局阻断新开仓）。
-  - **热新增与跨日**：运行中 `SAVE_PARAMETERS` 拒绝仍存在在途非配置收敛单的合约热新增，新增合约以 `EVIDENCE_PENDING` 独立建立基线；跨日 `_roll_day` 清理无持仓合约的旧启动展示元数据。
-  - **人工处置与刷新**：支持 `REFRESH_STARTUP_EVIDENCE` / `RECONCILE` 重新采集证据，以及面向待核对实仓的 `DISPOSE_STARTUP_PENDING_POSITION`（立即受控人工平仓或明确授权收敛至 `0`）；仅处置持仓本身，绝不清除未确认成交证据、业务日停或当日开仓限制。
+- **证据待核对（`EVIDENCE_PENDING`）**：当 `position_known=False`、快照未完结、日历不完整、K 线序列未就绪/缓冲截断/当日及开盘覆盖不足（`KLINE_TODAY_BARS_MISSING` / `KLINE_OPEN_BAR_MISSING` / `KLINE_DAY_RANGE_INCOMPLETE` / `KLINE_PROTECTION_TAIL_INCOMPLETE`）或存在 `UNCONFIRMED` 交易日归属成交时，单合约保持隔离等待并按事实内容签名增量重采（不写入业务 `day_stop`，不因暂缺证据自动平仓或误撤非策略委托）：
+  - **门禁与共享风险**：禁止该合约新开仓与未授权自动收敛（`DEFERRED_STARTUP_EVIDENCE_PENDING`）；保留既有可信保护与撤单权限；`opening_limit()` 与 `max_symbols` 按实仓保守核算共享风险与占用（`position_known=False` 时全局阻断新开仓，且 `DISARMED` 复核严禁将 `position_known=False` 视为 0 持仓）。
+  - **热新增与跨日**：运行中 `SAVE_PARAMETERS` 拒绝仍存在在途非配置收敛单的合约热新增，新增合约以 `EVIDENCE_PENDING` 独立建立基线；跨日 `_roll_day` 清理旧展示元数据并保留已进入本 boot 执行生命周期（`ACTIVE_IN_BOOT`）合约的延续基线，不因历史委托而使其重新退回待恢复状态。
+  - **人工处置与刷新**：支持 `REFRESH_STARTUP_EVIDENCE` / `RECONCILE` 重新采集证据，以及面向待核对实仓的 `DISPOSE_STARTUP_PENDING_POSITION`（立即受控人工平仓或明确授权收敛至 `0`）：处置授权绑定 `command_id`、交易日、`side` 与最大平仓上限（`max_close_*` / `remaining_*`），按单次有限授权跟踪已成交/剩余量直至 `COMPLETED` / `CANCELLED` / `EXPIRED`；单边授权仅允许撤销同侧外部挂单；`STOP` 自动取消尚未执行的 `AUTHORIZE_CONVERGENCE` 授权；在人工处置委托仍活动、结果 `UNKNOWN` 或授权未终结期间，暂缓 Plan B 重建持仓（`recovery_deferred_by_disposal`）待处置终结且持仓同步后再重算。仅处置持仓本身，绝不清除未确认成交证据、业务日停或当日开仓限制。
 - **日内目标归并**：同一开仓目标的多次撤改子单归并为 1 次策略目标；区分 `DAILY_TARGET_LIMIT` / `NET_LOSS_STOP`（禁开新仓，不强平合法在手仓位）与已实现止盈日停。
 - **`DISARMED` 等待期间**：对 `PROVED` 推算持仓执行只读增量保护复核，零自动发单/撤单。
 

@@ -147,17 +147,81 @@ class RunnerProtectionMixin:
                 reviews['timers'] = {'stop_cooldown': cooldown}
             row.clear()
             row.update(_initial_symbol(), position=position, last_stop=last_stop, month_stop=month, stop_days=history, **reviews)
+            prev_rec = recovery.get(contract) if isinstance(recovery, dict) else None
+            has_boot_orders = any(
+                o.get('contract_id') == contract and not o.get('convergence_order')
+                for o in (state.get('orders') or {}).values()
+            )
+            in_boot_lifecycle = bool(
+                position is not None
+                or has_boot_orders
+                or (
+                    isinstance(prev_rec, dict)
+                    and (
+                        prev_rec.get('locked_by_boot')
+                        or prev_rec.get('lifecycle_state') == 'ACTIVE_IN_BOOT'
+                    )
+                )
+            )
             if position is not None:
                 position.update(entry_stopped=True, preserve_open_on_stop=False)
                 for key in ('close_started', 'close_refresh', 'close_mode'):
                     position.pop(key, None)
-                if isinstance(recovery, dict) and contract in recovery:
-                    recovery[contract]['locked_by_boot'] = True
+                if isinstance(recovery, dict):
+                    base_rec = dict(prev_rec) if isinstance(prev_rec, dict) else {}
+                    base_rec.update({
+                        'contract_id': contract,
+                        'trading_day': day,
+                        'status': 'PROVED',
+                        'lifecycle_state': 'ACTIVE_IN_BOOT',
+                        'reason': base_rec.get('reason') or 'BOOT_LIFECYCLE_CARRYOVER',
+                        'pending_reasons': [],
+                        'unconfirmed_trade_count': 0,
+                        'unconfirmed_trades': [],
+                        'evidence_complete': True,
+                        'fact_signature': base_rec.get('fact_signature'),
+                        'locked_by_boot': True,
+                        'last_refresh_seq': int(state.get('startup_recovery_refresh_seq') or 0),
+                        'authorized_convergence_to_zero': None,
+                        'manual_close_request': None,
+                        'recovery_deferred_by_disposal': False,
+                    })
+                    recovery[contract] = base_rec
             else:
                 if isinstance(inferred, dict):
                     inferred.pop(contract, None)
-                if isinstance(recovery, dict):
-                    recovery.pop(contract, None)
+                if in_boot_lifecycle:
+                    if isinstance(recovery, dict):
+                        recovery[contract] = {
+                            'contract_id': contract,
+                            'trading_day': day,
+                            'status': 'PROVED',
+                            'lifecycle_state': 'ACTIVE_IN_BOOT',
+                            'reason': 'BOOT_LIFECYCLE_CARRYOVER',
+                            'pending_reasons': [],
+                            'unconfirmed_trade_count': 0,
+                            'unconfirmed_trades': [],
+                            'evidence_complete': True,
+                            'fact_signature': None,
+                            'locked_by_boot': True,
+                            'last_refresh_seq': int(state.get('startup_recovery_refresh_seq') or 0),
+                            'authorized_convergence_to_zero': None,
+                            'manual_close_request': None,
+                            'recovery_deferred_by_disposal': False,
+                        }
+                else:
+                    if isinstance(prev_rec, dict) and (
+                        prev_rec.get('authorized_convergence_to_zero')
+                        or prev_rec.get('manual_close_request')
+                    ):
+                        journal = getattr(self, '_journal', None)
+                        if journal is not None:
+                            journal.event('STARTUP_DISPOSAL_EXPIRED_ON_ROLL_DAY', {
+                                'contract_id': contract,
+                                'trading_day': day,
+                            })
+                    if isinstance(recovery, dict):
+                        recovery.pop(contract, None)
         if 'startup_inferred' in state:
             state['startup_inferred'] = bool(state['symbols']) and isinstance(recovery, dict) and all(
                 (recovery.get(c) or {}).get('status') in {'PROVED', 'UNPROVED'}

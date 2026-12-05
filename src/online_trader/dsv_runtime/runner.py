@@ -832,7 +832,8 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         if getattr(self, '_standalone_convergence', False) and state['synchronized']:
             recovery = state.get('startup_recovery') or {}
             needs_startup = bool(frame.get('startup_account_facts')) or any(
-                c not in recovery for c in self._symbols
+                c not in recovery or bool((recovery.get(c) or {}).get('recovery_deferred_by_disposal'))
+                for c in self._symbols
             )
             if needs_startup:
                 self._infer_startup_targets(state, frame, day)
