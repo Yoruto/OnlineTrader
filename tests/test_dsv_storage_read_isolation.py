@@ -142,6 +142,7 @@ class JournalIsolationTests(unittest.TestCase):
         detail = RuntimeDiagnostics._detail(raised.exception)
         self.assertEqual(detail['stack'][0]['sqlite_errorname'], 'SQLITE_ERROR')
         self.assertEqual(detail['stack'][0]['storage_context']['transaction_stage'], 'BODY')
+        self.assertEqual(detail['stack'][0]['storage_context']['busy_timeout_ms'], self.journal._db.execute('PRAGMA busy_timeout').fetchone()[0])
         self.assertNotIn('no_such_private_table', str(detail))
 
     def test_writer_contention_still_raises_busy_before_body(self):
@@ -154,7 +155,15 @@ class JournalIsolationTests(unittest.TestCase):
             other.rollback()
         self.assertFalse(entered)
         self.assertEqual(raised.exception.sqlite_errorcode, sqlite3.SQLITE_BUSY)
-        self.assertEqual(RuntimeDiagnostics._detail(raised.exception)['stack'][0]['storage_context']['transaction_stage'], 'BEGIN')
+        context = RuntimeDiagnostics._detail(raised.exception)['stack'][0]['storage_context']
+        self.assertEqual(context['transaction_stage'], 'BEGIN')
+        self.assertEqual(context['busy_timeout_ms'], 5000)
+
+    def test_busy_timeout_pragma_and_diagnostic_constant_match(self):
+        from online_trader.dsv_storage.journal import BUSY_TIMEOUT_MS
+        self.assertEqual(BUSY_TIMEOUT_MS, 5000)
+        self.assertEqual(self.journal._db.execute('PRAGMA busy_timeout').fetchone()[0], BUSY_TIMEOUT_MS)
+        self.assertEqual(self.journal._busy_timeout_ms, BUSY_TIMEOUT_MS)
 
     def test_delete_store_upgrades_only_after_matching_scope(self):
         path = self.root / 'old.db'

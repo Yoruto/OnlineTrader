@@ -11,6 +11,7 @@ from online_trader.errors import TraderError
 
 _APPLICATION_ID = 0x44535631
 TIME_SCHEMA = 3
+BUSY_TIMEOUT_MS = 5000
 _SCHEMA = (
     'CREATE TABLE scope (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL)',
     'CREATE TABLE checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL)',
@@ -45,11 +46,15 @@ def validate_sqlite_runtime(provider):
 class Journal:
     def __init__(self, path, scope, initial):
         validate_sqlite_runtime(scope.get('provider'))
-        self._db = sqlite3.connect(path, isolation_level=None, timeout=2)
+        self._db = sqlite3.connect(path, isolation_level=None, timeout=BUSY_TIMEOUT_MS / 1000)
         self._path = Path(path)
         self._journal_mode = 'unknown'
+        self._busy_timeout_ms = BUSY_TIMEOUT_MS
         try:
-            self._db.execute('PRAGMA busy_timeout=5000')
+            self._db.execute(f'PRAGMA busy_timeout={BUSY_TIMEOUT_MS}')
+            busy_row = self._db.execute('PRAGMA busy_timeout').fetchone()
+            if busy_row is not None:
+                self._busy_timeout_ms = int(busy_row[0])
             self._journal_mode = self._db.execute('PRAGMA journal_mode').fetchone()[0].lower()
             with self.transaction():
                 application = self._db.execute('PRAGMA application_id').fetchone()[0]
@@ -97,7 +102,7 @@ class Journal:
                 # Numeric/enum facts only; no SQL, paths, parameters or accounts.
                 error.storage_context = {
                     'transaction_stage': stage, 'journal_mode': self._journal_mode,
-                    'busy_timeout_ms': 2000, 'in_transaction': self._db.in_transaction,
+                    'busy_timeout_ms': self._busy_timeout_ms, 'in_transaction': self._db.in_transaction,
                 }
             if started and self._db.in_transaction:
                 try:

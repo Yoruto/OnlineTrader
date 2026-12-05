@@ -2645,6 +2645,7 @@
         "DiagnosticMetadataTests.test_non_sqlite_exception_cannot_export_forged_sqlite_fields",
         "DiagnosticMetadataTests.test_sqlite_metadata_whitelist_drops_unknown_fields_and_wrong_types",
         "JournalIsolationTests.test_body_failure_rolls_back_all_facts_and_keeps_sqlite_category",
+        "JournalIsolationTests.test_busy_timeout_pragma_and_diagnostic_constant_match",
         "JournalIsolationTests.test_committed_wal_recovers_after_process_exit_without_close",
         "JournalIsolationTests.test_delete_store_upgrades_only_after_matching_scope",
         "JournalIsolationTests.test_explicit_reader_snapshot_stays_consistent_without_blocking_writer",
