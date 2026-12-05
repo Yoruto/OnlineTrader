@@ -2929,6 +2929,35 @@
       ],
       "case_overrides": {}
     },
+    "test_history_cache_sync_consistency": {
+      "tier": "T1",
+      "domains": [
+        "history-cache-sync-consistency"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "HistoryCacheConsistencyTests.test_compatible_priority_requests_coalesce_and_complete_all_tokens",
+        "HistoryCacheConsistencyTests.test_failed_priority_write_preserves_committed_data_and_valid_pending_regular",
+        "HistoryCacheConsistencyTests.test_incompatible_malformed_priority_does_not_clobber_valid_pending_priority",
+        "HistoryCacheConsistencyTests.test_older_regular_queued_before_newer_priority_does_not_overwrite_funds",
+        "HistoryCacheConsistencyTests.test_readonly_connections_reject_writes_and_coexist_with_wal_writer",
+        "HistoryCacheConsistencyTests.test_stale_snapshot_offered_after_newer_complete_commit_is_rejected",
+        "OwnerTickCoalescedSyncTests.test_reusable_snapshot_keeps_capture_seq_and_transient_none_preserves_requests",
+        "OwnerTickCoalescedSyncTests.test_scheduled_and_manual_sync_due_together_share_one_capture_and_complete_both"
+      ],
+      "case_overrides": {}
+    },
     "test_instrument_rules": {
       "tier": "T2",
       "domains": [

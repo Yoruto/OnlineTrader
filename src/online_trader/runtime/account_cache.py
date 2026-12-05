@@ -52,6 +52,14 @@ def _open(path):
     return connection
 
 
+def _open_readonly(path):
+    target = Path(path).resolve()
+    connection = sqlite3.connect(f'{target.as_uri()}?mode=ro', uri=True, timeout=2)
+    connection.row_factory = sqlite3.Row
+    connection.execute('PRAGMA query_only=ON')
+    return connection
+
+
 _CORRUPT_SQLITE_MARKERS = ('malformed', 'not a database', 'corrupt', 'file is encrypted')
 
 
@@ -205,17 +213,25 @@ class BrokerHistoryWriter:
         self.close_completed = None
         self._cond = Condition()
         self._priority_item = None
+        self._priority_overflow = deque(maxlen=4)
         self._regular_item = None
         self._stop_requested = False
-        self._completed_tokens = deque(maxlen=64)
+        self._next_offer_seq = 0
+        self._last_committed_seq = 0
+        self._last_committed_complete_seq = 0
+        self._completed_tokens = deque(maxlen=128)
         self._completed_token_set = set()
+        self._token_outcomes = {}
+        self._token_outcome_order = deque(maxlen=128)
         self._last_priority_sync = {'token': None, 'status': None, 'error_code': None}
         self.thread = Thread(target=self._run, name='broker-history-cache', daemon=True)
         self.thread.start()
 
     def _load_latest_business_hash(self):
         try:
-            with closing(_open(self.path)) as db:
+            if not self.path.is_file():
+                return None
+            with closing(_open_readonly(self.path)) as db:
                 row = db.execute(
                     'SELECT payload_json FROM broker_snapshots ORDER BY snapshot_seq DESC LIMIT 1'
                 ).fetchone()
@@ -228,17 +244,95 @@ class BrokerHistoryWriter:
         except (sqlite3.Error, TraderError, json.JSONDecodeError, TypeError, ValueError):
             return None
 
-    def offer(self, snapshot, observed_at_utc=None, *, priority=False, sync_token=None):
-        if self._closed.is_set():
+    @staticmethod
+    def _normalize_tokens(sync_token, sync_tokens):
+        raw = [sync_token, *(sync_tokens or ())]
+        return [tok for tok in dict.fromkeys(raw) if tok is not None]
+
+    def _is_valid_priority_snapshot(self, snapshot):
+        try:
+            _validate_snapshot(snapshot, self.account_key)
+        except (TraderError, TypeError, ValueError):
+            return False
+        return True
+
+    def _set_token_outcome_locked(self, token, *, status, error_code=None):
+        if token is None:
             return
-        item = (snapshot, observed_at_utc or _utc_now(), sync_token)
+        if token not in self._token_outcomes and len(self._token_outcome_order) == self._token_outcome_order.maxlen:
+            evicted = self._token_outcome_order.popleft()
+            self._token_outcomes.pop(evicted, None)
+        if token not in self._token_outcomes:
+            self._token_outcome_order.append(token)
+        self._token_outcomes[token] = {'token': token, 'status': status, 'error_code': error_code}
+        if status in {'COMMITTED', 'DEDUPED'}:
+            if token not in self._completed_token_set:
+                if len(self._completed_tokens) == self._completed_tokens.maxlen:
+                    evicted = self._completed_tokens.popleft()
+                    self._completed_token_set.discard(evicted)
+                self._completed_tokens.append(token)
+                self._completed_token_set.add(token)
+        else:
+            self._completed_token_set.discard(token)
+
+    def offer(self, snapshot, observed_at_utc=None, *, priority=False, sync_token=None, sync_tokens=(), capture_seq=None):
+        tokens = self._normalize_tokens(sync_token, sync_tokens)
+        if self._closed.is_set():
+            with self._cond:
+                for tok in tokens:
+                    self._set_token_outcome_locked(tok, status='CLOSED')
+            return
+        observed = observed_at_utc or _utc_now()
         with self._cond:
             if self._closed.is_set() or self._stop_requested:
+                for tok in tokens:
+                    self._set_token_outcome_locked(tok, status='CLOSED')
                 return
-            if priority:
-                self._priority_item = item
+            if capture_seq is None:
+                seq = self._next_offer_seq + 1
             else:
-                self._regular_item = item
+                seq = int(capture_seq)
+            self._next_offer_seq = max(self._next_offer_seq, seq)
+            item = {
+                'snapshot': snapshot,
+                'observed': observed,
+                'tokens': tokens,
+                'seq': seq,
+                'priority': bool(priority),
+            }
+            for tok in tokens:
+                self._set_token_outcome_locked(tok, status='PENDING')
+            if priority:
+                existing = self._priority_item
+                if existing is None:
+                    self._priority_item = item
+                else:
+                    compatible = (
+                        item['seq'] >= existing['seq']
+                        and self._is_valid_priority_snapshot(existing['snapshot'])
+                        and self._is_valid_priority_snapshot(item['snapshot'])
+                        and (item['snapshot']['complete'] is True or existing['snapshot']['complete'] is not True)
+                    )
+                    if compatible:
+                        merged = list(dict.fromkeys([*existing['tokens'], *item['tokens']]))[:64]
+                        self._priority_item = item | {'tokens': merged}
+                    else:
+                        if len(self._priority_overflow) == self._priority_overflow.maxlen:
+                            dropped = self._priority_overflow.popleft()
+                            for tok in dropped['tokens']:
+                                self._set_token_outcome_locked(tok, status='DROPPED')
+                        self._priority_overflow.append(item)
+            else:
+                existing_reg = self._regular_item
+                if existing_reg is None or seq >= existing_reg['seq']:
+                    merged_reg = (
+                        list(dict.fromkeys([*existing_reg['tokens'], *tokens]))[:64]
+                        if existing_reg is not None else tokens
+                    )
+                    self._regular_item = item | {'tokens': merged_reg}
+                else:
+                    for tok in tokens:
+                        self._set_token_outcome_locked(tok, status='STALE_SKIPPED')
             self._cond.notify_all()
 
     def has_completed_sync(self, token):
@@ -247,32 +341,41 @@ class BrokerHistoryWriter:
         with self._cond:
             return token in self._completed_token_set
 
+    def sync_outcome(self, token):
+        if token is None:
+            return None
+        with self._cond:
+            record = self._token_outcomes.get(token)
+            return None if record is None else dict(record)
+
     def sync_status(self):
         with self._cond:
             return dict(self._last_priority_sync)
 
-    def _record_sync_outcome(self, token, *, status, error_code=None):
+    def _record_sync_outcome(self, tokens, *, status, error_code=None):
+        token_list = list(tokens) if isinstance(tokens, (list, tuple)) else ([tokens] if tokens is not None else [])
         with self._cond:
-            if status in {'COMMITTED', 'DEDUPED'} and token is not None and token not in self._completed_token_set:
-                if len(self._completed_tokens) == self._completed_tokens.maxlen:
-                    evicted = self._completed_tokens.popleft()
-                    self._completed_token_set.discard(evicted)
-                self._completed_tokens.append(token)
-                self._completed_token_set.add(token)
-            self._last_priority_sync = {'token': token, 'status': status, 'error_code': error_code}
+            for tok in token_list:
+                self._set_token_outcome_locked(tok, status=status, error_code=error_code)
+            last_token = token_list[-1] if token_list else None
+            self._last_priority_sync = {'token': last_token, 'status': status, 'error_code': error_code}
 
     def _run(self):
         while True:
             with self._cond:
                 while (
                     self._priority_item is None
+                    and not self._priority_overflow
                     and self._regular_item is None
                     and not self._stop_requested
                 ):
                     self._cond.wait()
                 if self._priority_item is not None:
                     item = self._priority_item
-                    self._priority_item = None
+                    self._priority_item = self._priority_overflow.popleft() if self._priority_overflow else None
+                    is_priority = True
+                elif self._priority_overflow:
+                    item = self._priority_overflow.popleft()
                     is_priority = True
                 elif self._regular_item is not None:
                     item = self._regular_item
@@ -280,13 +383,32 @@ class BrokerHistoryWriter:
                     is_priority = False
                 else:
                     return
-            snapshot, observed, sync_token = item
+            snapshot = item['snapshot']
+            observed = item['observed']
+            tokens = item['tokens']
+            seq = item['seq']
             try:
                 raw = _validate_snapshot(snapshot, self.account_key)
+                with self._cond:
+                    last_seq = self._last_committed_seq
+                    last_complete_seq = self._last_committed_complete_seq
+                if seq < last_seq or (not snapshot['complete'] and seq < last_complete_seq):
+                    if tokens or is_priority:
+                        self._record_sync_outcome(tokens, status='STALE_SKIPPED')
+                    continue
                 business_hash = _snapshot_business_hash(snapshot)
                 if business_hash == self._last_business_hash:
-                    if sync_token is not None:
-                        self._record_sync_outcome(sync_token, status='DEDUPED')
+                    with self._cond:
+                        self._last_committed_seq = max(self._last_committed_seq, seq)
+                        if snapshot['complete']:
+                            self._last_committed_complete_seq = max(self._last_committed_complete_seq, seq)
+                        if self._regular_item is not None and self._regular_item['seq'] <= self._last_committed_seq:
+                            stale_reg = self._regular_item
+                            self._regular_item = None
+                            for tok in stale_reg['tokens']:
+                                self._set_token_outcome_locked(tok, status='STALE_SKIPPED')
+                    if tokens:
+                        self._record_sync_outcome(tokens, status='DEDUPED')
                     continue
                 coverage = 'COMPLETE' if snapshot['complete'] else 'PARTIAL'
                 with closing(_open(self.path)) as db:
@@ -311,12 +433,21 @@ class BrokerHistoryWriter:
                         snapshot['source_epoch'], observed))
                     db.commit()
                 self._last_business_hash = business_hash
-                if sync_token is not None:
-                    self._record_sync_outcome(sync_token, status='COMMITTED')
+                with self._cond:
+                    self._last_committed_seq = max(self._last_committed_seq, seq)
+                    if snapshot['complete']:
+                        self._last_committed_complete_seq = max(self._last_committed_complete_seq, seq)
+                    if self._regular_item is not None and self._regular_item['seq'] <= self._last_committed_seq:
+                        stale_reg = self._regular_item
+                        self._regular_item = None
+                        for tok in stale_reg['tokens']:
+                            self._set_token_outcome_locked(tok, status='STALE_SKIPPED')
+                if tokens:
+                    self._record_sync_outcome(tokens, status='COMMITTED')
             except Exception as error:
-                if is_priority or sync_token is not None:
+                if is_priority or tokens:
                     self._record_sync_outcome(
-                        sync_token,
+                        tokens,
                         status='FAILED',
                         error_code=getattr(error, 'code', None),
                     )
@@ -325,6 +456,9 @@ class BrokerHistoryWriter:
                         quarantined = quarantine_corrupt_cache(self.path)
                         initialize_cache(self.path, self.account_key, self.provider, rebuild_on_corrupt=False)
                         self._last_business_hash = None
+                        with self._cond:
+                            self._last_committed_seq = 0
+                            self._last_committed_complete_seq = 0
                         self.rebuilt_from_corrupt = quarantined
                     except Exception as rebuild_error:
                         log_suppressed(_LOG, 'account_cache.corrupt_rebuild', rebuild_error)
@@ -361,7 +495,7 @@ def recent_history(path, account_key, *, before=None, limit=5):
         return {'account_key': account_key, 'read_at_event_seq': '0', 'next_before': None,
                 'coverage': 'NOT_SYNCHRONIZED', 'observations': []}
     try:
-        with closing(_open(target)) as db:
+        with closing(_open_readonly(target)) as db:
             _scope(db, account_key)
             checkpoint = db.execute('SELECT coalesce(max(snapshot_seq),0) FROM broker_snapshots').fetchone()[0]
             rows = db.execute('''SELECT * FROM broker_snapshots WHERE snapshot_seq<=?
@@ -416,7 +550,7 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
     by_day = {}
     records = []
     try:
-        with closing(_open(target)) as db:
+        with closing(_open_readonly(target)) as db:
             scope = _scope(db, account_key)
             checkpoint = db.execute('SELECT coalesce(max(snapshot_seq),0) FROM broker_snapshots').fetchone()[0]
             offset, expected = 0, None
@@ -532,7 +666,7 @@ def broker_report(path, account_key):
         return {'schema_version': 'BROKER_ACCOUNT_REPORT/1', 'account_key': account_key,
                 'read_at_snapshot_seq': '0', 'coverage': 'NOT_SYNCHRONIZED', 'daily': [], 'trades': []}
     daily, trades = {}, {}
-    with closing(_open(target)) as db:
+    with closing(_open_readonly(target)) as db:
         _scope(db, account_key)
         checkpoint = db.execute('SELECT coalesce(max(snapshot_seq),0) FROM broker_snapshots').fetchone()[0]
         has_rows = checkpoint > 0

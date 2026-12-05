@@ -220,6 +220,7 @@ class StandaloneDsvOwner:
         self._command_receipts = {}
         self._latest_account_snapshot = None
         self._last_non_trading_account_capture = None
+        self._account_capture_seq: int = 0
         self._latest_decisions = {}
         self.run_directory = None
         self._projection_seq = 1
@@ -478,13 +479,23 @@ class StandaloneDsvOwner:
         self._latest_account_snapshot = copy.deepcopy({
             key: snapshot[key] for key in ('trading_day', 'source_epoch', 'funds')
         })
+        self._account_capture_seq += 1
         self._last_non_trading_account_capture = (
             snapshot,
             time.monotonic(),
             self.account_key,
             snapshot.get('source_epoch'),
+            self._account_capture_seq,
         )
         return snapshot
+
+    def last_account_capture_seq(self) -> int | None:
+        """Return the monotonic capture sequence of the most recent account snapshot."""
+        self._check_owner()
+        cached = self._last_non_trading_account_capture
+        if cached is not None:
+            return cached[4]
+        return self._account_capture_seq or None
 
     def reusable_account_snapshot(self, *, max_age_seconds: float = 5.0):
         """Return a recent non-trading broker account snapshot when identity, epoch, and age match."""
@@ -494,7 +505,7 @@ class StandaloneDsvOwner:
             return None
         cached = self._last_non_trading_account_capture
         if cached is not None:
-            snapshot, captured_at, cached_account, cached_epoch = cached
+            snapshot, captured_at, cached_account, cached_epoch, _capture_seq = cached
             current_epoch = getattr(self.connection, 'source_epoch', None)
             if (
                 cached_account == self.account_key

@@ -47,11 +47,28 @@ def _owner_health(owner):
     return owner.snapshot()
 
 
-def _offer_history(history_writer, snapshot, *, priority=False, sync_token=None):
+def _offer_history(
+    history_writer,
+    snapshot,
+    *,
+    priority=False,
+    sync_token=None,
+    sync_tokens=(),
+    capture_seq=None,
+):
     try:
-        return history_writer.offer(snapshot, priority=priority, sync_token=sync_token)
+        return history_writer.offer(
+            snapshot,
+            priority=priority,
+            sync_token=sync_token,
+            sync_tokens=sync_tokens,
+            capture_seq=capture_seq,
+        )
     except TypeError:
-        return history_writer.offer(snapshot)
+        try:
+            return history_writer.offer(snapshot, priority=priority, sync_token=sync_token)
+        except TypeError:
+            return history_writer.offer(snapshot)
 
 
 def _try_write_runtime_file(
@@ -269,6 +286,19 @@ def execute_owner_tick(
             getattr(history_writer, "has_completed_sync", None)
             if history_writer is not None else None
         )
+        pending_manual = loop_state.setdefault("pending_manual_sync_tokens", [])
+        if callable(sync_checker) and pending_manual:
+            pending_manual[:] = [tok for tok in pending_manual if not sync_checker(tok)]
+            if not pending_manual:
+                loop_state.pop("pending_manual_attempts", None)
+        if sync_requested:
+            seq_num = loop_state.get("manual_sync_seq", 0) + 1
+            loop_state["manual_sync_seq"] = seq_num
+            pending_manual.append(f"manual-{time.monotonic_ns()}-{seq_num}")
+            if len(pending_manual) > 16:
+                del pending_manual[:-16]
+            loop_state["pending_manual_attempts"] = 0
+
         pending_slot = loop_state.get("pending_scheduled_slot")
         if pending_slot is not None and callable(sync_checker) and sync_checker(pending_slot):
             loop_state.setdefault("daily_history_sync_done", set()).add(pending_slot)
@@ -287,8 +317,11 @@ def execute_owner_tick(
             pending_slot is not None
             and (loop_state.get("pending_scheduled_attempts", 0) == 0 or periodic_due)
         )
-        if history_writer is not None and (sync_requested or scheduled_due or periodic_due):
-            if sync_requested or scheduled_due:
+        manual_due = bool(pending_manual) and (
+            sync_requested or loop_state.get("pending_manual_attempts", 0) == 0 or periodic_due
+        )
+        if history_writer is not None and (manual_due or scheduled_due or periodic_due):
+            if manual_due or scheduled_due:
                 snapshot = owner.native_account_snapshot()
             else:
                 reusable = getattr(owner, "reusable_account_snapshot", None)
@@ -296,25 +329,44 @@ def execute_owner_tick(
                     reusable(max_age_seconds=5.0)
                     if callable(reusable) else owner.native_account_snapshot()
                 )
+            capture_seq_reader = getattr(owner, "last_account_capture_seq", None)
+            capture_seq = capture_seq_reader() if callable(capture_seq_reader) else None
             if snapshot is not None:
-                if scheduled_due:
-                    _offer_history(history_writer, snapshot, priority=True, sync_token=pending_slot)
-                    attempts = loop_state.get("pending_scheduled_attempts", 0) + 1
-                    loop_state["pending_scheduled_attempts"] = attempts
-                    if not callable(sync_checker) or attempts >= 6:
-                        if not callable(sync_checker):
-                            loop_state.setdefault("daily_history_sync_done", set()).add(pending_slot)
-                        loop_state.pop("pending_scheduled_slot", None)
-                        loop_state.pop("pending_scheduled_attempts", None)
-                elif sync_requested:
+                priority_tokens = []
+                if scheduled_due and pending_slot is not None:
+                    priority_tokens.append(pending_slot)
+                if manual_due:
+                    priority_tokens.extend(pending_manual)
+                if priority_tokens:
                     _offer_history(
                         history_writer,
                         snapshot,
                         priority=True,
-                        sync_token=f"manual-{time.monotonic_ns()}",
+                        sync_token=priority_tokens[0],
+                        sync_tokens=tuple(priority_tokens),
+                        capture_seq=capture_seq,
                     )
+                    if scheduled_due:
+                        attempts = loop_state.get("pending_scheduled_attempts", 0) + 1
+                        loop_state["pending_scheduled_attempts"] = attempts
+                        if not callable(sync_checker) or attempts >= 6:
+                            if not callable(sync_checker):
+                                loop_state.setdefault("daily_history_sync_done", set()).add(pending_slot)
+                            loop_state.pop("pending_scheduled_slot", None)
+                            loop_state.pop("pending_scheduled_attempts", None)
+                    if manual_due:
+                        manual_attempts = loop_state.get("pending_manual_attempts", 0) + 1
+                        loop_state["pending_manual_attempts"] = manual_attempts
+                        if not callable(sync_checker) or manual_attempts >= 6:
+                            pending_manual.clear()
+                            loop_state.pop("pending_manual_attempts", None)
                 else:
-                    _offer_history(history_writer, snapshot, priority=False)
+                    _offer_history(
+                        history_writer,
+                        snapshot,
+                        priority=False,
+                        capture_seq=capture_seq,
+                    )
                 loop_state["last_history_capture"] = now
     except Exception as error:
         category = classify_owner_tick_error(
