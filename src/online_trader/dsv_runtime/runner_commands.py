@@ -62,6 +62,21 @@ class RunnerCommandsMixin:
             raise TraderError('E_DSV_SCOPE',
                               '存在自有持仓、待核对仓位或未终结委托时不能在运行中修改已有参数；'
                               '请在全部平仓且委托终结后再保存。')
+        added_contracts = [row['code'] for row in settings['symbols'] if row['code'] not in old_codes]
+        for code in added_contracts:
+            has_conv_order = any(
+                o.get('contract_id') == code and o.get('convergence_order') and not execution_resolved(o)
+                for o in state.get('orders', {}).values()
+            )
+            has_conv_cancel = any(
+                isinstance(rec, dict) and rec.get('contract_id') == code
+                for rec in (state.get('convergence_cancels') or {}).values()
+            )
+            if has_conv_order or has_conv_cancel:
+                raise TraderError(
+                    'E_SCOPE',
+                    f'合约 {code} 存在在途非配置收敛委托或撤单，请等待终结后再新增监控。',
+                )
         return candidate
 
     @staticmethod
@@ -186,10 +201,13 @@ class RunnerCommandsMixin:
                 self._sdk_port.check_start(state)
             state['running'] = action == 'START'
             if action == 'START':
-                for row in state['symbols'].values():
+                recovery = state.get('startup_recovery') or {}
+                for cid, row in state['symbols'].items():
                     if row['position'] is not None:
                         row['position'].pop('awaiting_start_arm', None)
                         row['position']['activated_in_boot'] = True
+                        if cid in recovery:
+                            recovery[cid]['locked_by_boot'] = True
             effects = []
             if action == 'STOP':
                 stop_now = self._command_wall_time(state)
@@ -345,8 +363,112 @@ class RunnerCommandsMixin:
                 raise TraderError('E_DSV_OWNERSHIP', 'Resolve native position or late-fill conflicts before clearing fault')
             state['owner_fault_code'] = None
             state['owner_fault_detail'] = None
+            if 'startup_recovery_refresh_seq' in state:
+                state['startup_recovery_refresh_seq'] = int(state.get('startup_recovery_refresh_seq') or 0) + 1
             return [{'reason': 'BROKER_FACTS_RECONCILED', 'sequence': state['sequence'],
                      'rule_ids': ['I01', 'I02']}], []
+        if action == 'REFRESH_STARTUP_EVIDENCE':
+            if not state['synchronized'] or state.get('sync_pending_by_contract'):
+                raise TraderError('E_DSV_SYNC', '刷新启动证据前需要等待柜台快照同步完成。')
+            next_seq = int(state.get('startup_recovery_refresh_seq') or 0) + 1
+            state['startup_recovery_refresh_seq'] = next_seq
+            self._journal.event('STARTUP_EVIDENCE_REFRESH_REQUESTED', {
+                'command_id': command['id'],
+                'refresh_seq': next_seq,
+                'contract_ids': list(command.get('contract_ids') or sorted(state['symbols'])),
+            })
+            return [{'reason': 'STARTUP_EVIDENCE_REFRESHED', 'refresh_seq': next_seq,
+                     'rule_ids': ['I01', 'I02']}], []
+        if action == 'DISPOSE_STARTUP_PENDING_POSITION':
+            if not state['synchronized'] or state.get('sync_pending_by_contract'):
+                raise TraderError('E_DSV_SYNC', '处置待核对持仓前需要完整的柜台同步快照。')
+            if state.get('clock_recovery_required') or state.get('owner_fault_code'):
+                raise TraderError('E_DSV_SYNC', '请先解决当前时钟或执行器异常后再处置待核对持仓。')
+            if command.get('operator_confirmed') is not True:
+                raise TraderError('E_DSV_COMMAND', '处置待核对持仓需要操作员明确确认。')
+            cid = identifier(command.get('contract_id'))
+            if cid not in state['symbols']:
+                raise TraderError('E_DSV_SCOPE', f'合约 {cid} 不在当前监控配置中。')
+            row = state['symbols'][cid]
+            if row.get('position') is not None:
+                raise TraderError('E_DSV_OWNERSHIP', f'合约 {cid} 已建立策略持仓，请使用策略持仓平仓入口。')
+            if row.get('native_conflicts') or row.get('detached_positions'):
+                raise TraderError('E_DSV_OWNERSHIP', f'合约 {cid} 存在原生持仓或延迟成交冲突，暂不可处置。')
+            recovery = state.get('startup_recovery') or {}
+            rec = recovery.get(cid)
+            if not isinstance(rec, dict) or rec.get('status') != 'EVIDENCE_PENDING':
+                raise TraderError('E_DSV_OWNERSHIP', f'合约 {cid} 当前不处于启动证据待核对状态。')
+            mode = command.get('mode')
+            side = command.get('side')
+            if mode not in {'MANUAL_CLOSE', 'AUTHORIZE_CONVERGENCE'}:
+                raise TraderError('E_DSV_COMMAND', '不支持的待核对持仓处置模式。')
+            if side not in {'LONG', 'SHORT', 'BOTH'}:
+                raise TraderError('E_DSV_COMMAND', '不支持的待核对持仓处置方向。')
+            live_pos = (broker_positions_by_contract or {}).get(cid)
+            if not isinstance(live_pos, dict) or not live_pos.get('position_known'):
+                raise TraderError('E_DSV_SYNC', f'合约 {cid} 实时柜台持仓尚未确认。')
+            live_long = quantity(live_pos.get('long_qty'))
+            live_short = quantity(live_pos.get('short_qty'))
+            expected_long = quantity(command.get('expected_long_qty'))
+            expected_short = quantity(command.get('expected_short_qty'))
+            if (live_long, live_short) != (expected_long, expected_short):
+                raise TraderError('E_DSV_OWNERSHIP', f'合约 {cid} 柜台实时持仓已变化，请刷新后再确认。')
+            if side == 'LONG' and live_long <= 0:
+                raise TraderError('E_DSV_OWNERSHIP', f'合约 {cid} 当前无多头实仓可处置。')
+            if side == 'SHORT' and live_short <= 0:
+                raise TraderError('E_DSV_OWNERSHIP', f'合约 {cid} 当前无空头实仓可处置。')
+            if side == 'BOTH' and live_long <= 0 and live_short <= 0:
+                raise TraderError('E_DSV_OWNERSHIP', f'合约 {cid} 当前无实仓可处置。')
+            if mode == 'AUTHORIZE_CONVERGENCE':
+                rec['authorized_convergence_to_zero'] = {
+                    'command_id': command['id'],
+                    'side': side,
+                    'expected_long_qty': live_long,
+                    'expected_short_qty': live_short,
+                }
+            else:
+                price_mode = command.get('price_mode')
+                if price_mode is not None and price_mode not in {'对手价', '排队价', '最新价'}:
+                    raise TraderError('E_DSV_COMMAND', '人工平仓使用了不支持的价格模式。')
+                raw_qty = command.get('quantity')
+                close_qty = None if raw_qty is None else quantity(raw_qty, positive=True)
+                if close_qty is not None:
+                    if side == 'BOTH':
+                        raise TraderError('E_DSV_COMMAND', '指定手数人工平仓仅支持单边方向。')
+                    side_avail = live_long if side == 'LONG' else live_short
+                    if close_qty > side_avail:
+                        raise TraderError('E_DSV_OWNERSHIP', f'平仓手数 {close_qty} 超过柜台实仓 {side_avail} 手。')
+                target_long = (
+                    (0 if close_qty is None else max(0, live_long - close_qty))
+                    if side in {'LONG', 'BOTH'} and live_long > 0 else None
+                )
+                target_short = (
+                    (0 if close_qty is None else max(0, live_short - close_qty))
+                    if side in {'SHORT', 'BOTH'} and live_short > 0 else None
+                )
+                rec['manual_close_request'] = {
+                    'command_id': command['id'],
+                    'side': side,
+                    'target_long': target_long,
+                    'target_short': target_short,
+                    'price_mode': price_mode,
+                }
+            self._journal.event('STARTUP_PENDING_POSITION_DISPOSED', {
+                'command_id': command['id'],
+                'contract_id': cid,
+                'mode': mode,
+                'side': side,
+                'expected_long_qty': live_long,
+                'expected_short_qty': live_short,
+                'unconfirmed_trade_count': rec.get('unconfirmed_trade_count', 0),
+            })
+            return [{
+                'reason': 'STARTUP_PENDING_POSITION_DISPOSED',
+                'contract_id': cid,
+                'mode': mode,
+                'side': side,
+                'rule_ids': ['I01', 'I02'],
+            }], []
         if action == 'RESOLVE_CROSS_DAY_ORDERS':
             resolved = self._controller.resolve_cross_day_manual(
                 state,
@@ -374,6 +496,24 @@ class RunnerCommandsMixin:
             ]
             for code in added_contracts:
                 state['symbols'][code] = _initial_symbol()
+                if 'startup_recovery' in state:
+                    state['startup_recovery'][code] = {
+                        'contract_id': code,
+                        'trading_day': state['trading_day'],
+                        'status': 'EVIDENCE_PENDING',
+                        'reason': 'STARTUP_INFERENCE_PENDING',
+                        'pending_reasons': ['STARTUP_INFERENCE_PENDING'],
+                        'unconfirmed_trade_count': 0,
+                        'unconfirmed_trades': [],
+                        'evidence_complete': False,
+                        'fact_signature': None,
+                        'locked_by_boot': False,
+                        'last_refresh_seq': int(state.get('startup_recovery_refresh_seq') or 0),
+                        'authorized_convergence_to_zero': None,
+                        'manual_close_request': None,
+                    }
+            if added_contracts and 'startup_inferred' in state:
+                state['startup_inferred'] = False
             next_revision = str(int(state.get('config_revision') or 1) + 1)
             state['config_revision'] = next_revision
             state['profile_hash'] = candidate.content_hash

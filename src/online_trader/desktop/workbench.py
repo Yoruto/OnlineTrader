@@ -712,6 +712,9 @@ class WorkbenchWindow(StatusWindow):
     def resolve_cross_day_orders(self):
         self._commands.resolve_cross_day_orders()
 
+    def dispose_startup_pending(self):
+        self._commands.dispose_startup_pending()
+
     def query_order_archive(self):
         self._commands.query_order_archive()
 

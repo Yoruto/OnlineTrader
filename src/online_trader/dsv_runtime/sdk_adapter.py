@@ -71,7 +71,12 @@ from online_trader.dsv_runtime.sdk_subscriptions import (
 )
 from online_trader.errors import TraderError, exception_record
 from online_trader.gateway.dsv_facts import native_integer, utc
-from online_trader.gateway.native_days import native_day
+from online_trader.gateway.native_days import (
+    ATTRIBUTION_CONFIRMED_OTHER_DAY,
+    ATTRIBUTION_CONFIRMED_TODAY,
+    classify_trading_day_attribution,
+    native_day,
+)
 from online_trader.gateway.tqkq import number
 from online_trader.online_scope import DsvSimulationGrant
 from online_trader.runtime.startup_metadata import SDK_VERSION, _calendar_dates, _get, _periods, _utc
@@ -172,7 +177,14 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         self._last_idle_signature = None
         self._diagnostics = OrderDiagnosticTracker(account_key=account_key)
         self.quotes = {code: api.get_quote(code) for code in self.contracts}
-        self.minutes = {code: api.get_kline_serial(code, 60, data_length=500) for code in self.contracts}
+        self._symbol_specs_map = {
+            row['code']: dict(row) for row in profile.to_record()['settings']['symbols']
+        }
+        self._minute_serial_lengths = {code: self._kline_data_length(code) for code in self.contracts}
+        self.minutes = {
+            code: api.get_kline_serial(code, 60, data_length=self._minute_serial_lengths[code])
+            for code in self.contracts
+        }
         self._minute_chart_sample_at = None
         self._minute_chart_cache = {}
         self._minute_chart_raw_cache = {}
@@ -407,6 +419,80 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             except TraderError as error:
                 session.set_owner_fault_detail(str(error))
                 raise TraderError(error.code, f'重新核对失败（{error.code}）：{error}') from error
+        if command.get('action') == 'REFRESH_STARTUP_EVIDENCE':
+            complete_fn = (
+                (lambda: bool(self.connection.broker_connected and self.connection.complete()))
+                if self.connection is not None else True
+            )
+            self.enabled = False
+            receipt = session.command(command)
+            if (
+                command.get('action') == 'RECONCILE'
+                and getattr(self, 'owner_mode', None) == 'STANDALONE'
+                and any(
+                    isinstance(rec, dict) and rec.get('status') == 'EVIDENCE_PENDING'
+                    for rec in (session.snapshot().get('startup_recovery') or {}).values()
+                )
+            ):
+                self.enabled = False
+                self._last_idle_signature = None
+                complete_fn = (
+                    (lambda: bool(self.connection.broker_connected and self.connection.complete()))
+                    if self.connection is not None else True
+                )
+                self.step(
+                    session,
+                    trading_day=self._reconcile_trading_day_arg(),
+                    complete=complete_fn,
+                    force_full_round=True,
+                )
+            self._last_idle_signature = None
+            self.step(
+                session,
+                trading_day=self._reconcile_trading_day_arg(),
+                complete=complete_fn,
+                force_full_round=True,
+            )
+            return receipt
+        if command.get('action') == 'DISPOSE_STARTUP_PENDING_POSITION':
+            complete_fn = (
+                (lambda: bool(self.connection.broker_connected and self.connection.complete()))
+                if self.connection is not None else True
+            )
+            step_res = self.step(
+                session,
+                trading_day=self._reconcile_trading_day_arg(),
+                complete=complete_fn,
+                force_full_round=True,
+            )
+            if isinstance(step_res, dict) and step_res.get('type') == 'DISCONNECTED':
+                raise TraderError('E_DSV_SYNC', '处置待核对持仓需要当前已连接的完整柜台持仓快照。')
+            is_complete = complete_fn() if callable(complete_fn) else bool(complete_fn)
+            if not is_complete or not self._protection_clock_ready() or bool((self._health or {}).get('reason')):
+                raise TraderError('E_DSV_SYNC', '时钟或柜台快照尚未就绪，暂不能处置待核对持仓。')
+            cid = command.get('contract_id')
+            mkt = self.dispatch_market.get(cid)
+            broker_positions = {}
+            if isinstance(mkt, dict):
+                has_sides = (
+                    'long_qty' in mkt and mkt['long_qty'] is not None
+                    and 'short_qty' in mkt and mkt['short_qty'] is not None
+                )
+                broker_positions[cid] = {
+                    'long_qty': mkt['long_qty'] if has_sides else None,
+                    'short_qty': mkt['short_qty'] if has_sides else None,
+                    'position_known': bool(mkt.get('position_known', True)) and has_sides,
+                }
+            self.enabled = False
+            receipt = session.command(command, broker_positions_by_contract=broker_positions)
+            self._last_idle_signature = None
+            self.step(
+                session,
+                trading_day=self._reconcile_trading_day_arg(),
+                complete=complete_fn,
+                force_full_round=True,
+            )
+            return receipt
         if command.get('action') == 'RESOLVE_CROSS_DAY_ORDERS':
             complete_fn = (
                 (lambda: bool(self.connection.broker_connected and self.connection.complete()))
@@ -512,12 +598,35 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         self.enabled = self.synchronized and state['synchronized']
         try:
             receipt = session.command(command)
+            if (
+                command.get('action') == 'RECONCILE'
+                and getattr(self, 'owner_mode', None) == 'STANDALONE'
+                and any(
+                    isinstance(rec, dict) and rec.get('status') == 'EVIDENCE_PENDING'
+                    for rec in (session.snapshot().get('startup_recovery') or {}).values()
+                )
+            ):
+                self.enabled = False
+                self._last_idle_signature = None
+                complete_fn = (
+                    (lambda: bool(self.connection.broker_connected and self.connection.complete()))
+                    if self.connection is not None else True
+                )
+                self.step(
+                    session,
+                    trading_day=self._reconcile_trading_day_arg(),
+                    complete=complete_fn,
+                    force_full_round=True,
+                )
             if command.get('action') == 'SAVE_PARAMETERS' and any(
                 item.get('reason') == 'DSV_PARAMETERS_SAVED' for item in receipt.get('decisions', ())
             ):
                 updated = DsvProfile.from_record(command['profile'])
                 self.profile = updated
                 self.contracts = tuple(row['code'] for row in updated.to_record()['settings']['symbols'])
+                self._symbol_specs_map = {
+                    row['code']: dict(row) for row in updated.to_record()['settings']['symbols']
+                }
                 if added and prepared_contracts is not None:
                     self.calendar = prepared_contracts['calendar']
                     self.periods = prepared_contracts['periods']
@@ -526,9 +635,14 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                         self.grant = prepared_contracts['grant']
                     if self.connection is not None and self.grant is not None and callable(getattr(self.connection, 'update_scope', None)):
                         self.connection.update_scope(self.grant, self.calendar)
+                    lengths = getattr(self, '_minute_serial_lengths', None)
+                    if lengths is None:
+                        lengths = {}
+                        self._minute_serial_lengths = lengths
                     for code in added:
+                        lengths[code] = self._kline_data_length(code)
                         self.quotes[code] = prepared_contracts['quotes'].get(code) or self.api.get_quote(code)
-                        self.minutes[code] = self.api.get_kline_serial(code, 60, data_length=500)
+                        self.minutes[code] = self.api.get_kline_serial(code, 60, data_length=lengths[code])
                     self._minute_chart_sample_at = None
                     self._minute_chart_cache = {}
                     if hasattr(self, '_minute_chart_raw_cache'):
@@ -935,8 +1049,14 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             for market in frame['unconfigured_markets']:
                 if active_orders := active_closes.get(market['contract_id']):
                     market['active_close_order_qty'] = active_orders
-            if not state.get('startup_inferred'):
-                frame['startup_account_facts'] = self._collect_startup_facts(day, trades)
+            targets = self._contracts_needing_startup_facts(state, day)
+            if targets:
+                frame['startup_account_facts'] = self._collect_startup_facts(
+                    day,
+                    trades,
+                    target_contracts=targets,
+                    snapshot_complete=snapshot_complete,
+                )
         return frame, {row['contract_id']: row for row in markets}
 
     def _read_all_positions(self):
@@ -1374,13 +1494,83 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             results.append(entry)
         return results
 
-    def _collect_startup_facts(self, day, trades):
-        facts = {code: {'today_trades': [], 'minute_bars': [], 'has_prior_day_force_close': True, 'session_windows': []}
-                 for code in self.contracts}
+    def _kline_data_length(self, code, trading_day=None):
+        calendar = getattr(self, 'calendar', None)
+        span = None
+        if calendar is not None and hasattr(calendar, 'day_minute_span'):
+            days = [trading_day] if trading_day else list(getattr(self, 'trading_days', ()) or ())
+            spans = [s for d in days if (s := calendar.day_minute_span(code, d)) is not None]
+            if spans:
+                span = max(spans)
+        if span is None:
+            return 800
+        return min(1200, max(500, int(span) + 180))
+
+    @staticmethod
+    def _ns_to_utc_dt(ns_val):
+        seconds, nanos = divmod(int(ns_val), 1_000_000_000)
+        return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=seconds, microseconds=nanos // 1000)
+
+    def _contracts_needing_startup_facts(self, state, day):
+        recovery = state.get('startup_recovery')
+        if recovery is None:
+            if state.get('startup_inferred'):
+                return []
+            recovery = {}
+        refresh_seq = int(state.get('startup_recovery_refresh_seq') or 0)
+        targets = []
         for code in self.contracts:
-            periods = self.periods.get(code)
-            if periods:
-                day_periods = [p for p in periods if p.get('trading_day') == day]
+            rec = recovery.get(code)
+            if rec is None:
+                targets.append(code)
+                continue
+            if rec.get('locked_by_boot'):
+                continue
+            if rec.get('trading_day') != day:
+                targets.append(code)
+                continue
+            if rec.get('status') == 'EVIDENCE_PENDING':
+                targets.append(code)
+                continue
+            if not state.get('running') and refresh_seq > int(rec.get('last_refresh_seq') or 0):
+                targets.append(code)
+        return targets
+
+    def _collect_startup_facts(self, day, trades, *, target_contracts=None, snapshot_complete=True):
+        target_codes = tuple(self.contracts if target_contracts is None else target_contracts)
+        calendar = getattr(self, 'calendar', None)
+        lengths = getattr(self, '_minute_serial_lengths', None) or {}
+        facts = {
+            code: {
+                'today_trades': [],
+                'minute_bars': [],
+                'has_prior_day_force_close': True,
+                'session_windows': [],
+                'evidence': {
+                    'snapshot_complete': bool(snapshot_complete),
+                    'calendar_complete': False,
+                    'kline_serial_present': False,
+                    'kline_serial_ready': False,
+                    'kline_subscribed_length': 800,
+                    'kline_raw_count': 0,
+                    'kline_earliest_utc': None,
+                    'kline_latest_utc': None,
+                    'kline_buffer_truncated': False,
+                    'kline_read_error': None,
+                },
+            }
+            for code in target_codes
+        }
+        for code in target_codes:
+            periods = (getattr(self, 'periods', None) or {}).get(code)
+            if not periods and calendar is not None and hasattr(calendar, 'contract_sessions'):
+                periods = calendar.contract_sessions(code)
+            day_periods = [p for p in (periods or ()) if p.get('trading_day') == day]
+            evidence = facts[code]['evidence']
+            evidence['calendar_complete'] = bool(
+                calendar is not None and getattr(calendar, 'is_complete', True) is not False and bool(day_periods)
+            )
+            if day_periods:
                 facts[code]['has_prior_day_force_close'] = any(
                     bool(p.get('force_close_at_end')) for p in day_periods)
                 facts[code]['session_windows'] = [
@@ -1388,60 +1578,95 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                         'trading_day': p.get('trading_day'),
                         'open_utc': p.get('open_utc'),
                         'close_utc': p.get('close_utc'),
+                        'is_opening_session': bool(p.get('is_opening_session', False)),
                     }
                     for p in day_periods
                     if p.get('open_utc') and p.get('close_utc')
                 ]
-            serial = self.minutes.get(code)
+            serial = (getattr(self, 'minutes', None) or {}).get(code)
+            subscribed_len = int(lengths.get(code) or (
+                self._kline_data_length(code, day) if hasattr(self, '_kline_data_length') else 800
+            ))
+            evidence['kline_serial_present'] = serial is not None
+            evidence['kline_subscribed_length'] = subscribed_len
             if serial is not None:
-                ready = getattr(self.api, 'is_serial_ready', None)
+                ready = getattr(getattr(self, 'api', None), 'is_serial_ready', None)
                 try:
-                    if not callable(ready) or ready(serial):
-                        tail = serial.tail(400) if hasattr(serial, 'tail') else serial
-                        rows = self._extract_raw_bar_rows(tail)
+                    is_ready = not callable(ready) or bool(ready(serial))
+                    evidence['kline_serial_ready'] = is_ready
+                    if is_ready:
+                        raw_df = serial.tail(subscribed_len) if hasattr(serial, 'tail') else serial
+                        extractor = getattr(self, '_extract_raw_bar_rows', _extract_raw_bar_rows_impl)
+                        rows = extractor(raw_df)
+                        evidence['kline_raw_count'] = len(rows)
+                        raw_stamps = []
                         formatted_bars = []
                         for r in rows:
                             if not r or not r[0]:
                                 continue
                             bar_ns = int(r[0])
-                            if self.calendar is not None:
-                                try:
-                                    if native_day(self.calendar, code, str(bar_ns))['trading_day'] != day:
-                                        continue
-                                except TraderError:
-                                    continue
+                            raw_stamps.append(bar_ns)
+                            attribution, _attr_reason = classify_trading_day_attribution(
+                                calendar,
+                                code,
+                                target_trading_day=day,
+                                source_time_ns=str(bar_ns),
+                                session_windows=facts[code]['session_windows'],
+                            )
+                            if attribution != ATTRIBUTION_CONFIRMED_TODAY:
+                                continue
                             ohlc = [number(v) for v in r[1:5]]
                             if len(ohlc) != 4 or any(v is None for v in ohlc):
                                 continue
                             formatted_bars.append({
                                 'datetime_ns': str(bar_ns),
                                 'trading_day': day,
+                                'attribution': ATTRIBUTION_CONFIRMED_TODAY,
                                 'open': ohlc[0],
                                 'high': ohlc[1],
                                 'low': ohlc[2],
                                 'close': ohlc[3],
                             })
                         facts[code]['minute_bars'] = formatted_bars
-                except (AttributeError, TypeError, ValueError, ArithmeticError):
-                    pass
+                        if raw_stamps:
+                            earliest_ns = min(raw_stamps)
+                            latest_ns = max(raw_stamps)
+                            earliest_dt = DsvSdkAdapter._ns_to_utc_dt(earliest_ns)
+                            latest_dt = DsvSdkAdapter._ns_to_utc_dt(latest_ns)
+                            evidence['kline_earliest_utc'] = utc_text(earliest_dt)
+                            evidence['kline_latest_utc'] = utc_text(latest_dt)
+                            if len(rows) >= subscribed_len and facts[code]['session_windows']:
+                                first_open = min(
+                                    datetime.fromisoformat(w['open_utc'].replace('Z', '+00:00'))
+                                    for w in facts[code]['session_windows']
+                                )
+                                if earliest_dt > first_open:
+                                    evidence['kline_buffer_truncated'] = True
+                except (AttributeError, TypeError, ValueError, ArithmeticError) as error:
+                    evidence['kline_read_error'] = type(error).__name__
+                    diag_fn = getattr(self, '_emit_throttled_diag', None)
+                    if callable(diag_fn):
+                        diag_fn(
+                            ('startup_kline_read', code),
+                            'STARTUP_KLINE_READ_FAILED',
+                            contract_id=code,
+                            reason=type(error).__name__,
+                        )
         for tr_id, tr in sorted((trades or {}).items()):
             code = self._contract(tr)
             if code not in facts:
                 continue
             stamp = getattr(tr, 'trade_date_time', None)
-            trade_day: str | None = None
-            source_time_ns: str | None = None
-            if type(stamp) is int and stamp > 0:
-                source_time_ns = str(stamp)
-                if self.calendar is not None:
-                    try:
-                        resolved_day = native_day(self.calendar, code, source_time_ns)['trading_day']
-                    except TraderError:
-                        trade_day = None
-                    else:
-                        if resolved_day != day:
-                            continue
-                        trade_day = resolved_day
+            source_time_ns = str(stamp) if (type(stamp) is int and stamp > 0) else None
+            attribution, attr_reason = classify_trading_day_attribution(
+                calendar,
+                code,
+                target_trading_day=day,
+                source_time_ns=source_time_ns,
+                session_windows=facts[code]['session_windows'],
+            )
+            if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY:
+                continue
             try:
                 qty = native_integer(getattr(tr, 'volume', 0), minimum=1)
                 px = number(getattr(tr, 'price', None))
@@ -1456,8 +1681,29 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 'offset': getattr(tr, 'offset', ''),
                 'quantity': qty,
                 'price': px,
-                'trading_day': trade_day,
+                'trading_day': day if attribution == ATTRIBUTION_CONFIRMED_TODAY else None,
                 'source_time_ns': source_time_ns,
+                'attribution': attribution,
+                'attribution_reason': attr_reason,
+            })
+        for payload in facts.values():
+            trade_sigs = sorted(
+                [
+                    str(t['trade_id']),
+                    str(t['order_id']),
+                    str(t['direction']),
+                    str(t['offset']),
+                    int(t['quantity']),
+                    str(t['price']),
+                    t['source_time_ns'],
+                    t['attribution'],
+                ]
+                for t in payload['today_trades']
+            )
+            payload['fact_signature'] = content_hash({
+                'evidence': payload['evidence'],
+                'trades': trade_sigs,
+                'bar_count': len(payload['minute_bars']),
             })
         return facts
 
@@ -1484,6 +1730,40 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         except Exception:
             pass
 
+    def _startup_serial_fingerprint(self, code):
+        serial = (getattr(self, 'minutes', None) or {}).get(code)
+        if serial is None:
+            return ('NO_SERIAL', 0, None, None)
+        ready = getattr(getattr(self, 'api', None), 'is_serial_ready', None)
+        try:
+            if callable(ready) and not ready(serial):
+                return ('NOT_READY', 0, None, None)
+            lengths = getattr(self, '_minute_serial_lengths', None) or {}
+            subscribed_len = int(lengths.get(code) or self._kline_data_length(code))
+            raw_df = serial.tail(subscribed_len) if hasattr(serial, 'tail') else serial
+            rows = self._extract_raw_bar_rows(raw_df)
+            if not rows:
+                return ('READY', 0, None, None)
+            return ('READY', len(rows), rows[0][0], rows[-1][0])
+        except (AttributeError, TypeError, ValueError, ArithmeticError) as error:
+            return ('ERROR', type(error).__name__, None, None)
+
+    def _startup_trade_fingerprint(self, code, trades):
+        rows = []
+        for tr_id, tr in sorted((trades or {}).items()):
+            if self._contract(tr) != code:
+                continue
+            rows.append((
+                str(getattr(tr, 'trade_id', tr_id)),
+                str(getattr(tr, 'order_id', '')),
+                getattr(tr, 'direction', ''),
+                getattr(tr, 'offset', ''),
+                getattr(tr, 'volume', None),
+                getattr(tr, 'price', None),
+                getattr(tr, 'trade_date_time', None),
+            ))
+        return tuple(rows)
+
     def _idle_state_signature(self, state, trading_day):
         quotes_sig = tuple(
             (
@@ -1499,11 +1779,23 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             for code in self.contracts
             if (q := self.quotes.get(code)) is not None
         )
+        trades = self.api.get_trade(account=self.account)
         standalone_sig = None
         if getattr(self, 'owner_mode', None) == 'STANDALONE':
             all_pos = self._safe_all_positions()
+            pending_targets = self._contracts_needing_startup_facts(state, trading_day)
+            startup_sig = tuple(
+                (
+                    code,
+                    self._startup_serial_fingerprint(code),
+                    self._startup_trade_fingerprint(code, trades),
+                )
+                for code in pending_targets
+            )
             standalone_sig = (
                 bool(state.get('startup_inferred')),
+                int(state.get('startup_recovery_refresh_seq') or 0),
+                startup_sig,
                 len(state.get('convergence_cancels', {})),
                 tuple(sorted(
                     (c, getattr(p, 'pos_long', 0), getattr(p, 'pos_short', 0))
@@ -1525,7 +1817,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             state.get('clock_recovery_required'),
             len(state.get('orders', {})),
             len(self.api.get_order(account=self.account)),
-            len(self.api.get_trade(account=self.account)),
+            len(trades or ()),
             quotes_sig,
             standalone_sig,
         )
@@ -1538,8 +1830,25 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         if trading_day != state.get('trading_day'):
             return False
         if getattr(self, 'owner_mode', None) == 'STANDALONE':
-            if not state.get('startup_inferred'):
-                return False
+            recovery = state.get('startup_recovery')
+            if recovery is None:
+                if not state.get('startup_inferred'):
+                    return False
+            else:
+                refresh_seq = int(state.get('startup_recovery_refresh_seq') or 0)
+                if any(code not in recovery for code in self.contracts):
+                    return False
+                if any(
+                    not (rec := recovery[code]).get('locked_by_boot')
+                    and refresh_seq > int(rec.get('last_refresh_seq') or 0)
+                    for code in self.contracts
+                ):
+                    return False
+                if any(
+                    isinstance(rec, dict) and rec.get('manual_close_request')
+                    for rec in recovery.values()
+                ):
+                    return False
             if state.get('running'):
                 if any(getattr(o, 'status', None) == 'ALIVE' and getattr(o, 'volume_left', 0)
                        for o in (self.api.get_order(account=self.account) or {}).values()):
@@ -1701,7 +2010,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             return effect['native_order_id']
         return self.order_id(effect['child_order_id'])
 
-    def opening_limit(self, state, market, spec, now):
+    def opening_limit(self, state, market, spec, now, *, all_markets=None):
         if self.grant is None:
             return None
         value = self.grant.value
@@ -1723,6 +2032,32 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                           and all(execution_resolved(state['orders'][child]) for child in row['position']['children'])
                           else row['position']['quantity'])
                          for row in state['symbols'].values() if row['position']), Decimal(0))
+        markets_map = all_markets if isinstance(all_markets, dict) else (getattr(self, 'dispatch_market', None) or {})
+        specs_map = getattr(self, '_symbol_specs_map', None)
+        if specs_map is None:
+            prof = getattr(self, 'profile', None)
+            specs_map = {row['code']: row for row in prof.to_record()['settings']['symbols']} if prof is not None else {}
+            self._symbol_specs_map = specs_map
+        recovery = state.get('startup_recovery') or {}
+        for cid, row in state['symbols'].items():
+            if row['position'] is not None:
+                continue
+            rec = recovery.get(cid) or {}
+            mkt = markets_map.get(cid) or {}
+            if rec.get('status') == 'EVIDENCE_PENDING' or mkt.get('position_known') is False:
+                if mkt.get('position_known') is False:
+                    return 'SCOPE_RISK_UNPROVED'
+                qty = int(mkt.get('long_qty') or 0) + int(mkt.get('short_qty') or 0)
+                if qty > 0:
+                    cid_spec = specs_map.get(cid)
+                    cid_mult = mkt.get('multiplier')
+                    if (
+                        cid_spec is None
+                        or cid_mult in (None, '0')
+                        or Decimal(str(cid_spec.get('stop_offset') or 0)) <= 0
+                    ):
+                        return 'SCOPE_RISK_UNPROVED'
+                    held_risk += Decimal(str(cid_spec['stop_offset'])) * Decimal(str(cid_mult)) * qty
         available = max(Decimal(0), Decimal(value['risk_budget']) - held_risk)
         limit = 0 if per_lot <= 0 else int(available / per_lot)
         market['max_target_qty'] = min(market.get('max_target_qty', 2_147_483_647), limit)

@@ -614,6 +614,109 @@ class WorkbenchCommandsCoordinator:
             },
         )
 
+    def dispose_startup_pending(self) -> None:
+        host = self._host
+        if host.view is None or host._stale or host.published_snapshot_expired() or host.view.get('truncated'):
+            host.notice_label.setText('当前状态非最新完整快照，请等待状态恢复后再处置待核对持仓。')
+            host.show_home_feedback(host.notice_label.text())
+            return
+        connection = host.view.get('connection') or {}
+        pending_rows = [
+            row
+            for row in (connection.get('startup_evidence_pending') or ())
+            if isinstance(row, Mapping)
+            and row.get('contract_id')
+            and (int(row.get('actual_long') or 0) > 0 or int(row.get('actual_short') or 0) > 0)
+        ]
+        if not pending_rows:
+            host.notice_label.setText('当前没有需要处置持仓的待核对合约；如缺少成交或 K 线证据，请点击“重新核对”。')
+            host.show_home_feedback(host.notice_label.text())
+            return
+        binding = host._command_binding()
+        input_dialog = host.input_dialog_cls()
+        if len(pending_rows) == 1:
+            chosen = pending_rows[0]
+        else:
+            labels = [
+                f"{row['contract_id']} (多 {int(row.get('actual_long') or 0)} / 空 {int(row.get('actual_short') or 0)})"
+                for row in pending_rows
+            ]
+            label, ok = input_dialog.getItem(host, '选择待核对合约', '请选择要处置持仓的合约：', labels, 0, False)
+            if not ok:
+                return
+            chosen = pending_rows[labels.index(label)]
+        cid = str(chosen['contract_id'])
+        actual_long = int(chosen.get('actual_long') or 0)
+        actual_short = int(chosen.get('actual_short') or 0)
+        mode_labels = ['人工平仓（立即按限价平仓）', '明确授权收敛至 0（策略启动后自动平清）']
+        mode_label, ok = input_dialog.getItem(host, f'处置待核对持仓 · {cid}', '选择处置方式：', mode_labels, 0, False)
+        if not ok:
+            return
+        mode = 'MANUAL_CLOSE' if mode_labels.index(mode_label) == 0 else 'AUTHORIZE_CONVERGENCE'
+        if actual_long > 0 and actual_short > 0:
+            side_labels = [f'双向全部（多 {actual_long} / 空 {actual_short}）', f'仅平多头（{actual_long} 手）', f'仅平空头（{actual_short} 手）']
+            side_label, ok = input_dialog.getItem(host, f'选择方向 · {cid}', '请选择处置方向：', side_labels, 0, False)
+            if not ok:
+                return
+            side = ('BOTH', 'LONG', 'SHORT')[side_labels.index(side_label)]
+        else:
+            side = 'LONG' if actual_long > 0 else 'SHORT'
+        close_qty: int | None = None
+        price_mode: str | None = None
+        if mode == 'MANUAL_CLOSE':
+            if side in {'LONG', 'SHORT'}:
+                side_qty = actual_long if side == 'LONG' else actual_short
+                qty_val, ok = input_dialog.getInt(
+                    host,
+                    f'人工平仓手数 · {cid}',
+                    f'{"多头" if side == "LONG" else "空头"}平仓手数（最多 {side_qty} 手）：',
+                    side_qty,
+                    1,
+                    side_qty,
+                )
+                if not ok:
+                    return
+                close_qty = int(qty_val)
+            price_modes = ['对手价', '最新价', '排队价']
+            pm_label, ok = input_dialog.getItem(host, f'选择平仓价格 · {cid}', '平仓价格模式：', price_modes, 0, False)
+            if not ok:
+                return
+            price_mode = pm_label
+        action_desc = (
+            f'人工平仓（{side}，{close_qty if close_qty is not None else "全部"} 手，{price_mode}）'
+            if mode == 'MANUAL_CLOSE'
+            else f'明确授权在策略启动后将 {side} 收敛至 0'
+        )
+        message = (
+            f'确认对启动证据待核对合约 {cid}（实多 {actual_long} / 实空 {actual_short} 手）执行：\n'
+            f'{action_desc}\n\n'
+            '注意：本操作仅用于处置当前持仓，不会清除未确认成交证据、业务日停或当日自动开仓限制。'
+        )
+        message_box = host.message_box_cls()
+        if message_box.warning(host, '确认处置待核对持仓', message, message_box.Yes | message_box.No, message_box.No) != message_box.Yes:
+            return
+        if host.view is None or host._stale or binding != host._command_binding():
+            host.notice_label.setText('账户、执行器或参数已变化，请重新核对后再提交。')
+            host.show_home_feedback(host.notice_label.text())
+            return
+        payload: dict[str, Any] = {
+            'contract_id': cid,
+            'mode': mode,
+            'side': side,
+            'expected_long_qty': actual_long,
+            'expected_short_qty': actual_short,
+            'operator_confirmed': True,
+        }
+        if close_qty is not None:
+            payload['quantity'] = close_qty
+        if price_mode is not None:
+            payload['price_mode'] = price_mode
+        host.send(
+            'REQUEST_RECONCILIATION',
+            {'scope_type': 'ACCOUNT', 'scope_ids': []},
+            {'startup_pending_dispose': payload},
+        )
+
     def query_order_archive(self) -> None:
         host = self._host
         message_box = host.message_box_cls()

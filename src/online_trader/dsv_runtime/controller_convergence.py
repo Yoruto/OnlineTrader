@@ -82,7 +82,61 @@ class ControllerConvergenceMixin:
             return None, 'DEFERRED_NO_LEGAL_PRICE'
         return price, None
 
-    def new_convergence_order(self, state, contract_id, pos_side, market, qty, price, offset, *, cond_fp=None):
+    @staticmethod
+    def _startup_recovery_entry(state, cid):
+        return (state.get('startup_recovery') or {}).get(cid) or {}
+
+    @classmethod
+    def _startup_evidence_pending(cls, state, cid):
+        return cls._startup_recovery_entry(state, cid).get('status') == 'EVIDENCE_PENDING'
+
+    @classmethod
+    def _startup_authorized_sides(cls, state, cid):
+        auth = cls._startup_recovery_entry(state, cid).get('authorized_convergence_to_zero')
+        if not isinstance(auth, dict):
+            return set()
+        side = auth.get('side')
+        if side == 'LONG':
+            return {'LONG'}
+        if side == 'SHORT':
+            return {'SHORT'}
+        if side == 'BOTH':
+            return {'LONG', 'SHORT'}
+        return set()
+
+    @classmethod
+    def _startup_pending_manual_close(cls, state, cid):
+        req = cls._startup_recovery_entry(state, cid).get('manual_close_request')
+        return req if isinstance(req, dict) else None
+
+    @classmethod
+    def _manual_pending_close_price(cls, market, pos_side, price_mode):
+        if price_mode not in {'对手价', '排队价', '最新价'}:
+            return cls._convergence_close_price(market, pos_side)
+        ticks = market.get('ticks') or ()
+        tick = market.get('tick') or (ticks[-1] if ticks else None)
+        if tick is None:
+            return None, 'DEFERRED_QUOTE_UNAVAILABLE'
+        buy = pos_side == 'SHORT'
+        if cls._convergence_limit_locked(tick, buy):
+            return None, 'DEFERRED_LIMIT_LOCKED'
+        if price_mode == '对手价':
+            raw_quote = tick.get('ask1' if buy else 'bid1') or tick.get('last')
+        elif price_mode == '排队价':
+            raw_quote = tick.get('bid1' if buy else 'ask1') or tick.get('last')
+        else:
+            raw_quote = tick.get('last') or tick.get('ask1' if buy else 'bid1')
+        if price_value(raw_quote) is None:
+            return None, 'DEFERRED_NO_LEGAL_PRICE'
+        raw_dec = cls._clamp_to_limits(tick, Decimal(str(raw_quote)))
+        price = cls._legal_price(tick, raw_dec)
+        if price is None:
+            return None, 'DEFERRED_NO_LEGAL_PRICE'
+        return price, None
+
+    def new_convergence_order(
+        self, state, contract_id, pos_side, market, qty, price, offset, *, cond_fp=None, order_source='CONVERGENCE',
+    ):
         child_id = 'child-' + uuid4().hex
         side = 'BUY' if pos_side == 'SHORT' else 'SELL'
         chain = [
@@ -110,7 +164,7 @@ class ControllerConvergenceMixin:
             cancel_reason=None,
             convergence_order=True,
             convergence_side=pos_side,
-            order_source='CONVERGENCE',
+            order_source=order_source,
         )
         baseline_key = 'long_qty' if pos_side == 'LONG' else 'short_qty'
         if baseline_key in market and market[baseline_key] is not None and market.get('position_known') is not False:
@@ -124,7 +178,7 @@ class ControllerConvergenceMixin:
         state['orders'][child_id] = order
         return self._prepare(
             order, 'SEND', quantity=qty, limit_price=price, native_offset=offset,
-            direction=side, order_source='CONVERGENCE',
+            direction=side, order_source=order_source,
         )
 
     def _cancel_non_strategy_order(self, state, ext_order, *, perm=None, wall_time=None, mono_time=None):
@@ -229,6 +283,190 @@ class ControllerConvergenceMixin:
         for nid in [k for k in cancels if k not in active_ext_ids]:
             cancels.pop(nid, None)
 
+    def _plan_pending_manual_close_for_contract(
+        self,
+        state,
+        cid,
+        market,
+        perm,
+        ext_by_contract,
+        wall_time,
+        mono_time,
+        *,
+        qty_meta=None,
+        perm_meta=None,
+    ):
+        req = self._startup_pending_manual_close(state, cid)
+        if req is None:
+            return None
+        actual_long = int(market.get('long_qty') or 0)
+        actual_short = int(market.get('short_qty') or 0)
+        needed_by_side = {
+            'LONG': max(0, actual_long - int(req['target_long'])) if req.get('target_long') is not None else 0,
+            'SHORT': max(0, actual_short - int(req['target_short'])) if req.get('target_short') is not None else 0,
+        }
+        manual_orders = [
+            o for o in state['orders'].values()
+            if o.get('convergence_order')
+            and o.get('order_source') == 'MANUAL_PENDING_CLOSE'
+            and o['contract_id'] == cid
+            and not execution_resolved(o)
+        ]
+        if needed_by_side['LONG'] == 0 and needed_by_side['SHORT'] == 0 and not manual_orders:
+            rec = (state.get('startup_recovery') or {}).get(cid)
+            if isinstance(rec, dict):
+                rec['manual_close_request'] = None
+            return None
+
+        effects = []
+        events = []
+        row = state['symbols'].get(cid, {})
+        pos = row.get('position')
+        owned_positions = ([pos] if pos is not None else []) + [
+            state['retired_positions'][pid] for pid in row.get('detached_positions', ())
+        ]
+        position_unproved = market.get('position_known') is False or bool(row.get('native_conflicts'))
+        excess_cancel_status = None
+        excess_cancel_wait = None
+        for pos_side in ('LONG', 'SHORT'):
+            side_orders = [o for o in manual_orders if o.get('convergence_side') == pos_side]
+            risks = [order_risk(order) for order in side_orders]
+            over = 0 if position_unproved else sum(risk.reservation_qty for risk in risks) - needed_by_side[pos_side]
+            requests = self._plan_owned_cancellations(
+                state, side_orders, excess_qty=over, permitted=bool(perm.get('can_cancel')),
+                wall_time=wall_time, mono_time=mono_time,
+            )
+            effects.extend(requests)
+            if over > 0:
+                if not perm.get('can_cancel'):
+                    excess_cancel_status = self._convergence_deferred_status(perm)
+                    excess_cancel_wait = perm.get('wait_reason')
+                elif any(risk.send_uncertain for risk in risks) and not requests:
+                    excess_cancel_status = 'SEND_RESULT_UNKNOWN'
+                else:
+                    excess_cancel_status = 'CANCELLING_EXCESS_CLOSE'
+
+        contract_status = excess_cancel_status or 'CONVERGING'
+        contract_wait_reason = excess_cancel_wait
+        ticks = market.get('ticks') or ()
+        if position_unproved:
+            contract_status = 'DEFERRED_FACTS_INCOMPLETE'
+            contract_wait_reason = 'NATIVE_POSITION_CONFLICT' if row.get('native_conflicts') else 'POSITION_FACTS_UNAVAILABLE'
+        elif not perm.get('can_close', False) or not ticks:
+            contract_status = excess_cancel_status or self._convergence_deferred_status(perm)
+            contract_wait_reason = excess_cancel_wait or perm.get('wait_reason') or 'OUTSIDE_SESSION_OR_NO_QUOTE'
+        else:
+            for pos_side in ('LONG', 'SHORT'):
+                side_needed = needed_by_side[pos_side]
+                if side_needed <= 0:
+                    continue
+                side_orders = [o for o in manual_orders if o.get('convergence_side') == pos_side]
+                close_dir = 'SELL' if pos_side == 'LONG' else 'BUY'
+                desired, price_reason = self._manual_pending_close_price(market, pos_side, req.get('price_mode'))
+                if desired is None:
+                    contract_status = price_reason
+                    contract_wait_reason = price_reason
+                    continue
+                risks = [order_risk(order) for order in side_orders]
+                pending_qty = sum(risk.reservation_qty for risk in risks)
+                if pending_qty > side_needed:
+                    continue
+                uncertain = any(
+                    risk.reservation_qty and (risk.send_uncertain or risk.cancel_pending or risk.fact_conflict)
+                    for risk in risks
+                )
+                if any(external_may_cross(order, close_dir, desired) for order in ext_by_contract.get(cid, ())):
+                    contract_status = 'EXTERNAL_ORDER_PRICE_CONFLICT'
+                    contract_wait_reason = 'EXTERNAL_ORDER_PRICE_CONFLICT'
+                    continue
+                repricing = False
+                if perm.get('can_cancel', False) and perm.get('continuous_matching', False):
+                    for order in side_orders:
+                        if order.get('native_id') is None or order['broker_state'] != 'ALIVE':
+                            continue
+                        cur_px = Decimal(order['limit_price'])
+                        prop_px = Decimal(desired)
+                        worse = prop_px > cur_px if order['direction'] == 'BUY' else prop_px < cur_px
+                        if worse and (cancel_req := self.cancel(order, 'REPRICE', wall_time=wall_time, mono_time=mono_time)):
+                            effects.append(cancel_req)
+                            repricing = True
+                if repricing:
+                    contract_status = 'REPRICING'
+                    continue
+                needed = max(0, side_needed - pending_qty)
+                if needed <= 0:
+                    contract_status = 'SEND_RESULT_UNKNOWN' if uncertain else 'CONVERGING_FILL_PENDING'
+                    continue
+                budget_market = market | {'external_order_reservations': ext_by_contract.get(cid, ())}
+                budget = close_budget(
+                    market=budget_market, orders=state['orders'].values(), direction=pos_side,
+                    trading_day=state['trading_day'],
+                )
+                same_side = [p for p in owned_positions if p['direction'] == pos_side and p['owned']]
+                budget_fact_reason = None
+                try:
+                    if budget.separated:
+                        owner_buckets = {p['id']: self.position_buckets(state, p, cid) for p in same_side}
+                        free_today = budget.available('CLOSETODAY', owned_buckets={
+                            identity: lots['today'] for identity, lots in owner_buckets.items()
+                        })
+                        free_hist = budget.available('CLOSE', owned_buckets={
+                            identity: lots['historical'] for identity, lots in owner_buckets.items()
+                        })
+                    else:
+                        free_today = 0
+                        free_hist = budget.available('CLOSE', owned_buckets={p['id']: p['owned'] for p in same_side})
+                except TraderError as error:
+                    if error.code not in {'E_OWNERSHIP', 'E_FACT_BARRIER'}:
+                        raise
+                    budget_fact_reason = error.code
+                    free_today = free_hist = 0
+                if not (free_today or free_hist):
+                    contract_status = 'DEFERRED_FACTS_INCOMPLETE'
+                    contract_wait_reason = (
+                        budget_fact_reason
+                        or ('MISSING_TODAY_HIS_BUCKETS' if budget.buckets_incomplete else 'CLOSE_BUDGET_EXHAUSTED')
+                    )
+                    continue
+                min_qty = int(market.get('min_order_qty', 1))
+                max_qty = int(market.get('max_order_qty', 2_147_483_647))
+                offset = 'CLOSE' if free_hist else 'CLOSETODAY'
+                send_qty = min(needed, free_hist or free_today, max_qty)
+                if send_qty < min_qty:
+                    contract_status = 'DEFERRED_BELOW_MIN_QTY'
+                    contract_wait_reason = 'BELOW_MIN_ORDER_QTY'
+                    continue
+                send_req = self.new_convergence_order(
+                    state, cid, pos_side, market, send_qty, desired, offset,
+                    order_source='MANUAL_PENDING_CLOSE',
+                )
+                effects.append(send_req)
+                events.append({
+                    'event': 'CONVERGENCE_ACTION',
+                    'contract_id': cid,
+                    'action': 'MANUAL_CLOSE_PENDING_POSITION',
+                    'side': pos_side,
+                    'direction': send_req['direction'],
+                    'native_offset': offset,
+                    'quantity': send_qty,
+                    'limit_price': desired,
+                    'configured': True,
+                })
+        post_pending = contract_pending_summary(state['orders'].values(), cid)
+        status_payload = {
+            'configured': True,
+            'status': contract_status,
+            'wait_reason': contract_wait_reason,
+            'failure_count': 0,
+            **(qty_meta or {}),
+            'pending_open_long': post_pending['open_long'],
+            'pending_open_short': post_pending['open_short'],
+            'pending_close_long': post_pending['close_long'],
+            'pending_close_short': post_pending['close_short'],
+            **(perm_meta or {}),
+        }
+        return effects, status_payload, events
+
     def reconcile_stopped_convergence(
         self, state, configured_markets, unconfigured_markets, non_strategy_orders, *,
         wall_time=None, wall_iso=None, mono_time=None,
@@ -246,17 +484,32 @@ class ControllerConvergenceMixin:
             cid = market['contract_id']
             perm_by_cid[cid] = market.get('market_permission') or infer_offline_market_permission(
                 market, wall_iso, clock_unverified=bool(state.get('clock_recovery_required')))
+        ext_by_contract = {}
+        for item in (non_strategy_orders or ()):
+            ext_by_contract.setdefault(item['contract_id'], []).append(item)
         for cid, perm in perm_by_cid.items():
+            manual_req = (
+                self._startup_pending_manual_close(state, cid)
+                if self._startup_evidence_pending(state, cid) else None
+            )
             orders = [
                 order for order in state['orders'].values()
                 if order.get('convergence_order') and order['contract_id'] == cid
                 and not execution_resolved(order)
+                and not (manual_req is not None and order.get('order_source') == 'MANUAL_PENDING_CLOSE')
             ]
             effects.extend(self._plan_owned_cancellations(
                 state, orders, excess_qty=sum(order_risk(order).reservation_qty for order in orders),
                 permitted=bool(perm.get('can_cancel')), wall_time=wall_time, mono_time=mono_time,
                 reason='USER_STOPPED',
             ))
+        for cid, market in sorted((configured_markets or {}).items()):
+            if self._startup_evidence_pending(state, cid) and self._startup_pending_manual_close(state, cid) is not None:
+                manual_res = self._plan_pending_manual_close_for_contract(
+                    state, cid, market, perm_by_cid[cid], ext_by_contract, wall_time, mono_time,
+                )
+                if manual_res is not None:
+                    effects.extend(manual_res[0])
         return effects
 
     def plan_convergence(self, state, configured_markets, unconfigured_markets, non_strategy_orders, wall_time,
@@ -291,10 +544,22 @@ class ControllerConvergenceMixin:
             cid = item['contract_id']
             ext_by_contract.setdefault(cid, []).append(item)
 
-        # Cancel non-strategy active orders only when market permission permits cancelling.
+        # Cancel non-strategy active orders only when market permission permits cancelling
+        # and the contract's facts and startup recovery are verified (or explicitly authorized).
         for cid in sorted(ext_by_contract):
             perm = perm_by_cid.get(cid)
             if perm is None or not perm.get('can_cancel', False):
+                continue
+            mkt = market_by_cid.get(cid) or {}
+            sym_row = state['symbols'].get(cid, {})
+            if mkt.get('position_known') is False or sym_row.get('native_conflicts'):
+                continue
+            if (
+                cid in market_by_cid
+                and cid in state['symbols']
+                and self._startup_evidence_pending(state, cid)
+                and not self._startup_authorized_sides(state, cid)
+            ):
                 continue
             for ext_order in ext_by_contract[cid]:
                 req = self._cancel_non_strategy_order(
@@ -344,6 +609,12 @@ class ControllerConvergenceMixin:
                 p['owned'] for p in owned_positions if p['direction'] == 'LONG')))
             conv_excess_short = min(excess_short, max(0, actual_short - pending_summary['open_short'] - sum(
                 p['owned'] for p in owned_positions if p['direction'] == 'SHORT')))
+            auth_sides = self._startup_authorized_sides(state, cid) if is_configured else set()
+            if is_configured and self._startup_evidence_pending(state, cid) and auth_sides:
+                if 'LONG' not in auth_sides:
+                    conv_excess_long = 0
+                if 'SHORT' not in auth_sides:
+                    conv_excess_short = 0
             has_ext = cid in ext_by_contract
             perm_meta = {
                 'market_phase': perm.get('market_phase'),
@@ -421,7 +692,58 @@ class ControllerConvergenceMixin:
                 })
                 continue
 
+            if is_configured and self._startup_evidence_pending(state, cid) and not auth_sides:
+                manual_res = self._plan_pending_manual_close_for_contract(
+                    state, cid, market, perm, ext_by_contract, wall_time, mono_time,
+                    qty_meta=qty_meta, perm_meta=perm_meta,
+                )
+                if manual_res is not None:
+                    manual_effects, manual_status, manual_events = manual_res
+                    effects.extend(manual_effects)
+                    events.extend(manual_events)
+                    statuses[cid] = manual_status
+                    continue
+                rec = self._startup_recovery_entry(state, cid)
+                pend_reasons = rec.get('pending_reasons') or ()
+                pend_reason = pend_reasons[0] if pend_reasons else (rec.get('reason') or 'STARTUP_EVIDENCE_PENDING')
+                statuses[cid] = {
+                    'configured': True,
+                    'status': 'DEFERRED_STARTUP_EVIDENCE_PENDING',
+                    'wait_reason': pend_reason,
+                    'failure_count': 0,
+                    **qty_meta,
+                    **perm_meta,
+                }
+                events.append({
+                    'event': 'CONVERGENCE_DEFERRED',
+                    'contract_id': cid,
+                    'reason': pend_reason,
+                    'excess_long': excess_long,
+                    'excess_short': excess_short,
+                })
+                continue
+
             if conv_excess_long == 0 and conv_excess_short == 0 and not has_ext:
+                if (
+                    is_configured
+                    and self._startup_evidence_pending(state, cid)
+                    and (excess_long > 0 or excess_short > 0)
+                    and not conv_orders
+                    and not pending_summary['close_long']
+                    and not pending_summary['close_short']
+                ):
+                    rec = self._startup_recovery_entry(state, cid)
+                    pend_reasons = rec.get('pending_reasons') or ()
+                    pend_reason = pend_reasons[0] if pend_reasons else (rec.get('reason') or 'STARTUP_EVIDENCE_PENDING')
+                    statuses[cid] = {
+                        'configured': True,
+                        'status': 'DEFERRED_STARTUP_EVIDENCE_PENDING',
+                        'wait_reason': pend_reason,
+                        'failure_count': 0,
+                        **qty_meta,
+                        **perm_meta,
+                    }
+                    continue
                 if excess_cancel_status is not None:
                     st_name = excess_cancel_status
                     st_wait = excess_cancel_wait

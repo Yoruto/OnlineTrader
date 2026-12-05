@@ -225,7 +225,12 @@ def extract_raw_bar_rows(tail: Any) -> list[tuple[Any, Any, Any, Any, Any]]:
             )
         except (KeyError, AttributeError, TypeError):
             pass
-    records = tail.to_dict('records')
+    if hasattr(tail, 'to_dict'):
+        records = tail.to_dict('records')
+    elif hasattr(tail, 'iloc') and isinstance(tail.iloc, (list, tuple)):
+        records = [row for row in tail.iloc if isinstance(row, dict)]
+    else:
+        records = tail.to_dict('records')
     return [
         (row.get('datetime'), row.get('open'), row.get('high'), row.get('low'), row.get('close')) for row in records
     ]

@@ -14,13 +14,23 @@ from decimal import Decimal
 from online_trader.domain.values import decimal_text
 from online_trader.dsv_core.entry_rules import geometry_limit, trigger_prices
 from online_trader.dsv_core.transition import price_value, protect
+from online_trader.gateway.native_days import (
+    ATTRIBUTION_CONFIRMED_OTHER_DAY,
+    ATTRIBUTION_CONFIRMED_TODAY,
+    ATTRIBUTION_UNCONFIRMED,
+    classify_trading_day_attribution,
+)
 
 
 _BEIJING = timezone(timedelta(hours=8))
 
-TRADE_ATTRIBUTION_CONFIRMED_TODAY = 'CONFIRMED_TODAY'
-TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY = 'CONFIRMED_OTHER_DAY'
-TRADE_ATTRIBUTION_UNCONFIRMED = 'UNCONFIRMED'
+TRADE_ATTRIBUTION_CONFIRMED_TODAY = ATTRIBUTION_CONFIRMED_TODAY
+TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY = ATTRIBUTION_CONFIRMED_OTHER_DAY
+TRADE_ATTRIBUTION_UNCONFIRMED = ATTRIBUTION_UNCONFIRMED
+
+STARTUP_VERDICT_PROVED = 'PROVED'
+STARTUP_VERDICT_UNPROVED = 'UNPROVED'
+STARTUP_VERDICT_EVIDENCE_PENDING = 'EVIDENCE_PENDING'
 
 
 def _utc(value):
@@ -76,45 +86,34 @@ def _classify_trading_day_attribution(
     *,
     item_trading_day: str | None,
     trading_day: str,
-    parsed_windows: list[tuple[datetime, datetime]],
+    parsed_windows: list[tuple[datetime, datetime]] | list[dict],
+    calendar=None,
+    contract_id: str = '',
 ) -> str:
     """Classify an event into CONFIRMED_TODAY, CONFIRMED_OTHER_DAY, or UNCONFIRMED."""
-    target_day = str(trading_day).strip()
-    try:
-        td = date.fromisoformat(target_day)
-    except ValueError:
-        return TRADE_ATTRIBUTION_UNCONFIRMED
-    if item_trading_day is not None and str(item_trading_day).strip():
-        item_day = str(item_trading_day).strip()
-        try:
-            date.fromisoformat(item_day)
-        except ValueError:
-            return TRADE_ATTRIBUTION_UNCONFIRMED
-        return TRADE_ATTRIBUTION_CONFIRMED_TODAY if item_day == target_day else TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
-    if dt is None:
-        return TRADE_ATTRIBUTION_UNCONFIRMED
-    if parsed_windows:
-        if any(open_dt <= dt < close_dt for open_dt, close_dt in parsed_windows):
-            return TRADE_ATTRIBUTION_CONFIRMED_TODAY
-        return TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
-    civil = dt.astimezone(_BEIJING)
-    cdate = civil.date()
-    if cdate > td:
-        return TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
-    if cdate == td:
-        # Same Beijing date: night tail (00:00-02:59) and day session (08:30-16:00) belong to td;
-        # evening session (>= 20:00) on td belongs to the NEXT trading day.
-        return TRADE_ATTRIBUTION_CONFIRMED_TODAY if civil.hour < 20 else TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
-    if td.weekday() == 0:
-        # Monday trading day: Friday evening (>= 20:00) and Saturday post-midnight night tail (< 03:00).
-        if cdate == td - timedelta(days=3) and civil.hour >= 20:
-            return TRADE_ATTRIBUTION_CONFIRMED_TODAY
-        if cdate == td - timedelta(days=2) and civil.hour < 3:
-            return TRADE_ATTRIBUTION_CONFIRMED_TODAY
-        return TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
-    if cdate == td - timedelta(days=1) and civil.hour >= 20:
-        return TRADE_ATTRIBUTION_CONFIRMED_TODAY
-    return TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY
+    session_windows: list[dict] = []
+    for item in (parsed_windows or ()):
+        if isinstance(item, dict):
+            session_windows.append(item)
+        elif isinstance(item, tuple) and len(item) >= 2:
+            o_dt, c_dt = item[0], item[1]
+            is_open = bool(item[2]) if len(item) >= 3 else False
+            if isinstance(o_dt, datetime) and isinstance(c_dt, datetime):
+                session_windows.append({
+                    'trading_day': str(trading_day),
+                    'open_utc': o_dt,
+                    'close_utc': c_dt,
+                    'is_opening_session': is_open,
+                })
+    attribution, _reason = classify_trading_day_attribution(
+        calendar,
+        contract_id,
+        target_trading_day=str(trading_day),
+        timestamp_utc=dt,
+        item_trading_day=item_trading_day,
+        session_windows=session_windows or None,
+    )
+    return attribution
 
 
 def _belongs_to_trading_day(
@@ -122,7 +121,9 @@ def _belongs_to_trading_day(
     *,
     item_trading_day: str | None,
     trading_day: str,
-    parsed_windows: list[tuple[datetime, datetime]],
+    parsed_windows: list[tuple[datetime, datetime]] | list[dict],
+    calendar=None,
+    contract_id: str = '',
 ) -> bool:
     """Return True if ``dt`` is confirmed to belong to ``trading_day``."""
     return (
@@ -131,6 +132,8 @@ def _belongs_to_trading_day(
             item_trading_day=item_trading_day,
             trading_day=trading_day,
             parsed_windows=parsed_windows,
+            calendar=calendar,
+            contract_id=contract_id,
         )
         == TRADE_ATTRIBUTION_CONFIRMED_TODAY
     )
@@ -318,6 +321,8 @@ def infer_startup_symbol_state(
     minute_bars: list[dict] | None = None,
     has_prior_day_force_close: bool = True,
     session_windows: list[dict] | None = None,
+    calendar=None,
+    evidence: dict | None = None,
 ) -> dict:
     """Strictly infer startup target & protection baseline for one configured contract."""
     actual_long = int(market.get('long_qty') or 0)
@@ -327,14 +332,7 @@ def infer_startup_symbol_state(
     short_today = int(market.get('short_today', actual_short))
     short_hist = int(market.get('short_historical', 0))
 
-    parsed_windows: list[tuple[datetime, datetime]] = []
-    for win in (session_windows or ()):
-        if win.get('trading_day') and str(win['trading_day']) != str(trading_day):
-            continue
-        o_dt = _utc(win.get('open_utc'))
-        c_dt = _utc(win.get('close_utc'))
-        if o_dt is not None and c_dt is not None and o_dt < c_dt:
-            parsed_windows.append((o_dt, c_dt))
+    raw_windows = list(session_windows or ())
 
     normalized_bars = []
     for raw in (minute_bars or ()):
@@ -345,12 +343,23 @@ def infer_startup_symbol_state(
             continue
         if t is None or min(o, h, l, c) <= 0 or l > h:
             continue
-        if not _belongs_to_trading_day(
-            t,
-            item_trading_day=raw.get('trading_day'),
-            trading_day=trading_day,
-            parsed_windows=parsed_windows,
-        ):
+        raw_attr = raw.get('attribution')
+        if raw_attr in {
+            TRADE_ATTRIBUTION_CONFIRMED_TODAY,
+            TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY,
+            TRADE_ATTRIBUTION_UNCONFIRMED,
+        }:
+            bar_attr = raw_attr
+        else:
+            bar_attr = _classify_trading_day_attribution(
+                t,
+                item_trading_day=raw.get('trading_day'),
+                trading_day=trading_day,
+                parsed_windows=raw_windows,
+                calendar=calendar,
+                contract_id=contract_id,
+            )
+        if bar_attr != TRADE_ATTRIBUTION_CONFIRMED_TODAY:
             continue
         normalized_bars.append({'time': t, 'open': o, 'high': h, 'low': l, 'close': c,
                                 'bar_id': raw.get('bar_id')})
@@ -369,12 +378,22 @@ def infer_startup_symbol_state(
         if qty <= 0 or price_value(tr.get('price')) is None:
             continue
         t = _trade_time_utc(tr)
-        attribution = _classify_trading_day_attribution(
-            t,
-            item_trading_day=tr.get('trading_day'),
-            trading_day=trading_day,
-            parsed_windows=parsed_windows,
-        )
+        tr_attr = tr.get('attribution')
+        if tr_attr in {
+            TRADE_ATTRIBUTION_CONFIRMED_TODAY,
+            TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY,
+            TRADE_ATTRIBUTION_UNCONFIRMED,
+        }:
+            attribution = tr_attr
+        else:
+            attribution = _classify_trading_day_attribution(
+                t,
+                item_trading_day=tr.get('trading_day'),
+                trading_day=trading_day,
+                parsed_windows=raw_windows,
+                calendar=calendar,
+                contract_id=contract_id,
+            )
         if attribution == TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY:
             continue
         trade_record = {
@@ -397,6 +416,7 @@ def infer_startup_symbol_state(
                 'price': decimal_text(trade_record['price']),
                 'source_time_ns': tr.get('source_time_ns'),
                 'attribution': TRADE_ATTRIBUTION_UNCONFIRMED,
+                'attribution_reason': tr.get('attribution_reason'),
             })
             continue
         parsed_trades.append(trade_record)
@@ -495,10 +515,27 @@ def infer_startup_symbol_state(
     if max_stops > 0 and stop_offset > 0 and net_loss >= stop_offset * max_stops:
         day_stop = True
         day_stop_reason = day_stop_reason or 'NET_LOSS_STOP'
+
+    pending_reasons: list[str] = []
+    if market.get('position_known') is False:
+        pending_reasons.append('POSITION_FACTS_UNAVAILABLE')
+    has_actual_pos = (
+        actual_long > 0 or actual_short > 0 or long_today > 0 or short_today > 0 or long_hist > 0 or short_hist > 0
+    )
+    needs_kline_evidence = has_actual_pos or bool(parsed_trades) or bool(unconfirmed_trades)
+    if isinstance(evidence, dict):
+        if evidence.get('snapshot_complete') is False:
+            pending_reasons.append('BROKER_SNAPSHOT_INCOMPLETE')
+        if evidence.get('calendar_complete') is False:
+            pending_reasons.append('CALENDAR_INCOMPLETE')
+        if evidence.get('kline_read_error'):
+            pending_reasons.append('KLINE_READ_ERROR')
+        if evidence.get('kline_serial_ready') is False and needs_kline_evidence:
+            pending_reasons.append('KLINE_NOT_READY')
+        if evidence.get('kline_buffer_truncated') is True and (has_actual_pos or bool(parsed_trades)):
+            pending_reasons.append('KLINE_BUFFER_TRUNCATED')
     if unconfirmed_trades:
-        # Unconfirmed fill attribution blocks new entries without clearing proved position protection.
-        day_stop = True
-        day_stop_reason = day_stop_reason or 'UNCONFIRMED_TRADE_ATTRIBUTION'
+        pending_reasons.append('UNCONFIRMED_TRADE_ATTRIBUTION')
 
     base_summary = {
         'contract_id': contract_id,
@@ -517,20 +554,28 @@ def infer_startup_symbol_state(
         'unconfirmed_trade_count': len(unconfirmed_trades),
         'unconfirmed_trades': unconfirmed_trades,
         'proved_position': None,
+        'pending_reasons': pending_reasons,
+        'evidence_complete': not pending_reasons,
     }
+
+    if pending_reasons:
+        return base_summary | {
+            'verdict': STARTUP_VERDICT_EVIDENCE_PENDING,
+            'reason': pending_reasons[0],
+        }
 
     if actual_long == 0 and actual_short == 0:
         reason = 'FLAT_DAY_STOP_RECONSTRUCTED' if day_stop else 'FLAT_BASELINE'
-        return base_summary | {'reason': reason}
+        return base_summary | {'verdict': STARTUP_VERDICT_PROVED, 'reason': reason}
 
     # Only a realized take-profit day stop implies no further position should be retained;
     # reaching DAILY_TARGET_LIMIT or NET_LOSS_STOP blocks NEW entries without forcing
     # liquidation of an already strategy-proved open position.
     if profit_day_stop:
-        return base_summary | {'reason': 'DAY_STOP_ACTIVE'}
+        return base_summary | {'verdict': STARTUP_VERDICT_UNPROVED, 'reason': 'DAY_STOP_ACTIVE'}
 
     if has_prior_day_force_close and long_today == 0 and short_today == 0 and (long_hist > 0 or short_hist > 0):
-        return base_summary | {'reason': 'UNPROVED_OVERNIGHT_POSITION'}
+        return base_summary | {'verdict': STARTUP_VERDICT_UNPROVED, 'reason': 'UNPROVED_OVERNIGHT_POSITION'}
 
     # Evaluate today positions per side.
     long_qty_proved, long_meta, long_reason = _evaluate_side_plan_b(
@@ -548,13 +593,14 @@ def infer_startup_symbol_state(
             base_summary['day_stop_reason'] = meta.get('exit_reason') or 'PROTECT_EXIT'
 
     if long_qty_proved > 0 and short_qty_proved > 0:
-        return base_summary | {'reason': 'UNPROVED_TWO_SIDED_POSITION'}
+        return base_summary | {'verdict': STARTUP_VERDICT_UNPROVED, 'reason': 'UNPROVED_TWO_SIDED_POSITION'}
 
     if long_qty_proved > 0:
         reason = 'PROVED_OPEN_MATCH' if actual_long == long_qty_proved and actual_short == 0 else 'PROVED_PARTIAL_RETAIN'
         if actual_short > 0:
             reason = 'PROVED_ONE_SIDE_OPPOSITE_TO_FLATTEN'
         return base_summary | {
+            'verdict': STARTUP_VERDICT_PROVED,
             'target_long': long_qty_proved,
             'proved_position': long_meta,
             'reason': reason,
@@ -565,6 +611,7 @@ def infer_startup_symbol_state(
         if actual_long > 0:
             reason = 'PROVED_ONE_SIDE_OPPOSITE_TO_FLATTEN'
         return base_summary | {
+            'verdict': STARTUP_VERDICT_PROVED,
             'target_short': short_qty_proved,
             'proved_position': short_meta,
             'reason': reason,
@@ -577,4 +624,4 @@ def infer_startup_symbol_state(
         reason = short_reason
     else:
         reason = 'UNPROVED_OVERNIGHT_POSITION'
-    return base_summary | {'reason': reason}
+    return base_summary | {'verdict': STARTUP_VERDICT_UNPROVED, 'reason': reason}

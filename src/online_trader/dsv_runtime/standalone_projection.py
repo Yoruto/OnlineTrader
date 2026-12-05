@@ -321,6 +321,7 @@ def workbench_view(
     symbol_health_map = (market_health or {}).get('symbols') or {}
     feed_health_status = (market_health or {}).get('status')
     startup_inference = snapshot.get('startup_inference') or {}
+    startup_recovery = snapshot.get('startup_recovery') or {}
     convergence_status = snapshot.get('convergence_status') or {}
     markets, cycles, orders, trades, external_positions, account_positions = [], [], [], [], [], []
     seen_trade_positions = set()
@@ -350,11 +351,22 @@ def workbench_view(
         pending = contract_pending_summary(all_snapshot_orders, contract)
         conv = convergence_status.get(contract) or {}
         inf = startup_inference.get(contract) or {}
+        rec = startup_recovery.get(contract) or {}
+        startup_verdict = rec.get('status') or inf.get('verdict')
+        pending_reasons = list(rec.get('pending_reasons') or inf.get('pending_reasons') or ())
+        unconfirmed_cnt = int(rec.get('unconfirmed_trade_count', inf.get('unconfirmed_trade_count', 0)) or 0)
+        auth_conv = bool(rec.get('authorized_convergence_to_zero'))
+        manual_close_pending = bool(rec.get('manual_close_request'))
         perm = market.get('market_permission') or {}
         if conv.get('status'):
             conv_state = conv['status']
         elif market.get('position_known') is False:
             conv_state = 'DEFERRED_FACTS_INCOMPLETE'
+        elif startup_verdict == 'EVIDENCE_PENDING' and not auth_conv:
+            if manual_close_pending and (pending['close_long'] or pending['close_short']):
+                conv_state = 'CONVERGING_FILL_PENDING'
+            else:
+                conv_state = 'DEFERRED_STARTUP_EVIDENCE_PENDING'
         elif actual_long == target_long and actual_short == target_short and pending['total_pending'] == 0:
             conv_state = 'ALIGNED'
         elif not snapshot['running']:
@@ -366,7 +378,9 @@ def workbench_view(
         else:
             conv_state = 'CONVERGING'
         conv_wait_reason = conv.get('wait_reason') or (
-            perm.get('wait_reason') if (excess_long or excess_short or deficit_long or deficit_short) else None
+            (pending_reasons[0] if pending_reasons else 'STARTUP_EVIDENCE_PENDING')
+            if conv_state == 'DEFERRED_STARTUP_EVIDENCE_PENDING'
+            else (perm.get('wait_reason') if (excess_long or excess_short or deficit_long or deficit_short) else None)
         )
         market_phase = conv.get('market_phase') or perm.get('market_phase')
         evidence_state = conv.get('evidence_state') or perm.get('evidence_state')
@@ -391,7 +405,12 @@ def workbench_view(
             'failure_count': int(conv.get('failure_count') or 0),
             'market_phase': market_phase,
             'evidence_state': evidence_state,
-            'startup_reason': inf.get('reason'),
+            'startup_reason': rec.get('reason') or inf.get('reason'),
+            'startup_verdict': startup_verdict,
+            'startup_pending_reasons': pending_reasons,
+            'unconfirmed_trade_count': unconfirmed_cnt,
+            'authorized_convergence_to_zero': auth_conv,
+            'manual_close_pending': manual_close_pending,
             'market_session_active': market.get('market_session_active', True),
         })
         if actual_long or actual_short:
@@ -675,9 +694,29 @@ def workbench_view(
     owner_fault_detail = snapshot.get('owner_fault_detail')
     has_sync_isolation = bool(snapshot.get('sync_pending_by_contract'))
     cross_day_review = cross_day_unresolved_orders(snapshot)
+    startup_evidence_pending = [
+        {
+            'contract_id': item['contract_id'],
+            'pending_reasons': list(item.get('startup_pending_reasons') or ()),
+            'unconfirmed_trade_count': int(item.get('unconfirmed_trade_count') or 0),
+            'actual_long': int(item.get('actual_long') or 0),
+            'actual_short': int(item.get('actual_short') or 0),
+            'authorized_convergence_to_zero': bool(item.get('authorized_convergence_to_zero')),
+            'manual_close_pending': bool(item.get('manual_close_pending')),
+        }
+        for item in account_positions
+        if item.get('configured') and item.get('startup_verdict') == 'EVIDENCE_PENDING'
+    ]
     blocks = []
     if not synchronized or has_sync_isolation:
         blocks.append({'reason_code': 'BROKER_FACTS_INCOMPLETE', 'active': True})
+    if startup_evidence_pending:
+        pending_cids = '、'.join(item['contract_id'] for item in startup_evidence_pending)
+        blocks.append({
+            'reason_code': 'STARTUP_EVIDENCE_PENDING',
+            'active': True,
+            'detail': f'以下合约启动证据待核对（已单合约隔离，其余正常合约不受影响）：{pending_cids}',
+        })
     if cross_day_review:
         contracts_str = '、'.join(sorted({item['contract_id'] for item in cross_day_review}))
         blocks.append({
@@ -721,6 +760,7 @@ def workbench_view(
                        'account_positions': account_positions,
                        'non_strategy_orders_count': len(snapshot.get('convergence_cancels') or {}),
                        'cross_day_manual_review': cross_day_review,
+                       'startup_evidence_pending': startup_evidence_pending,
                        'reconciliation_probe': reconciliation_probe,
                        'pending_transactions': 0},
         'markets': markets, 'cycles': cycles, 'orders': orders, 'trades': trades,

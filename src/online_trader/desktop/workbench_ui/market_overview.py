@@ -204,7 +204,11 @@ class MarketOverview:
             if is_standalone and acc is not None:
                 al, as_ = int(acc.get('actual_long') or 0), int(acc.get('actual_short') or 0)
                 tl, ts = int(acc.get('target_long') or 0), int(acc.get('target_short') or 0)
-                if al == tl and as_ == ts:
+                if acc.get('startup_verdict') == 'EVIDENCE_PENDING' and not acc.get('authorized_convergence_to_zero'):
+                    act_parts = ([f'实多 {al}'] if al else []) + ([f'实空 {as_}'] if as_ else [])
+                    act_txt = ' / '.join(act_parts) or ('0' if available or previous_snapshot else '—')
+                    position = f'{act_txt} · 待核对'
+                elif al == tl and as_ == ts:
                     parts = ([f'多 {tl}'] if tl else []) + ([f'空 {ts}'] if ts else [])
                     position = ' / '.join(parts) or ('0' if available or previous_snapshot else '—')
                 else:
@@ -230,7 +234,15 @@ class MarketOverview:
                 if is_standalone and acc:
                     conv_wait = acc.get('wait_reason') or quote.get('convergence_wait_reason')
                     conv_state = acc.get('status') or quote.get('convergence_status')
-                    if authority == 'ARMED' and (
+                    if acc.get('startup_verdict') == 'EVIDENCE_PENDING' and not acc.get('authorized_convergence_to_zero'):
+                        pend_labels = [
+                            self._format_reason(item)
+                            for item in (acc.get('startup_pending_reasons') or ())
+                            if item
+                        ]
+                        pend_summary = '；'.join(pend_labels) if pend_labels else '启动证据尚未完整'
+                        explanation.insert(0, f'启动证据待核对（{pend_summary}）；已单合约隔离，不影响其他正常合约')
+                    elif authority == 'ARMED' and (
                         acc.get('excess_long')
                         or acc.get('excess_short')
                         or str(conv_state or '').startswith('DEFERRED_')
@@ -255,6 +267,25 @@ class MarketOverview:
                 )
             elif any(cycle.get('exit_pending') for cycle in owned) or report.get('state') == 'PENDING':
                 status = '平仓待确认'
+            elif (
+                is_standalone
+                and acc is not None
+                and acc.get('startup_verdict') == 'EVIDENCE_PENDING'
+                and not acc.get('authorized_convergence_to_zero')
+            ):
+                conv_state = acc.get('status') or quote.get('convergence_status')
+                conv_wait = acc.get('wait_reason') or quote.get('convergence_wait_reason')
+                if acc.get('manual_close_pending') and conv_state in {
+                    'CONVERGING',
+                    'CONVERGING_FILL_PENDING',
+                    'REPRICING',
+                    'CANCELLING_EXCESS_CLOSE',
+                    'SEND_RESULT_UNKNOWN',
+                    'EXTERNAL_ORDER_PRICE_CONFLICT',
+                }:
+                    status = convergence_status_label(conv_state, conv_wait, configured=True)
+                else:
+                    status = '证据待核对'
             elif 'CONVERGENCE_FLATTEN_PENDING' in reasons or (
                 is_standalone and acc and (acc.get('excess_long') or acc.get('excess_short')) and authority == 'ARMED'
             ):

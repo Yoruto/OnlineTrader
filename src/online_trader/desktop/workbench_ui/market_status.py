@@ -86,6 +86,7 @@ CONVERGENCE_WAIT_MESSAGES = {
     'DEFERRED_TRANSIENT_RETRY_BACKOFF': '柜台临时状态或流控退避中，稍后自动重试',
     'DEFERRED_NO_TRADING_PERMISSION': '账号缺少该合约交易权限，已暂停自动报单',
     'DEFERRED_STRUCTURAL_REJECTION': '柜台拒单条件未变化，等待持仓/挂单或盘口变化后重试',
+    'DEFERRED_STARTUP_EVIDENCE_PENDING': '启动证据待核对，暂缓自动收敛（不影响其他正常合约）',
     'WAITING_NON_STRATEGY_CANCEL': '正在撤销非策略活动挂单',
 }
 
@@ -130,6 +131,8 @@ def convergence_status_label(conv_state: str | None, wait_reason: str | None, *,
         return '无权限阻断'
     if code == 'DEFERRED_STRUCTURAL_REJECTION':
         return '拒单待核对'
+    if code == 'DEFERRED_STARTUP_EVIDENCE_PENDING':
+        return '证据待核对'
     if code == 'DEFERRED_TRANSIENT_RETRY_BACKOFF':
         return '退避重报中'
     if code == 'DEFERRED_STATUS_UNKNOWN' or wait_reason == 'DEFERRED_STATUS_UNKNOWN':

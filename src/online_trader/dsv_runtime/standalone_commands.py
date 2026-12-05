@@ -6,7 +6,7 @@ Replacement/offline protocol to the product UI.
 
 from online_trader.configuration.dsv import DsvProfile, MAX_SYMBOLS
 from online_trader.configuration.offsets import dsv_startup_profile
-from online_trader.domain.values import identifier, sequence
+from online_trader.domain.values import identifier, quantity, sequence
 from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.errors import TraderError
 
@@ -179,9 +179,65 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
         return result
     if operation == 'REQUEST_RECONCILIATION':
         _account_scope(scope)
-        allowed_params = {'requested_scope', 'position_cycle_id', 'clock_recovery_id', 'cross_day_manual_resolve'}
+        allowed_params = {
+            'requested_scope', 'position_cycle_id', 'clock_recovery_id',
+            'cross_day_manual_resolve', 'startup_recovery_refresh', 'startup_pending_dispose',
+        }
         if set(parameters) - allowed_params:
             raise TraderError('E_AUTH', 'Legacy evidence import is not a target-owner reconciliation command')
+        startup_refresh = parameters.get('startup_recovery_refresh')
+        if startup_refresh is not None:
+            if type(startup_refresh) is not dict:
+                raise TraderError('E_SCHEMA', 'Startup recovery refresh requires an object payload')
+            if set(startup_refresh) - {'contract_ids'}:
+                raise TraderError('E_SCHEMA', 'Startup recovery refresh contains unexpected fields')
+            raw_cids = startup_refresh.get('contract_ids')
+            cids: list[str] = []
+            if raw_cids is not None:
+                if type(raw_cids) is not list or len(set(raw_cids)) != len(raw_cids):
+                    raise TraderError('E_SCHEMA', 'Startup recovery refresh requires unique contract_ids')
+                cids = [identifier(cid) for cid in raw_cids]
+            return common | {'action': 'REFRESH_STARTUP_EVIDENCE', 'contract_ids': cids}
+        pending_dispose = parameters.get('startup_pending_dispose')
+        if pending_dispose is not None:
+            if type(pending_dispose) is not dict:
+                raise TraderError('E_SCHEMA', 'Startup pending disposal requires an object payload')
+            allowed_dispose_keys = {
+                'contract_id', 'mode', 'side', 'expected_long_qty', 'expected_short_qty',
+                'quantity', 'price_mode', 'operator_confirmed',
+            }
+            if set(pending_dispose) - allowed_dispose_keys:
+                raise TraderError('E_SCHEMA', 'Startup pending disposal contains unexpected fields')
+            cid = identifier(pending_dispose.get('contract_id'))
+            if cid not in snapshot.get('symbols', {}):
+                raise TraderError('E_SCOPE', f'Contract {cid} is not in current strategy scope')
+            mode = pending_dispose.get('mode')
+            if mode not in {'MANUAL_CLOSE', 'AUTHORIZE_CONVERGENCE'}:
+                raise TraderError('E_DSV_COMMAND', 'Startup pending disposal requires a valid mode')
+            side = pending_dispose.get('side')
+            if side not in {'LONG', 'SHORT', 'BOTH'}:
+                raise TraderError('E_DSV_COMMAND', 'Startup pending disposal requires LONG, SHORT, or BOTH')
+            exp_long = quantity(pending_dispose.get('expected_long_qty'))
+            exp_short = quantity(pending_dispose.get('expected_short_qty'))
+            if exp_long + exp_short <= 0:
+                raise TraderError('E_DSV_OWNERSHIP', 'Startup pending disposal requires non-zero broker holdings')
+            if pending_dispose.get('operator_confirmed') is not True:
+                raise TraderError('E_SCHEMA', 'Startup pending disposal requires operator_confirmed=true')
+            raw_qty = pending_dispose.get('quantity')
+            close_qty = None if raw_qty is None else quantity(raw_qty, positive=True)
+            if mode == 'AUTHORIZE_CONVERGENCE' and close_qty is not None:
+                raise TraderError('E_SCHEMA', 'Authorize convergence does not accept partial quantity')
+            return common | {
+                'action': 'DISPOSE_STARTUP_PENDING_POSITION',
+                'contract_id': cid,
+                'mode': mode,
+                'side': side,
+                'expected_long_qty': exp_long,
+                'expected_short_qty': exp_short,
+                'quantity': close_qty,
+                'price_mode': _price_mode(pending_dispose),
+                'operator_confirmed': True,
+            }
         manual_resolve = parameters.get('cross_day_manual_resolve')
         if manual_resolve is not None:
             if type(manual_resolve) is not dict:

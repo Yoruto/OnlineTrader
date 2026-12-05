@@ -170,9 +170,32 @@ class TradingCalendar:
     def calendar_version(self):
         return self._calendar_version
 
+    @property
+    def is_complete(self) -> bool:
+        return bool(self._complete)
+
     def to_record(self):
         """Return a detached record; callers cannot alter validated coverage."""
         return strict_loads(self._record_bytes)
+
+    def contract_sessions(self, contract_id: str) -> tuple[dict, ...] | None:
+        """Return detached session records for ``contract_id``, or None if absent."""
+        sessions = self._scope(contract_id)
+        if sessions is None:
+            return None
+        return tuple(period.record() for period in sessions)
+
+    def day_minute_span(self, contract_id: str, trading_day: str) -> int | None:
+        """Return total scheduled trading minutes for ``(contract_id, trading_day)``."""
+        if not self._complete:
+            return None
+        sessions = self._scope(contract_id)
+        if not sessions:
+            return None
+        day_sessions = [period for period in sessions if period.trading_day == trading_day]
+        if not day_sessions:
+            return None
+        return sum((int((period.end - period.start).total_seconds()) + 59) // 60 for period in day_sessions)
 
     def session_times(self, contract_id, trading_day):
         """Return the recorded UTC intervals for one cabinet day."""

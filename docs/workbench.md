@@ -43,7 +43,7 @@ Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Tradi
   - 当客户端处于 `STALE` / `SYNCHRONIZING`（界面未更新/正在重连）时，阻止开新仓、启动策略、修改参数等依赖最新完整快照的操作；
   - 若已有目标归属基线且未断连/存储故障（`E_STORAGE`），仍放行降风险操作（停策略、暂停开仓、撤单、人工平仓、全平并停止、重新核对），由 Owner 按最新实态裁决；
   - 客户端不得把界面投影过期误判为“Owner 行情滞后”；仅当 Owner 明确返回 Standalone 的 `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>`（或 Legacy 路径的 `DSV_QUOTE_AGE_EXCEEDED`）时显示行情滞后或断流提示。
-- **四档故障与核对引导**：明确区分自动同步（无需操作）、跨交易日未结异常委托（`CROSS_DAY_MANUAL_REVIEW_REQUIRED`，禁用常规核对并引导查看异常委托执行跨日人工处置）、持久 Owner/时钟故障（显示具体原因与“重新核对”，主动核对后台异步执行不阻塞交易循环）、本机 `UNKNOWN` 委托（保留占量责任、引导查看委托而不诱导重发）、反向外部挂单阻塞保护平仓（`EXTERNAL_ORDER_PRICE_CONFLICT`，提示人工撤除外部挂单）及非对齐/外部持仓。
+- **四档故障与核对引导**：明确区分自动同步（无需操作）、跨交易日未结异常委托（`CROSS_DAY_MANUAL_REVIEW_REQUIRED`，禁用常规核对并引导查看异常委托执行跨日人工处置）、启动证据待核对（`STARTUP_EVIDENCE_PENDING`，单合约隔离展示实仓与缺失原因，提供“重新核对”刷新证据及面向持仓的“处置待核对持仓”——人工平仓或明确授权收敛至 0，且不清除未确认成交或业务日停限制）、持久 Owner/时钟故障（显示具体原因与“重新核对”，主动核对后台异步执行不阻塞交易循环）、本机 `UNKNOWN` 委托（保留占量责任、引导查看委托而不诱导重发）、反向外部挂单阻塞保护平仓（`EXTERNAL_ORDER_PRICE_CONFLICT`，提示人工撤除外部挂单）及非对齐/外部持仓。
 - **断线重连提示**：运行中失联时底部显示已等待时间与 30 秒重试倒计时，支持“立即重连”查询原执行器状态。
 - **左侧导航分区（`WorkbenchLayout`）**：统一组织为 5 个一级分区——`交易工作台`（行情监控、策略持仓）、`订单与成交`（当前委托、自有成交、自有历史订单、账号委托历史、账号成交历史、对账与报表、手动下单）、`策略参数`（监控合约、交易参数与模板、偏移计算、算法执行）、`日志与诊断`（运行事件、连接与行情含 `MarketFeedMonitorPanel` 双行情只读对照面板、命令回执）、`账户与设置`（账户、系统设置、品种信息及可选软件更新）。`MarketFeedMonitorPanel`（[market_feed_panel.py](../src/online_trader/desktop/market_feed_panel.py)）以北京时间毫秒级格式按既有投影节拍做单元格增量刷新（隐藏标签页时延后刷新），不直接读取原始录制文件。
 

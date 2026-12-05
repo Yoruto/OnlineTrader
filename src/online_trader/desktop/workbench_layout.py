@@ -664,6 +664,9 @@ class WorkbenchLayout:
         if target == 'reattach':
             self.window.reattach_runtime()
             return
+        if target == 'dispose_startup_pending':
+            self.window.dispose_startup_pending()
+            return
         if target in {'external', 'blocks'}:
             self.show_details(self.monitor_tab)
             self.connection_monitor.show_detail(target)

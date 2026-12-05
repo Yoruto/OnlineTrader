@@ -200,7 +200,8 @@ def build_metadata(calendar_dates, quote_records, contracts, *, now, provider):
                                  'trading_day': target.isoformat(), 'open_utc': _utc(begin),
                                  'close_utc': _utc(finish), 'is_opening_session': index == 0,
                                  'force_close_at_end': index == len(periods) - 1})
-                opened.append(begin); closed.append(finish)
+                opened.append(begin - timedelta(seconds=300) if index == 0 else begin)
+                closed.append(finish)
         rows.append({'contract_id': code, 'sessions': sessions})
     calendar = {'schema_version': 'TRADING_CALENDAR/1', 'calendar_id': 'desktop-sdk-' + target.isoformat(),
                 'calendar_version': f'tqsdk-{SDK_VERSION}', 'complete': True,

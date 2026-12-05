@@ -24,7 +24,10 @@ from online_trader.dsv_runtime.sdk_native_facts import (
 )
 from online_trader.errors import TraderError
 from online_trader.gateway.dsv_facts import native_integer, utc
-from online_trader.gateway.native_days import native_day
+from online_trader.gateway.native_days import (
+    ATTRIBUTION_CONFIRMED_OTHER_DAY,
+    classify_trading_day_attribution,
+)
 from online_trader.gateway.tqkq import number
 from online_trader.scheduling.clock import ClockSample, quote_age_quality, source_age_ns, source_fraction_tail
 from online_trader.strategy.entry import is_night_session
@@ -108,12 +111,14 @@ def today_open_volume(adapter: Any, code: str, day: str, orders: Any, trades: An
         if adapter._contract(tr) != code or getattr(tr, 'offset', '') != 'OPEN':
             continue
         stamp = getattr(tr, 'trade_date_time', None)
-        if type(stamp) is int and stamp > 0:
-            try:
-                if native_day(adapter.calendar, code, str(stamp))['trading_day'] != day:
-                    continue
-            except TraderError:
-                pass
+        attribution, _ = classify_trading_day_attribution(
+            adapter.calendar,
+            code,
+            target_trading_day=day,
+            source_time_ns=stamp if type(stamp) is int and stamp > 0 else None,
+        )
+        if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY:
+            continue
         try:
             opened += native_integer(getattr(tr, 'volume', 0), minimum=1)
         except TraderError:

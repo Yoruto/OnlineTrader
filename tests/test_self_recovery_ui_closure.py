@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -241,6 +242,111 @@ class SelfRecoveryUiClosureTests(unittest.TestCase):
                 reconcile_mock.assert_not_called()
                 refresh_mock.assert_not_called()
                 self.assertIn('后台自动重连', window.home_feedback)
+
+    def test_startup_evidence_pending_projection_banner_and_dispose_command_contract(self) -> None:
+        from online_trader.dsv_runtime.standalone_projection import workbench_view
+
+        builder = FakeRuntimeSnapshotBuilder(symbol_count=2)
+        contracts = list(builder.contracts)
+        snap = {
+            'scope': {
+                'account_key': builder.account_key,
+                'runtime_boot_id': builder.boot_id,
+                'configuration_id': builder.profile.content_hash,
+            },
+            'sequence': 5,
+            'projection_seq': 5,
+            'trading_day': '2026-11-13',
+            'synchronized': True,
+            'running': False,
+            'symbols': {
+                contracts[0]: {'position': None, 'target_count': 0, 'net_loss': '0', 'day_stop': False},
+                contracts[1]: {'position': None, 'target_count': 0, 'net_loss': '0', 'day_stop': False},
+            },
+            'orders': {},
+            'startup_recovery': {
+                contracts[0]: {
+                    'status': 'EVIDENCE_PENDING',
+                    'reason': 'KLINE_NOT_READY',
+                    'pending_reasons': ['KLINE_NOT_READY'],
+                    'unconfirmed_trade_count': 1,
+                },
+                contracts[1]: {
+                    'status': 'PROVED',
+                    'reason': 'FLAT_BASELINE',
+                    'pending_reasons': [],
+                    'unconfirmed_trade_count': 0,
+                },
+            },
+            'startup_inference': {},
+            'convergence_status': {},
+        }
+        view = workbench_view(
+            snap,
+            profile=builder.profile,
+            configuration_revision='1',
+            projection_inputs={
+                'dispatch_market': {
+                    contracts[0]: {'contract_id': contracts[0], 'long_qty': 3, 'short_qty': 0, 'position_known': True},
+                    contracts[1]: {'contract_id': contracts[1], 'long_qty': 0, 'short_qty': 0, 'position_known': True},
+                },
+                'unconfigured_dispatch_market': {},
+                'broker_connected': True,
+                'adapter_synchronized': True,
+                'calendar_hash': 'cal-hash-1',
+                'minute_bars': {},
+            },
+        )
+        pending_conn = view['connection']['startup_evidence_pending']
+        self.assertEqual(len(pending_conn), 1)
+        self.assertEqual(pending_conn[0]['contract_id'], contracts[0])
+        self.assertEqual(pending_conn[0]['actual_long'], 3)
+        self.assertFalse(view['connection']['recovery_required'])
+
+        with headless_workbench(profile=builder.profile) as (window, app, _tmp):
+            state, cursor, pub = _standalone_state(builder, step=0, seq=1, connected=True, synchronized=True)
+            state['view']['connection']['startup_evidence_pending'] = pending_conn
+            state['view']['blocks'] = [{'reason_code': 'STARTUP_EVIDENCE_PENDING', 'active': True}]
+            summary = attention_summary(
+                state['view'],
+                [],
+                stale=False,
+                truncated=False,
+                issue='',
+                owner_lifecycle={},
+                snapshot_age=0,
+            )
+            assert summary is not None
+            self.assertEqual(summary['title'], '部分合约启动证据待核对（已单合约隔离）')
+            self.assertTrue(summary['reconcile'])
+            self.assertEqual(summary['detail_target'], 'dispose_startup_pending')
+
+            window._runtime_client_store.apply(state, cursor, pub)
+            app.processEvents()
+            panel = window.dashboard.home_header_panel
+            self.assertTrue(panel.home_reconcile_button.isEnabled())
+
+            sent: list[tuple[str, dict, dict]] = []
+            fake_input = SimpleNamespace(
+                getItem=lambda *_args, **_kw: ('人工平仓（立即按限价平仓）', True)
+                if '处置方式' in _args[2]
+                else ('对手价', True),
+                getInt=lambda *_args, **_kw: (3, True),
+            )
+            with (
+                patch.object(window, 'message_box_cls', return_value=SimpleNamespace(warning=lambda *_a, **_kw: 16384, Yes=16384, No=65536)),
+                patch.object(window, 'input_dialog_cls', return_value=fake_input),
+                patch.object(window, 'send', side_effect=lambda op, sc, pr: sent.append((op, sc, pr))),
+            ):
+                window.dispose_startup_pending()
+            self.assertEqual(len(sent), 1)
+            op, _sc, params = sent[0]
+            self.assertEqual(op, 'REQUEST_RECONCILIATION')
+            self.assertEqual(params['startup_pending_dispose']['contract_id'], contracts[0])
+            self.assertEqual(params['startup_pending_dispose']['mode'], 'MANUAL_CLOSE')
+            self.assertEqual(params['startup_pending_dispose']['side'], 'LONG')
+            self.assertEqual(params['startup_pending_dispose']['quantity'], 3)
+            self.assertTrue(params['startup_pending_dispose']['operator_confirmed'])
 
 
 if __name__ == '__main__':

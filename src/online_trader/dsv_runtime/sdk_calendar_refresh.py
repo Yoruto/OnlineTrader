@@ -148,7 +148,9 @@ def maybe_refresh_standalone_calendar(adapter: Any, session: Any, sample: Any) -
                         'is_opening_session': index == 0,
                         'force_close_at_end': index == len(kind_periods) - 1,
                     })
-                    all_opened.append(begin.astimezone(timezone.utc))
+                    all_opened.append(
+                        (begin - timedelta(seconds=300) if index == 0 else begin).astimezone(timezone.utc)
+                    )
                     all_closed.append(finish.astimezone(timezone.utc) + timedelta(seconds=1))
                     new_closes.append(finish.astimezone(timezone.utc))
             if not appended:

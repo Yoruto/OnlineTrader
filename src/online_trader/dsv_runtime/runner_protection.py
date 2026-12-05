@@ -134,7 +134,9 @@ class RunnerProtectionMixin:
     def _roll_day(self, state, day):
         self._mark_unsynchronized(state)
         state['trading_day'] = day
-        for row in state['symbols'].values():
+        inferred = state.get('startup_inference')
+        recovery = state.get('startup_recovery')
+        for contract, row in state['symbols'].items():
             position, last_stop = row['position'], row['last_stop']
             history = row.get('stop_days', [])
             month = row.get('month_stop')
@@ -149,6 +151,18 @@ class RunnerProtectionMixin:
                 position.update(entry_stopped=True, preserve_open_on_stop=False)
                 for key in ('close_started', 'close_refresh', 'close_mode'):
                     position.pop(key, None)
+                if isinstance(recovery, dict) and contract in recovery:
+                    recovery[contract]['locked_by_boot'] = True
+            else:
+                if isinstance(inferred, dict):
+                    inferred.pop(contract, None)
+                if isinstance(recovery, dict):
+                    recovery.pop(contract, None)
+        if 'startup_inferred' in state:
+            state['startup_inferred'] = bool(state['symbols']) and isinstance(recovery, dict) and all(
+                (recovery.get(c) or {}).get('status') in {'PROVED', 'UNPROVED'}
+                for c in state['symbols']
+            )
 
     def _observe_market(self, row, market, frame):
         session, opening = frame['session_id'], market['session_open']

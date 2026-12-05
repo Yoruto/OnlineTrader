@@ -128,8 +128,14 @@ def attention_summary(
             'CLOCK_FAULT',
             'E_FOREIGN_ACTIVE_ORDER',
             'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT',
+            'STARTUP_EVIDENCE_PENDING',
         }
         and not str(code).startswith('MARKET_FEED_')
+    ]
+    startup_pending = [
+        row
+        for row in (connection.get('startup_evidence_pending') or ())
+        if isinstance(row, Mapping) and row.get('contract_id')
     ]
     external = view.get('external_positions') or []
     unknown_orders = [
@@ -315,6 +321,24 @@ def attention_summary(
                 '系统会自动对照完整柜台快照，数量仍保留，请勿重复下单'
             ],
         )
+    elif startup_pending:
+        pending_cids = '、'.join(str(row['contract_id']) for row in startup_pending[:4])
+        if len(startup_pending) > 4:
+            pending_cids += f' 等 {len(startup_pending)} 个合约'
+        has_holdings = any(
+            int(row.get('actual_long') or 0) > 0 or int(row.get('actual_short') or 0) > 0
+            for row in startup_pending
+        )
+        items = [f'{pending_cids} 启动历史成交或分钟 K 线证据暂不完整，已暂停该合约开新仓与自动收敛，其他正常合约不受影响。']
+        if has_holdings:
+            items.append('可先点击“重新核对”刷新证据，或在确认风险后点击“处置待核对持仓”。')
+        result.update(
+            title='部分合约启动证据待核对（已单合约隔离）',
+            reconcile=True,
+            detail_target='dispose_startup_pending' if has_holdings else 'markets',
+            detail_text='处置待核对持仓' if has_holdings else '查看受影响合约',
+            items=items,
+        )
     elif connection.get('execution_mode') != 'STANDALONE' and 'E_FOREIGN_ACTIVE_ORDER' in blocks:
         result.update(
             title='存在未归属活动委托',
@@ -469,10 +493,11 @@ class HomeAttentionPanel:
                 or row.get('cancel_status') == 'UNKNOWN'
                 for row in ((view or {}).get('orders') or ())
             )
+            has_startup_pending = bool(conn.get('startup_evidence_pending'))
             self._last_reconcile_eligible = bool(
                 attention['reconcile']
                 and connected
-                and (synced or owner_fault_present or has_clock_fault or has_unknown_orders)
+                and (synced or owner_fault_present or has_clock_fault or has_unknown_orders or has_startup_pending)
             )
             self.home_reconcile_button.setEnabled(self._last_reconcile_eligible and can_reconcile)
             self._home_detail_target = attention['detail_target']
