@@ -275,11 +275,11 @@ class WorkbenchCommandsCoordinator:
             params = host._manual_close_params(cycle_id, amount, cycle, include_price_mode=True)
             if cycle.get('inventory_source'):
                 binding = host._command_binding()
-                source = '本机人工' if cycle['inventory_source'] == 'MANUAL' else '外部/未归属'
+                source = '本机人工' if cycle['inventory_source'] == 'MANUAL' else '非人工'
                 box = host.message_box_cls()
                 if box.question(host, '确认平仓', f"{cycle['contract_id']} · {source} · {cycle['direction']} · 平 {amount} 手") != box.Yes:
                     return
-                if host.view is None or host._stale or binding != host._command_binding():
+                if host.view is None or binding != host._command_binding():
                     raise TraderError('E_SCOPE', '账户或配置已切换，请重新确认平仓')
             host.send('MANUAL_CLOSE', {'scope_type': 'CYCLE', 'scope_ids': [cycle_id]}, params)
 
@@ -395,7 +395,7 @@ class WorkbenchCommandsCoordinator:
         policy_id = host.policy('EXECUTION')
         message = f'按{mode}平掉所列 {len(positions)} 项持仓，共 {sum(positions.values())} 手？'
         if any(row.get('inventory_source') for row in cycles):
-            message += '本次包括人工或外部持仓。'
+            message += '本次包括本机人工或非人工持仓。'
         message_box = host.message_box_cls()
         if message_box.question(host, '平所有自有持仓', message) != message_box.Yes:
             return

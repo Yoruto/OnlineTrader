@@ -48,7 +48,10 @@ class GridExporter(Protocol):
 
 
 def _source_title(order: OrderRow) -> str:
-    return {'STRATEGY': '策略', 'CONVERGENCE': '自动收敛', 'MANUAL': '手动'}.get(order.get('order_source'), '未知')
+    source = order.get('order_source')
+    if source in {'MANUAL', 'MANUAL_OPEN', 'MANUAL_PENDING_CLOSE'}:
+        return '本机人工'
+    return '非人工'
 
 
 class OrdersPanel:
@@ -87,7 +90,7 @@ class OrdersPanel:
         self._side = QComboBox()
         self._side.addItems(['全部方向', '买', '卖'])
         self._source = QComboBox()
-        self._source.addItems(['全部来源', '策略', '自动收敛', '手动', '未知'])
+        self._source.addItems(['全部来源', '本机人工', '非人工'])
         for combo in (self._contract, self._effect, self._side, self._source):
             combo.currentTextChanged.connect(self._filter)
         self._count = QLabel('等待柜台同步')

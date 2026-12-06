@@ -294,6 +294,7 @@ class ManualTradingPanel:
         available = position['remaining_quantity'] if position else 0
         detail_unavailable = bool(view.get('detail_unavailable'))
         owner_close = detail_unavailable and self.manual_owner_controls
+        close_controls = self.manual_controls_enabled or self.manual_owner_controls
         close_allowed = self._allows_operation('MANUAL_CLOSE')
         close_all_allowed = self._allows_operation('MANUAL_CLOSE_ALL')
         cancel_allowed = self._allows_operation('CANCEL_SELECTED')
@@ -311,19 +312,19 @@ class ManualTradingPanel:
                 close_allowed
                 and (
                     (owner_close and qty is None)
-                    or (self.manual_controls_enabled and available > 0 and (qty is None or qty <= available))
+                    or (close_controls and available > 0 and (qty is None or qty <= available))
                 )
             )
         configuration = view.get('configuration', {})
         mode = configuration.get('manual_close_price_mode')
         self.manual_close_all.setEnabled(
-            close_all_allowed and mode is not None and (owner_close or (self.manual_controls_enabled and bool(owned or inventory)))
+            close_all_allowed and mode is not None and (owner_close or (close_controls and bool(owned or inventory)))
         )
-        self.manual_close_price_mode.setEnabled(mode is not None and (owner_close or self.manual_controls_enabled))
+        self.manual_close_price_mode.setEnabled(mode is not None and (owner_close or close_controls))
         selected = self.selected_manual_ids('orders')
         active = {item['child_order_id'] for item in view.get('orders', []) if item.get('potential_remaining')}
         self.manual_cancel.setEnabled(
-            cancel_allowed and self.manual_controls_enabled and bool(selected) and set(selected) <= active
+            cancel_allowed and close_controls and bool(selected) and set(selected) <= active
         )
         cancel_review = configuration.get('native_cancel_review') or {}
         self.manual_cancel_account.setEnabled(
@@ -370,7 +371,7 @@ class ManualTradingPanel:
             populate(grid, [cells(item) for item in items])
             for index, item in enumerate(items):
                 if source := item.get('inventory_source'):
-                    label = '本机人工' if source == 'MANUAL' else '外部/未归属'
+                    label = '本机人工' if source == 'MANUAL' else '非人工'
                     grid.item(index, 0).setText(f"{item['contract_id']} · {label}")
                 row_id = tuple(item[identity]) if isinstance(item[identity], list) else item[identity]
                 grid.item(index, 0).setData(Qt.UserRole, row_id)
