@@ -2552,10 +2552,12 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             specs_map = {row['code']: row for row in prof.to_record()['settings']['symbols']} if prof is not None else {}
             self._symbol_specs_map = specs_map
         if getattr(self, 'owner_mode', None) == 'STANDALONE':
+            if market.get('position_known') is False:
+                return 'SCOPE_RISK_UNPROVED'
             markets_map = dict(getattr(self, 'dispatch_market', {}) or {}) | markets_map
             for cid, mkt in markets_map.items():
-                if mkt.get('position_known') is False or mkt.get('account_positions_complete') is False:
-                    return 'SCOPE_RISK_UNPROVED'
+                if mkt.get('position_known') is False:
+                    continue
                 local_open = sum(
                     order_risk(child).reservation_qty for child in state['orders'].values()
                     if child['contract_id'] == cid and child['effect'] == 'OPEN'
@@ -2575,7 +2577,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                         or cid_mult in (None, '0')
                         or Decimal(str(cid_spec.get('stop_offset') or 0)) <= 0
                     ):
-                        return 'SCOPE_RISK_UNPROVED'
+                        continue
                     held_risk += Decimal(str(cid_spec['stop_offset'])) * Decimal(str(cid_mult)) * qty
         available = max(Decimal(0), Decimal(value['risk_budget']) - held_risk)
         limit = 0 if per_lot <= 0 else int(available / per_lot)

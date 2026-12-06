@@ -15,16 +15,16 @@ def update_account_close_rows(state: dict, markets: list[dict]) -> None:
     for market in markets:
         code = market['contract_id']
         row = state['symbols'].get(code, {})
-        if market.get('position_known') is False or market.get('manual_origin_pending') or row.get('native_conflicts'):
+        if market.get('position_known') is False:
             continue
         position = row.get('position') or {}
         for side in ('LONG', 'SHORT'):
             key = side.lower()
             actual = market[key + '_qty']
-            manual = market.get('manual_' + key, 0)
+            manual = min(actual, max(0, market.get('manual_' + key, 0)))
             owned = position.get('owned', 0) if position.get('direction') == side else 0
             for origin, qty in [('MANUAL', manual), ('EXTERNAL', max(0, actual - manual - owned))]:
-                if not qty or row.get('detached_positions'):
+                if not qty:
                     continue
                 identity = 'inventory-' + content_hash([state['trading_day'], code, side, origin])[:32]
                 record = {'position_cycle_id': identity, 'contract_id': code, 'direction': side,
@@ -45,11 +45,14 @@ def classify_manual_inventory(
         return retained, trades
     by_time: dict[int, list[dict]] = defaultdict(list)
     strategy_trades = []
-    for trade in trades:
-        if trade['attribution'] != ATTRIBUTION_CONFIRMED_TODAY or not trade.get('source_time_ns'):
+    for idx, trade in enumerate(trades):
+        origin = origins.get(trade.get('order_id'))
+        is_local_manual = bool(origin and origin[3] in {'MANUAL_OPEN', 'MANUAL_CLOSE'})
+        if not is_local_manual and (trade['attribution'] != ATTRIBUTION_CONFIRMED_TODAY or not trade.get('source_time_ns')):
             strategy_trades.append(trade)
             continue
-        by_time[int(trade['source_time_ns'])].append(trade)
+        stamp = int(trade['source_time_ns']) if trade.get('source_time_ns') else idx
+        by_time[stamp].append(trade)
     separated = contract.partition('.')[0] in {'SHFE', 'INE'}
     for stamp in sorted(by_time):
         # At equal timestamps, counting opens before ambiguous closes gives the provable lower bound.

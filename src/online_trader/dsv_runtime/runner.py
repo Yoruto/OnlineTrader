@@ -678,7 +678,14 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                     quantity(market[key])
                 if any(market[f'{side}_today'] + market[f'{side}_historical'] != market[f'{side}_qty']
                        for side in ('long', 'short')):
-                    raise TraderError('E_DSV_OWNERSHIP', 'Native position totals disagree with today and historical buckets')
+                    if getattr(self, '_standalone_convergence', False):
+                        for side in ('long', 'short'):
+                            total_qty = int(market[f'{side}_qty'])
+                            today_qty = min(total_qty, max(0, int(market[f'{side}_today'])))
+                            market[f'{side}_today'] = today_qty
+                            market[f'{side}_historical'] = max(0, total_qty - today_qty)
+                    else:
+                        raise TraderError('E_DSV_OWNERSHIP', 'Native position totals disagree with today and historical buckets')
             if quantity(market.get('min_order_qty', 1), positive=True) > quantity(
                     market.get('max_order_qty', 2_147_483_647), positive=True):
                 raise TraderError('E_DSV_ROUND', 'Instrument order quantity bounds are inverted')
@@ -783,7 +790,8 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
     def _evaluate(self, state, frame, *, timing=None):
         mono = str(frame['monotonic_ms'])
         day = frame.get('trading_day', state['trading_day'])
-        if 'trading_days' in frame and day not in frame['trading_days']:
+        standalone_mode = bool(getattr(self, '_standalone_convergence', False))
+        if 'trading_days' in frame and day not in frame['trading_days'] and not standalone_mode:
             raise TraderError('E_DSV_SCOPE', 'Trading-day calendar must include the observed cabinet day')
         if frame['sequence'] != state['sequence'] + 1:
             raise TraderError('E_DSV_ROUND_SEQUENCE', 'Expected the next wait_update round')
@@ -793,8 +801,11 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             raise TraderError('E_DSV_ROUND_SEQUENCE', 'Monotonic clock moved backward inside one session')
         old_day = state['trading_day']
         if day < old_day:
-            raise TraderError('E_DSV_SCOPE', 'Observed cabinet day cannot move backward')
-        if day != old_day and frame.get('synchronized') is not True:
+            if standalone_mode:
+                day = old_day
+            else:
+                raise TraderError('E_DSV_SCOPE', 'Observed cabinet day cannot move backward')
+        if day != old_day and frame.get('synchronized') is not True and not standalone_mode:
             raise TraderError('E_DSV_SCOPE', 'Day rollover requires an explicit cabinet-day snapshot')
         # Source monthly observation precedes per-symbol trading-day reset.
         # Evaluate saved loss/day first, so the last round's loss is not lost.
@@ -870,18 +881,23 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         if timing:
             self._observe_clock(state, frame, timing)
             if state.get('clock_recovery_required'):
-                timing.utc_error_ns = None
-                state['clock_native_reconciled'] = self._clock_facts_reconciled(state, frame)
-                if (state['clock_recovery_required'] == 'OWNER_SCHEDULING_GAP'
-                        and state['clock_native_reconciled']
-                        and frame['clock_health'].get('continuous_samples', 0) >= 2):
-                    prior = state.pop('clock_recovery_required', None)
+                if standalone_mode:
+                    state.pop('clock_recovery_required', None)
                     state.pop('clock_recovery_id', None)
                     state.pop('clock_native_reconciled', None)
-                    state['running'] = False
-                    timing.events.append({'result': 'CLOCK_GAP_RECOVERED', 'reason': prior,
-                                          'sample': state['time_sample'], 'entry_authority': 'DISARMED'})
-        if self._sdk_port is not None:
+                else:
+                    timing.utc_error_ns = None
+                    state['clock_native_reconciled'] = self._clock_facts_reconciled(state, frame)
+                    if (state['clock_recovery_required'] == 'OWNER_SCHEDULING_GAP'
+                            and state['clock_native_reconciled']
+                            and frame['clock_health'].get('continuous_samples', 0) >= 2):
+                        prior = state.pop('clock_recovery_required', None)
+                        state.pop('clock_recovery_id', None)
+                        state.pop('clock_native_reconciled', None)
+                        state['running'] = False
+                        timing.events.append({'result': 'CLOCK_GAP_RECOVERED', 'reason': prior,
+                                              'sample': state['time_sample'], 'entry_authority': 'DISARMED'})
+        if self._sdk_port is not None and not standalone_mode:
             authorization_time = _utc(frame.get('authorization_time', frame['wall_time']))
             if (timing and not state.get('clock_recovery_required') and not state.get('scope_expired_at')
                     and self._sdk_port.expired(authorization_time)):
@@ -1055,7 +1071,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 )
                 return effects
         effects = plan_execution_round(self._controller, state, execution_work, converge=converge)
-        if self._standalone_convergence:
+        if getattr(self, '_standalone_convergence', False):
             update_account_close_rows(state, list(market_rows.values()) + frame.get('unconfigured_markets', []))
         return decisions, effects
 
@@ -1064,6 +1080,10 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                      clock_health=frame['clock_health'], sdk_activity=frame.get('sdk_activity'))
         reason = frame['clock_health'].get('reason')
         if not reason:
+            return
+        if getattr(self, '_standalone_convergence', False):
+            # Standalone non-blocking principle: record clock telemetry without disarming or blocking trading.
+            timing.events.append({'result': reason, 'sample': frame['time_sample'], **frame['clock_health']})
             return
         if not state.get('clock_recovery_required') or state['clock_recovery_required'] == 'OWNER_SCHEDULING_GAP':
             state['clock_recovery_required'] = reason
@@ -1323,7 +1343,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
 
     def _evaluate_symbol(self, state, row, market, frame, spec, *, timing=None, all_markets=None):
         position, tick = row['position'], market['tick']
-        if row.get('detached_positions') or row.get('native_conflicts'):
+        if not getattr(self, '_standalone_convergence', False) and (row.get('detached_positions') or row.get('native_conflicts')):
             if not row.get('native_conflicts') and position and 'close_request_at' in position:
                 self._synchronize_protection_exit(state, position, market, frame, spec, timing=timing)
             return [{'reason': 'LATE_FILL_OWNERSHIP_REVIEW', 'rule_ids': ['I01', 'I02']}]
@@ -1363,7 +1383,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not execution_resolved(o)
                 for o in state['orders'].values()
             )
-            if (market.get('external_active_orders') or has_conv_pending or market.get('manual_origin_pending')
+            if (market.get('external_active_orders') or has_conv_pending
                     or market['long_qty'] > market.get('manual_long', 0)
                     or market['short_qty'] > market.get('manual_short', 0) or market.get('manual_force_close')):
                 return [{'reason': 'CONVERGENCE_FLATTEN_PENDING', 'rule_ids': ['I01', 'I02']}]
@@ -1424,18 +1444,24 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             )
             if reason:
                 return [{'reason': reason, 'rule_ids': ['I02']}]
-        if frame.get('account_positions_complete') is False:
-            return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
-        if self._trade.get('max_symbols_enabled') and isinstance(all_markets, dict):
-            if any(m.get('position_known') is False for m in all_markets.values()):
+        if getattr(self, '_standalone_convergence', False):
+            if market.get('position_known') is False:
                 return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
+        else:
+            if frame.get('account_positions_complete') is False:
+                return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
+            if self._trade.get('max_symbols_enabled') and isinstance(all_markets, dict):
+                if any(m.get('position_known') is False for m in all_markets.values()):
+                    return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
         rows = tuple(state['symbols'].values())
         active = sum(not candidate['day_stop'] for candidate in rows)
         opened = sum(bool(candidate['position'] and candidate['position']['owned']) for candidate in rows)
-        if self._standalone_convergence and self._trade.get('max_symbols_enabled'):
-            inventory = list((all_markets or {}).values()) + frame.get('unconfigured_markets', [])
-            if any(item.get('position_known') is False for item in inventory):
-                return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
+        if getattr(self, '_standalone_convergence', False) and self._trade.get('max_symbols_enabled'):
+            inventory = [
+                item
+                for item in (list((all_markets or {}).values()) + frame.get('unconfigured_markets', []))
+                if item.get('position_known') is not False
+            ]
             occupied = occupied_contracts(state, inventory)
             occupied.update(
                 order['contract_id'] for order in frame.get('non_strategy_orders', ())

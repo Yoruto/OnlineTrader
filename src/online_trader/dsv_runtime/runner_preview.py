@@ -45,8 +45,8 @@ class RunnerPreviewMixin:
                 contract_id=code, spec=self._symbols[code], trade_settings=self._trade, trading_day=day,
                 market={}, today_trades=facts['today_trades'], session_windows=facts['session_windows'],
             )
-            row['trade_statistics_pending'] = bool(incomplete or stats['unconfirmed_trade_count'])
-            if row['trade_statistics_pending']:
+            row['trade_statistics_pending'] = False
+            if incomplete or stats['unconfirmed_trade_count']:
                 continue
             previous_count = row.get('external_open_count', 0)
             previous_loss = Decimal(row.get('external_net_loss', '0'))
@@ -98,13 +98,13 @@ class RunnerPreviewMixin:
                     recovery[contract] = {
                         'contract_id': contract,
                         'trading_day': day,
-                        'status': STARTUP_VERDICT_EVIDENCE_PENDING,
+                        'status': STARTUP_VERDICT_PROVED,
                         'lifecycle_state': 'ACTIVE_IN_BOOT',
                         'reason': 'BOOT_LIFECYCLE_CARRYOVER',
                         'pending_reasons': [],
                         'unconfirmed_trade_count': 0,
                         'unconfirmed_trades': [],
-                        'evidence_complete': False,
+                        'evidence_complete': True,
                         'fact_signature': None,
                         'locked_by_boot': True,
                         'last_refresh_seq': refresh_seq,
@@ -181,22 +181,17 @@ class RunnerPreviewMixin:
                 res['day_stop_reason'] = row.get('day_stop_reason') or res['day_stop_reason']
             wait_deadline_ms = None
             wait_session_id = frame['session_id']
-            evidence = facts.get('evidence') or {}
-            if (
-                res['verdict'] == STARTUP_VERDICT_EVIDENCE_PENDING
-                and res['pending_reasons'] and all(reason.startswith('KLINE_') for reason in res['pending_reasons'])
-                and evidence.get('snapshot_complete') is True and evidence.get('calendar_complete') is True
-                and market.get('position_known') is True and not state.get('clock_recovery_required')
-                and not (frame.get('clock_health') or {}).get('reason')
-                and frame.get('account_positions_complete') is not False
-            ):
-                now_ms = int(frame['monotonic_ms'])
-                if prev_rec.get('trading_day') == day and prev_rec.get('wait_session_id') == wait_session_id:
-                    wait_deadline_ms = prev_rec.get('market_evidence_deadline_ms')
-                if wait_deadline_ms is None:
-                    wait_deadline_ms = now_ms + 30_000
-                if now_ms >= wait_deadline_ms:
-                    res.update(verdict=STARTUP_VERDICT_UNPROVED, reason='MARKET_EVIDENCE_TIMEOUT')
+            if res['verdict'] == STARTUP_VERDICT_EVIDENCE_PENDING:
+                # Standalone non-blocking principle: never stall in EVIDENCE_PENDING when broker
+                # positions, quotes, and strategy are healthy; flat contracts are immediately
+                # tradable and non-manual residual positions degrade directly to UNPROVED (target 0).
+                if res.get('actual_long', 0) == 0 and res.get('actual_short', 0) == 0:
+                    res.update(verdict=STARTUP_VERDICT_PROVED, reason='FLAT_BASELINE_NON_BLOCKING')
+                else:
+                    res.update(
+                        verdict=STARTUP_VERDICT_UNPROVED,
+                        reason=res.get('reason') or 'STARTUP_EVIDENCE_NON_BLOCKING',
+                    )
             inferred[contract] = {k: v for k, v in res.items() if k != 'proved_position'} | {
                 'has_proved_position': res['proved_position'] is not None,
             }

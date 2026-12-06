@@ -109,7 +109,15 @@ def evaluate_market_permissions(
     require_live_quote: bool = True,
 ) -> dict:
     """Compute unified per-contract market phase and open/close/cancel permissions."""
-    if clock_unverified:
+    cal = calendar_phase or {}
+    cal_complete = bool(cal.get('complete'))
+    cal_inferred = (not cal_complete) and cal.get('schedule_source') == 'INFERRED'
+    cal_phase = cal.get('market_phase') or ('CONTINUOUS' if cal.get('is_trading') else 'UNKNOWN')
+    if cal_phase not in MARKET_PHASES:
+        cal_phase = 'UNKNOWN'
+    live = normalize_trading_status(live_trading_status)
+
+    if clock_unverified and live is None and not (cal_complete or cal_inferred):
         return {
             'contract_id': contract_id,
             'market_phase': 'UNKNOWN',
@@ -120,16 +128,8 @@ def evaluate_market_permissions(
             'can_close': False,
             'can_cancel': False,
             'wait_reason': 'DEFERRED_STATUS_UNKNOWN',
-            'live_trading_status': normalize_trading_status(live_trading_status),
+            'live_trading_status': None,
         }
-
-    cal = calendar_phase or {}
-    cal_complete = bool(cal.get('complete'))
-    cal_inferred = (not cal_complete) and cal.get('schedule_source') == 'INFERRED'
-    cal_phase = cal.get('market_phase') or ('CONTINUOUS' if cal.get('is_trading') else 'UNKNOWN')
-    if cal_phase not in MARKET_PHASES:
-        cal_phase = 'UNKNOWN'
-    live = normalize_trading_status(live_trading_status)
 
     if live == 'NOTRADING':
         evidence_state = 'CONFIRMED'

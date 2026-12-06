@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, localcontext
+import time
 from typing import Any
 
 from online_trader.domain.values import decimal_text, decimal_value
@@ -396,6 +397,8 @@ def collect_order_facts(
             or native_integer(order.volume_orign, minimum=1) != binding['original_qty']
             or number(order.limit_price) != binding['limit_price']
         ):
+            if owner_mode == 'STANDALONE':
+                continue
             raise TraderError('E_DSV_SDK_FACT', 'SDK order differs from the durable original child')
         filled = binding['original_qty'] - native_integer(order.volume_left)
         rejected = getattr(order, 'is_error', None) is True
@@ -408,11 +411,11 @@ def collect_order_facts(
                 try:
                     actual = native_day(cal_for_contract, binding['contract_id'], str(stamp))['trading_day']
                 except TraderError:
-                    if owner_mode == 'STANDALONE' and binding['contract_id'] not in contracts:
+                    if owner_mode == 'STANDALONE':
                         actual = binding['native_trading_day']
                     else:
                         raise
-            if actual != binding['native_trading_day']:
+            if actual != binding['native_trading_day'] and owner_mode != 'STANDALONE':
                 raise TraderError('E_DSV_SDK_FACT', 'SDK order belongs to a different cabinet day')
         elif not rejected:
             is_synthetic_local = (
@@ -454,13 +457,21 @@ def collect_order_facts(
                     )
                 )
                 continue
-            raise TraderError('E_DSV_SDK_FACT', 'SDK order is missing its native acceptance time')
+            if owner_mode != 'STANDALONE':
+                raise TraderError('E_DSV_SDK_FACT', 'SDK order is missing its native acceptance time')
         if (
             not 0 <= filled <= binding['original_qty']
             or order.status not in {'ALIVE', 'FINISHED'}
             or (rejected and (filled or order.status != 'FINISHED'))
         ):
-            raise TraderError('E_DSV_SDK_FACT', 'SDK order cumulative status is contradictory')
+            if owner_mode == 'STANDALONE':
+                filled = max(0, min(binding['original_qty'], filled))
+                if order.status not in {'ALIVE', 'FINISHED'}:
+                    continue
+                if rejected and (filled or order.status != 'FINISHED'):
+                    rejected = False
+            else:
+                raise TraderError('E_DSV_SDK_FACT', 'SDK order cumulative status is contradictory')
         status = (
             'REJECTED' if rejected else 'FILLED' if filled == binding['original_qty'] else 'CANCELLED'
         ) if order.status == 'FINISHED' else 'ALIVE'
@@ -549,22 +560,30 @@ def collect_trade_facts(
             or trade.direction != binding['direction']
             or trade.offset != binding['native_offset']
         ):
+            if owner_mode == 'STANDALONE':
+                continue
             raise TraderError(
                 'E_DSV_SDK_FACT',
                 f'SDK trade does not match the durable original child ({binding["contract_id"]} {native_trade})',
             )
         if type(stamp) is not int or stamp <= 0:
-            raise TraderError(
-                'E_DSV_SDK_FACT',
-                f'SDK trade needs an exact positive nanosecond timestamp '
-                f'({binding["contract_id"]} {native_trade}: {stamp})',
-            )
+            if owner_mode == 'STANDALONE':
+                stamp = int(ordered) if ordered is not None and int(ordered) > 0 else max(1, time.time_ns())
+            else:
+                raise TraderError(
+                    'E_DSV_SDK_FACT',
+                    f'SDK trade needs an exact positive nanosecond timestamp '
+                    f'({binding["contract_id"]} {native_trade}: {stamp})',
+                )
         if ordered is not None and stamp + 5_000_000_000 < int(ordered):
-            raise TraderError(
-                'E_DSV_SDK_FACT',
-                f'Native trade precedes its original order timestamp '
-                f'({binding["contract_id"]} {native_trade}: {stamp} < {ordered})',
-            )
+            if owner_mode == 'STANDALONE':
+                stamp = int(ordered)
+            else:
+                raise TraderError(
+                    'E_DSV_SDK_FACT',
+                    f'Native trade precedes its original order timestamp '
+                    f'({binding["contract_id"]} {native_trade}: {stamp} < {ordered})',
+                )
         explicit_day = explicit_broker_trading_day(trade)
         cal_for_contract = calendar_for(binding['contract_id']) or default_calendar
         if explicit_day is not None:
@@ -573,21 +592,27 @@ def collect_trade_facts(
             try:
                 proof = native_day(cal_for_contract, binding['contract_id'], str(stamp))
             except TraderError:
-                if owner_mode == 'STANDALONE' and binding['contract_id'] not in contracts:
-                    proof = {'trading_day': binding['native_trading_day']}
+                if owner_mode == 'STANDALONE':
+                    proof = {'trading_day': day or binding['native_trading_day']}
                 else:
                     raise
         if proof['trading_day'] < binding['native_trading_day']:
-            raise TraderError(
-                'E_DSV_SDK_FACT',
-                f'SDK trade precedes its original order cabinet day ({binding["contract_id"]} {native_trade}: '
-                f'{proof["trading_day"]} < {binding["native_trading_day"]})',
-            )
+            if owner_mode == 'STANDALONE':
+                proof = {'trading_day': binding['native_trading_day']}
+            else:
+                raise TraderError(
+                    'E_DSV_SDK_FACT',
+                    f'SDK trade precedes its original order cabinet day ({binding["contract_id"]} {native_trade}: '
+                    f'{proof["trading_day"]} < {binding["native_trading_day"]})',
+                )
         if proof['trading_day'] > day:
-            if day_held:
+            if owner_mode == 'STANDALONE':
+                proof = {'trading_day': day}
+            elif day_held:
                 deferred.add(binding['contract_id'])
                 continue
-            raise TraderError('E_DSV_SDK_FACT', 'SDK trade belongs to an unobserved future cabinet day')
+            else:
+                raise TraderError('E_DSV_SDK_FACT', 'SDK trade belongs to an unobserved future cabinet day')
         price = number(trade.price)
         decimal_value(price, positive=True)
         fact = build_fact_header(

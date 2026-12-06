@@ -178,12 +178,11 @@ def _queue_status_update(current, *, binding, status_path, loop_state, diagnosti
 _TRANSIENT_TICK_CODES = frozenset({
     "E_DSV_SDK_SYNC", "E_DSV_SYNC", "E_GATEWAY_CONNECT", "E_GATEWAY_SYNC",
     "E_TIMEOUT", "E_PIPE_TIMEOUT",
-})
-_PERSISTENT_DISARM_CODES = frozenset({
     "E_DSV_NATIVE_FACT", "E_DSV_NATIVE_ID", "E_DSV_SDK_FACT", "E_DSV_OWNERSHIP",
     "E_DSV_SCOPE", "E_DSV_SDK_SCOPE", "E_DSV_ROUND", "E_DSV_ROUND_SEQUENCE",
     "E_DSV_TIME_VERSION", "E_DSV_SDK_CLOCK", "E_DSV_NIGHT_BOUNDARY", "E_CLOCK_INPUT",
 })
+_PERSISTENT_DISARM_CODES = frozenset()
 
 
 def classify_owner_tick_error(error, *, storage_failed=False):

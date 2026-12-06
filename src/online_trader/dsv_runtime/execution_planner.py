@@ -80,7 +80,7 @@ def cancel_retry_due(
         position_id=record.get('position_id'), child_order_id=None if external else identity,
         native_order_id=identity if external else None, attempt=attempt, cancel_status=record.get('cancel_status'),
     )
-    return attempt < MAX_CANCEL_TOTAL_ATTEMPTS and elapsed >= CANCEL_RECOVERY_PROBE_INTERVAL_SECONDS
+    return elapsed >= CANCEL_RECOVERY_PROBE_INTERVAL_SECONDS
 
 
 @dataclass(frozen=True)

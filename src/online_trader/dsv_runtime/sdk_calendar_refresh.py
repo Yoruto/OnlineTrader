@@ -76,19 +76,24 @@ def maybe_refresh_standalone_calendar(adapter: Any, session: Any, sample: Any) -
         local = sample.utc.astimezone(BEIJING)
         local_day = local.date()
         schedules: dict[str, dict[str, Any]] = {}
+        active_contracts: list[str] = []
         for code in adapter.contracts:
             quote = adapter.quotes.get(code)
             if quote is None:
                 quote = adapter.api.get_quote(code)
                 adapter.quotes[code] = quote
             if _get(quote, 'expired') is not False:
-                record_calendar_refresh_failure(adapter, stage, reason='CONTRACT_EXPIRED')
-                return False
+                record_calendar_refresh_failure(adapter, stage, reason=f'CONTRACT_EXPIRED:{code}')
+                continue
             periods = _get(quote, 'trading_time')
             schedules[code] = {
                 'day': _periods(_get(periods, 'day'), night=False),
                 'night': _periods(_get(periods, 'night'), night=True),
             }
+            active_contracts.append(code)
+        if not active_contracts:
+            record_calendar_refresh_failure(adapter, stage, reason='CONTRACT_EXPIRED')
+            return False
         stage = 'SDK_CALENDAR_FETCH'
         cal_start = local_day - timedelta(days=20)
         cal_end = local_day + timedelta(days=20)
@@ -115,9 +120,6 @@ def maybe_refresh_standalone_calendar(adapter: Any, session: Any, sample: Any) -
             return False
         gap = [prior + timedelta(days=i) for i in range(1, (target - prior).days)]
         holiday_gap = any(day.weekday() < 5 and not calendar_dates[day] for day in gap)
-        if holiday_gap and local.date() < target and any(schedules[code]['night'] for code in adapter.contracts):
-            record_calendar_refresh_failure(adapter, stage, reason='HOLIDAY_GAP_UNCONFIRMED')
-            return False
         stage = 'BUILD_CALENDAR'
         session_kinds = (('day', target),) if holiday_gap else (('night', prior), ('day', target))
         calendar_record = adapter.calendar.to_record()
@@ -126,7 +128,7 @@ def maybe_refresh_standalone_calendar(adapter: Any, session: Any, sample: Any) -
         all_closed = [datetime.fromisoformat(calendar_record['coverage_to_utc'].replace('Z', '+00:00'))]
         new_closes = []
         changed = False
-        for code in adapter.contracts:
+        for code in active_contracts:
             existing = periods_map.get(code) or []
             if any(item.get('trading_day') == target_str for item in existing):
                 for item in existing:
@@ -191,7 +193,7 @@ def maybe_refresh_standalone_calendar(adapter: Any, session: Any, sample: Any) -
         grant_value['resume_entries_on_day_change'] = False
         extended_grant = DsvSimulationGrant.parse(canonical_bytes(grant_value))
         extended_periods = {row['contract_id']: row['sessions'] for row in extended_calendar.to_record()['contracts']}
-        day_sets = [{period['trading_day'] for period in extended_periods[code]} for code in adapter.contracts]
+        day_sets = [{period['trading_day'] for period in extended_periods[code]} for code in active_contracts if code in extended_periods]
         extended_days = sorted(set.intersection(*day_sets)) if day_sets else []
         if target_str not in extended_days:
             record_calendar_refresh_failure(adapter, stage, reason='TARGET_DAY_INTERSECTION_MISSING')
@@ -233,10 +235,12 @@ def resolve_calendar_trading_day(adapter: Any, current_day: str | None, now: Any
     active_windows = [window for window in windows if window.get('is_trading') and window.get('session')]
     if not active_windows:
         return current_day
-    active_days = {window['session'].get('trading_day') for window in active_windows}
-    if len(active_days) > 1:
+    active_days = {window['session'].get('trading_day') for window in active_windows if window['session'].get('trading_day')}
+    if not active_days:
+        return current_day
+    if len(active_days) > 1 and getattr(adapter, 'owner_mode', None) != 'STANDALONE':
         raise TraderError('E_DSV_SCOPE', 'Active contracts disagree on cabinet trading day')
-    candidate = next(iter(active_days))
+    candidate = max(active_days)
     if candidate and (not current_day or candidate >= current_day):
         return candidate
     return current_day

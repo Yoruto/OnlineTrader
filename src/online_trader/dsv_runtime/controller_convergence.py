@@ -555,7 +555,14 @@ class ControllerConvergenceMixin:
             if icat == 'STRUCTURAL' or icode in {'E_DSV_SDK_SEND_VALIDATION', 'E_DSV_SDK_SEND_RISK'} or not is_structural:
                 matching += 1
         cap = 2 if is_structural else 3
+        if wall_time is None:
+            elapsed = 0.0
+        else:
+            fail_at = float(last_fail.get('convergence_failure_at') or wall_time)
+            elapsed = float(wall_time) - fail_at
         if matching >= cap:
+            if self._is_standalone() and elapsed >= 30.0:
+                return None
             wait_reason = last_detail or 'STRUCTURAL_REJECTION_CAP'
             return (
                 'DEFERRED_STRUCTURAL_REJECTION',
@@ -569,11 +576,6 @@ class ControllerConvergenceMixin:
                     'excess_qty': needed,
                 },
             )
-        if wall_time is None:
-            elapsed = 0.0
-        else:
-            fail_at = float(last_fail.get('convergence_failure_at') or wall_time)
-            elapsed = float(wall_time) - fail_at
         if matching >= 1 and elapsed < 1:
             return (
                 'DEFERRED_TRANSIENT_RETRY_BACKOFF',
@@ -667,8 +669,11 @@ class ControllerConvergenceMixin:
         prior_status = None
         if rec is not None:
             status = rec.get('cancel_status')
-            if (status == 'SEND_POSSIBLE' or self._is_cancel_risk_blocked(rec)
-                    or int(rec.get('cancel_failure_count') or 0) >= 3):
+            if status == 'SEND_POSSIBLE':
+                return None
+            if not self._is_standalone() and (
+                self._is_cancel_risk_blocked(rec) or int(rec.get('cancel_failure_count') or 0) >= 3
+            ):
                 return None
             if status in PENDING_CANCEL:
                 if not cancel_retry_due(
@@ -769,23 +774,40 @@ class ControllerConvergenceMixin:
         )
         same_side = [p for p in owned_positions if p['direction'] == pos_side and p['owned']]
         budget_fact_reason = None
-        try:
+        if self._is_standalone():
             if budget.separated:
-                owner_buckets = {p['id']: self.position_buckets(state, p, cid) for p in same_side}
-                free_today = budget.available('CLOSETODAY', owned_buckets={
-                    identity: lots['today'] for identity, lots in owner_buckets.items()
-                })
-                free_hist = budget.available('CLOSE', owned_buckets={
-                    identity: lots['historical'] for identity, lots in owner_buckets.items()
-                })
+                free_today = budget.available('CLOSETODAY')
+                free_hist = budget.available('CLOSE')
             else:
                 free_today = 0
-                free_hist = budget.available('CLOSE', owned_buckets={p['id']: p['owned'] for p in same_side})
-        except TraderError as error:
-            if error.code not in {'E_OWNERSHIP', 'E_FACT_BARRIER'}:
-                raise
-            budget_fact_reason = error.code
-            free_today = free_hist = 0
+                free_hist = budget.available('CLOSE')
+            # Reserve active strategy-owned quantity without failing on internal lot-replay mismatch.
+            owned_total = sum(int(p.get('owned') or 0) for p in same_side)
+            if owned_total > 0 and inventory_source != 'MANUAL':
+                if budget.separated:
+                    deduct_today = min(free_today, owned_total)
+                    free_today -= deduct_today
+                    free_hist = max(0, free_hist - (owned_total - deduct_today))
+                else:
+                    free_hist = max(0, free_hist - owned_total)
+        else:
+            try:
+                if budget.separated:
+                    owner_buckets = {p['id']: self.position_buckets(state, p, cid) for p in same_side}
+                    free_today = budget.available('CLOSETODAY', owned_buckets={
+                        identity: lots['today'] for identity, lots in owner_buckets.items()
+                    })
+                    free_hist = budget.available('CLOSE', owned_buckets={
+                        identity: lots['historical'] for identity, lots in owner_buckets.items()
+                    })
+                else:
+                    free_today = 0
+                    free_hist = budget.available('CLOSE', owned_buckets={p['id']: p['owned'] for p in same_side})
+            except TraderError as error:
+                if error.code not in {'E_OWNERSHIP', 'E_FACT_BARRIER'}:
+                    raise
+                budget_fact_reason = error.code
+                free_today = free_hist = 0
         manual = market.get('manual_' + pos_side.lower(), 0)
         if budget.separated and inventory_source == 'MANUAL':
             free_hist = 0
@@ -814,7 +836,11 @@ class ControllerConvergenceMixin:
         if not manual_by_side:
             return None
         row = state['symbols'].get(cid, {})
-        position_unproved = market.get('position_known') is False or market.get('manual_origin_pending') or bool(row.get('native_conflicts'))
+        position_unproved = (
+            market.get('position_known') is False
+            if self._is_standalone()
+            else (market.get('position_known') is False or market.get('manual_origin_pending') or bool(row.get('native_conflicts')))
+        )
         actual_long = 0 if position_unproved else int(market.get('long_qty') or 0)
         actual_short = 0 if position_unproved else int(market.get('short_qty') or 0)
         needed_by_side = {
@@ -926,7 +952,7 @@ class ControllerConvergenceMixin:
                     risk.reservation_qty and (risk.send_uncertain or risk.cancel_pending or risk.fact_conflict)
                     for risk in risks
                 )
-                if any(external_may_cross(order, close_dir, desired) for order in ext_by_contract.get(cid, ())):
+                if not self._is_standalone() and any(external_may_cross(order, close_dir, desired) for order in ext_by_contract.get(cid, ())):
                     contract_status = 'EXTERNAL_ORDER_PRICE_CONFLICT'
                     contract_wait_reason = 'EXTERNAL_ORDER_PRICE_CONFLICT'
                     continue
@@ -1136,7 +1162,9 @@ class ControllerConvergenceMixin:
                 continue
             mkt = market_by_cid.get(cid) or {}
             sym_row = state['symbols'].get(cid, {})
-            if mkt.get('position_known') is False or mkt.get('manual_origin_pending') or sym_row.get('native_conflicts'):
+            if mkt.get('position_known') is False or (
+                not self._is_standalone() and (mkt.get('manual_origin_pending') or sym_row.get('native_conflicts'))
+            ):
                 continue
             for ext_order in eligible:
                 req = self._cancel_non_strategy_order(
@@ -1233,8 +1261,12 @@ class ControllerConvergenceMixin:
                 'pending_close_long': pending_summary['close_long'],
                 'pending_close_short': pending_summary['close_short'],
             }
-            position_unproved = (market.get('position_known') is False or market.get('manual_origin_pending')
-                                 or bool(row.get('native_conflicts')))
+            position_unproved = (
+                market.get('position_known') is False
+                if self._is_standalone()
+                else (market.get('position_known') is False or market.get('manual_origin_pending')
+                      or bool(row.get('native_conflicts')))
+            )
             manual_by_side = self._startup_pending_manual_closes(state, cid)
             excess_cancel_status = None
             excess_cancel_wait = None
@@ -1460,10 +1492,11 @@ class ControllerConvergenceMixin:
                     if all(str(item['native_order_id']) in eligible_ids for item in crossing_ext):
                         contract_status = 'CANCELLING_NON_STRATEGY_ORDERS'
                         contract_wait_reason = 'WAITING_NON_STRATEGY_CANCEL'
-                    else:
+                        continue
+                    if not self._is_standalone():
                         contract_status = 'EXTERNAL_ORDER_PRICE_CONFLICT'
                         contract_wait_reason = 'EXTERNAL_ORDER_PRICE_CONFLICT'
-                    continue
+                        continue
 
                 repricing = False
                 if perm.get('can_cancel', False) and perm.get('continuous_matching', False):

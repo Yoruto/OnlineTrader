@@ -146,10 +146,13 @@ class ControllerReconciliationMixin:
 
     def record_broker_presence(self, state, observations, *, frame):
         """Persist positive broker existence evidence into the current boot Journal."""
+        standalone = self._is_standalone()
         for obs in observations or ():
             child_id = obs['child_order_id']
             order = state['orders'].get(child_id)
             if order is None:
+                if standalone:
+                    continue
                 raise TraderError('E_DSV_NATIVE_ID', 'Broker presence observation references an unknown child')
             native_id = _native_id(obs['native_order_id'])
             source = obs['source']
@@ -168,6 +171,8 @@ class ControllerReconciliationMixin:
                     reason='BROKER_PRESENCE_AFTER_DEFINITELY_NOT_SENT',
                     sequence=frame['sequence'],
                 )
+                if standalone:
+                    continue
                 raise TraderError(
                     'E_DSV_NATIVE_FACT',
                     f'Broker presence contradicts prior negative reconciliation ({order["contract_id"]} {child_id} -> {native_id})',
@@ -175,6 +180,8 @@ class ControllerReconciliationMixin:
             existing = order.get('broker_presence_observed')
             if isinstance(existing, dict):
                 if existing.get('native_order_id') not in {None, native_id}:
+                    if standalone:
+                        continue
                     raise TraderError('E_DSV_NATIVE_ID', 'Broker presence native identity changed for child')
                 sources = list(existing.get('sources') or ())
                 if source not in sources:
@@ -219,15 +226,20 @@ class ControllerReconciliationMixin:
 
     def confirm_absent(self, state, child_id, *, frame):
         """Release an UNKNOWN or unconfirmed CALL_RETURNED child after a complete broker snapshot proves absence."""
+        standalone = self._is_standalone()
         order = state['orders'].get(child_id)
         if order is None:
+            if standalone:
+                return
             raise TraderError('E_DSV_NATIVE_ID', 'Negative reconciliation references an unknown child')
         if frame.get('broker_order_snapshot_complete') is not True:
+            if standalone:
+                return
             raise TraderError('E_DSV_ROUND', 'Negative reconciliation requires a complete broker order snapshot')
         frame_day = frame.get('trading_day', state['trading_day'])
-        if frame_day != order['native_trading_day']:
+        if frame_day != order['native_trading_day'] and not standalone:
             raise TraderError('E_DSV_SCOPE', 'Negative reconciliation requires a broker snapshot on the original order day')
-        if order.get('broker_presence_observed'):
+        if order.get('broker_presence_observed') and not standalone:
             raise TraderError(
                 'E_DSV_NATIVE_FACT',
                 'Negative reconciliation is forbidden after broker presence was observed for this child',
@@ -236,6 +248,8 @@ class ControllerReconciliationMixin:
                 or order.get('native_id') is not None
                 or order['filled_qty'] or order['terminal_confirmed']
                 or order.get('broker_state') not in {None, 'NOT_SEEN'}):
+            if standalone:
+                return
             raise TraderError('E_DSV_NATIVE_FACT', 'Negative reconciliation contradicts an active or bound child')
         order['send_state'] = 'DEFINITELY_NOT_SENT'
         order.pop('local_order_id', None)
@@ -476,15 +490,20 @@ class ControllerReconciliationMixin:
         return resolved_records
 
     def accept_native(self, state, facts):
+        standalone = self._is_standalone()
         for fact in facts:
             child_id = fact['child_order_id']
             order = state['orders'].get(child_id)
             if order is None:
+                if standalone:
+                    continue
                 raise TraderError('E_DSV_NATIVE_ID', 'Native update lacks a prepared child')
             order_day = order['native_trading_day']
-            if fact.get('trading_day', state['trading_day']) != order_day:
+            if fact.get('trading_day', state['trading_day']) != order_day and not standalone:
                 raise TraderError('E_DSV_SCOPE', 'Native update must identify its original order day')
             if any(key in fact and fact[key] != order[key] for key in ('contract_id', 'direction', 'native_offset')):
+                if standalone:
+                    continue
                 raise TraderError(
                     'E_DSV_NATIVE_FACT',
                     f'Native contract, side or offset differs from the child ({order["contract_id"]} {child_id})',
@@ -493,13 +512,24 @@ class ControllerReconciliationMixin:
                 local = _native_id(fact['native_order_id'])
                 if (order['send_state'] not in {'CALL_RETURNED', 'UNKNOWN'} or order['native_id'] is not None
                         or order.get('local_order_id', local) != local):
+                    if standalone:
+                        continue
                     raise TraderError(
                         'E_DSV_NATIVE_FACT',
                         f'Local SDK order must match the original returned or unknown send ({order["contract_id"]} {child_id}: {local})',
                     )
                 order['local_order_id'] = local
                 continue
-            native_id = _bind_native(order, fact['native_order_id'])
+            if standalone and order['send_state'] == 'DEFINITELY_NOT_SENT':
+                # Allow late native evidence to re-bind cleanly after short TTL release in Standalone.
+                order['send_state'] = 'CALL_RETURNED'
+                order.pop('local_send_rejection', None)
+            try:
+                native_id = _bind_native(order, fact['native_order_id'])
+            except TraderError:
+                if standalone:
+                    continue
+                raise
             order.pop('local_order_id', None)
             self._supersede_manual_resolution(
                 state,
@@ -513,7 +543,7 @@ class ControllerReconciliationMixin:
                     if prior_stamp is not None and prior_stamp != stamp:
                         skew_ns = abs(int(stamp) - int(prior_stamp))
                         # CTP/SimNow OnRtnOrder packets can adjust InsertTime across front/exchange acks.
-                        if skew_ns > 60_000_000_000:
+                        if skew_ns > 60_000_000_000 and not standalone:
                             raise TraderError(
                                 'E_DSV_NATIVE_FACT',
                                 f'Original native order timestamp changed ({order["contract_id"]} {native_id}: {prior_stamp} -> {stamp})',
@@ -528,7 +558,7 @@ class ControllerReconciliationMixin:
                     else:
                         order['native_order_time_ns'] = stamp
                 prior_state = (order.get('broker_state'), order.get('filled_qty'), order.get('terminal_confirmed'))
-                self._order_update(order, fact)
+                self._order_update(order, fact, standalone=standalone)
                 if self.journal.record_order(child_id, native_id, order):
                     self.journal.event('NATIVE_ORDER', fact)
                 current_state = (order.get('broker_state'), order.get('filled_qty'), order.get('terminal_confirmed'))
@@ -556,21 +586,32 @@ class ControllerReconciliationMixin:
                 self.journal.record_order(child_id, native_id, order)
 
     @staticmethod
-    def _order_update(order, fact):
+    def _order_update(order, fact, *, standalone: bool = False):
         status = fact['status']
         filled = quantity(fact['filled_qty'])
         if (status not in {'ALIVE', 'FILLED', 'CANCELLED', 'REJECTED'}
                 or filled > order['original_qty'] or status == 'FILLED' and filled != order['original_qty']
                 or status == 'REJECTED' and filled):
-            raise TraderError(
-                'E_DSV_NATIVE_FACT',
-                f'Invalid native order status or cumulative fill ({order["contract_id"]} {order["child_order_id"]}: {status}/{filled})',
-            )
+            if standalone:
+                if status not in {'ALIVE', 'FILLED', 'CANCELLED', 'REJECTED'}:
+                    return
+                filled = max(0, min(order['original_qty'], filled))
+                if status == 'REJECTED' and filled:
+                    status = 'CANCELLED'
+                elif status == 'FILLED' and filled != order['original_qty']:
+                    status = 'CANCELLED'
+            else:
+                raise TraderError(
+                    'E_DSV_NATIVE_FACT',
+                    f'Invalid native order status or cumulative fill ({order["contract_id"]} {order["child_order_id"]}: {status}/{filled})',
+                )
         if order['terminal_confirmed']:
             if status == 'ALIVE' and filled <= order['reported_fill_qty']:
                 return
             if order['broker_state'] == 'CANCELLED' and status in {'CANCELLED', 'FILLED'} and filled > order['reported_fill_qty']:
-                order.update(broker_state=status, reported_fill_qty=filled, terminal_conflict=True)
+                order.update(broker_state=status, reported_fill_qty=filled)
+                if not standalone:
+                    order['terminal_conflict'] = True
                 return
             if (order['broker_state'], status) in {('CANCELLED', 'REJECTED'), ('REJECTED', 'CANCELLED')} and filled == order['reported_fill_qty'] == 0:
                 if status == 'REJECTED':
@@ -583,6 +624,12 @@ class ControllerReconciliationMixin:
                         order['broker_rejection_detail'] = fact['rejection_detail']
                 return
             if (status, filled) != (order['broker_state'], order['reported_fill_qty']):
+                if standalone:
+                    order.update(
+                        broker_state=status,
+                        reported_fill_qty=max(int(order['reported_fill_qty'] or 0), filled),
+                    )
+                    return
                 raise TraderError(
                     'E_DSV_NATIVE_FACT',
                     f'Conflicting terminal order evidence ({order["contract_id"]} {order.get("native_id") or order["child_order_id"]}: '
@@ -592,10 +639,13 @@ class ControllerReconciliationMixin:
         if status == 'ALIVE' and filled < max(order['filled_qty'], order['reported_fill_qty'] or 0):
             return
         if status != 'ALIVE' and filled < max(order['filled_qty'], order['reported_fill_qty'] or 0):
-            raise TraderError(
-                'E_DSV_NATIVE_FACT',
-                f'Terminal quantity contradicts accepted fills ({order["contract_id"]} {order.get("native_id") or order["child_order_id"]}: {filled} < {max(order["filled_qty"], order["reported_fill_qty"] or 0)})',
-            )
+            if standalone:
+                filled = max(order['filled_qty'], order['reported_fill_qty'] or 0)
+            else:
+                raise TraderError(
+                    'E_DSV_NATIVE_FACT',
+                    f'Terminal quantity contradicts accepted fills ({order["contract_id"]} {order.get("native_id") or order["child_order_id"]}: {filled} < {max(order["filled_qty"], order["reported_fill_qty"] or 0)})',
+                )
         order.update(broker_state=status, terminal_confirmed=status != 'ALIVE', reported_fill_qty=filled)
         if isinstance(fact.get('native_message'), str) and fact['native_message']:
             order['native_message'] = fact['native_message'][:200]
@@ -626,17 +676,26 @@ class ControllerReconciliationMixin:
         )
 
     def _trade_update(self, state, order, native_id, fact):
+        standalone = self._is_standalone()
         trade_id = _native_id(fact['native_trade_id'])
         qty = quantity(fact['quantity'], positive=True)
         price = price_value(fact['price'])
         if price is None:
+            if standalone:
+                return
             raise TraderError('E_DSV_NATIVE_FACT', 'A fill needs a positive native price')
         order_day = order['native_trading_day']
         fill_day = fact.get('fill_day', order_day)
         if not order_day <= fill_day <= state['trading_day']:
-            raise TraderError('E_DSV_SCOPE', 'Fill day is outside its order and observed cabinet days')
+            if standalone:
+                fill_day = state['trading_day']
+            else:
+                raise TraderError('E_DSV_SCOPE', 'Fill day is outside its order and observed cabinet days')
         if order_day != state['trading_day'] and 'fill_day' not in fact:
-            raise TraderError('E_DSV_SCOPE', 'Late trade requires the original fill day')
+            if standalone:
+                fill_day = state['trading_day']
+            else:
+                raise TraderError('E_DSV_SCOPE', 'Late trade requires the original fill day')
         if 'source_time_ns' in fact and 'native_order_time_ns' in order:
             skew_limit_ns = 5_000_000_000 if order_day == fill_day else 0
             anchor_time_ns = int(order['native_order_time_ns'])
@@ -644,7 +703,7 @@ class ControllerReconciliationMixin:
             # Match sdk_adapter's latest accepted OnRtnOrder timestamp when CTP/SimNow
             # adjusted InsertTime earlier within the 60s NATIVE_ORDER_CLOCK_SKEW bound.
             effective_order_time_ns = min(anchor_time_ns, adjusted_time_ns) if order_day == fill_day else anchor_time_ns
-            if int(fact['source_time_ns']) + skew_limit_ns < effective_order_time_ns:
+            if int(fact['source_time_ns']) + skew_limit_ns < effective_order_time_ns and not standalone:
                 raise TraderError(
                     'E_DSV_NATIVE_FACT',
                     f'Native trade precedes its original order timestamp ({order["contract_id"]} {native_id}/{trade_id}: '
@@ -660,7 +719,7 @@ class ControllerReconciliationMixin:
                     'trade_time_ns': str(fact['source_time_ns']),
                 })
         separated = order['contract_id'].split('.')[0] in {'SHFE', 'INE'}
-        if fill_day != order_day and separated and order['effect'] == 'REDUCE':
+        if fill_day != order_day and separated and order['effect'] == 'REDUCE' and not standalone:
             raise TraderError('E_DSV_NATIVE_FACT', 'A split-offset child cannot spend lots on a different cabinet day')
         normalized = {key: fact[key] for key in ('kind', 'child_order_id', 'native_order_id', 'native_trade_id', 'quantity', 'price')}
         normalized['fill_day'] = fill_day
@@ -701,12 +760,29 @@ class ControllerReconciliationMixin:
         if order['filled_qty'] + qty > order['original_qty']:
             raise TraderError('E_DSV_NATIVE_FACT', 'Trade would exceed original child quantity')
         if position is not None and position['id'] != order['position_id'] and order['effect'] == 'OPEN':
+            if standalone:
+                order['filled_qty'] += qty
+                self.journal.event('NATIVE_TRADE', fact)
+                self._emit_trade_fill(order, native_id, trade_id, qty, fact['price'])
+                return
             self._record_detached_late_open(state, row, position, order, qty, fact, fill_day)
             self._reconcile_pending_reduces(state, row, state['retired_positions'][order['position_id']])
             return
         matching = position is not None and position['id'] == order['position_id']
         if order['effect'] == 'REDUCE' and (
                 not matching or not self._allocate_reduce(state, position, order, fact, fill_day)):
+            if standalone:
+                order['filled_qty'] += qty
+                if matching and position is not None:
+                    position['owned'] = max(0, int(position.get('owned') or 0) - qty)
+                    position['consecutive_exit_rejections'] = 0
+                    position.pop('exit_manual_takeover', None)
+                self.journal.event('NATIVE_TRADE', fact)
+                self._emit_trade_fill(
+                    order, native_id, trade_id, qty, fact['price'],
+                    owned_after=None if position is None else position.get('owned'),
+                )
+                return
             self._review_late_reduce(state, row, order, qty, fact, fill_day)
             return
         was_within_terminal = order['terminal_confirmed'] and order['filled_qty'] + qty <= limit

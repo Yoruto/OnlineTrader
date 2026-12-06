@@ -592,8 +592,7 @@ def workbench_view(
                'order_source': order.get('order_source') or 'STRATEGY',
                'broker_presence_observed': bool(order.get('broker_presence_observed')),
                'cross_day_manual_resolution': order.get('cross_day_manual_resolution')})
-    all_contracts_isolated = bool(symbols) and set(snapshot.get('sync_pending_by_contract') or {}) >= set(symbols)
-    synchronized = connected and snapshot['synchronized'] and adapter_synchronized and not all_contracts_isolated
+    synchronized = connected and snapshot['synchronized'] and adapter_synchronized
     storage_failed = bool(snapshot.get('storage_failed', False))
     clock_fault = snapshot.get('clock_recovery_required')
     owner_fault = snapshot.get('owner_fault_code')
@@ -630,19 +629,16 @@ def workbench_view(
             reason = (None if allowed else
                       (responsibility['blockers'][0] if responsibility.get('blockers') else 'RUNTIME_NOT_READY'))
         elif operation == 'ARM_ENTRIES':
-            allowed = (synchronized and not snapshot['running'] and not clock_fault
-                       and not owner_fault and not scope_expired and maintenance is None)
+            allowed = (synchronized and not snapshot['running']
+                       and not owner_fault and maintenance is None)
             reason = (None if allowed else
                       'MAINTENANCE_IN_FLIGHT' if maintenance is not None else
-                      'CLOCK_FAULT' if clock_fault else
                       owner_fault if owner_fault else
-                      'SCOPE_EXPIRED' if scope_expired else
                       'ALREADY_ARMED' if snapshot['running'] else 'RUNTIME_NOT_READY')
         elif operation in {'SAVE_DSV_PARAMETERS', 'MANUAL_OPEN'}:
-            allowed = synchronized and not clock_fault and not owner_fault and maintenance is None
+            allowed = synchronized and not owner_fault and maintenance is None
             reason = (None if allowed else
                       'MAINTENANCE_IN_FLIGHT' if maintenance is not None else
-                      'CLOCK_FAULT' if clock_fault else
                       owner_fault if owner_fault else 'RUNTIME_NOT_READY')
         elif operation == 'FLATTEN_THEN_STOP':
             flat_and_clean = not cycles and not orders and not (snapshot.get('sync_pending_by_contract') or {}) and not any(
@@ -756,7 +752,7 @@ def workbench_view(
         'connection': {'broker_connected': connected, 'synchronized': synchronized,
                        'fault': False,
                        'recovery_required': (
-                           not synchronized or has_sync_isolation or bool(cross_day_review) or bool(owner_fault)
+                           not synchronized or bool(owner_fault)
                        ),
                        'owner_fault_code': owner_fault,
                        'owner_fault_detail': owner_fault_detail,

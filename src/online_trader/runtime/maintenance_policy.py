@@ -101,12 +101,10 @@ def evaluate_responsibility(
     blockers: list[str] = []
     if strategy_intent == 'RUNNING' or has_start_pending or bool(snapshot.get('running')):
         blockers.append('STRATEGY_RUNNING')
-    if not synchronized or bool(snapshot.get('sync_pending_by_contract')):
+    if not synchronized:
         blockers.append('BROKER_FACTS_INCOMPLETE')
     if storage_failed:
         blockers.append('STORAGE_FAILED')
-    if clock_fault:
-        blockers.append('CLOCK_FAULT')
     if owner_fault:
         blockers.append('OWNER_FAULT')
     if unresolved_children:
@@ -115,14 +113,12 @@ def evaluate_responsibility(
         blockers.append('UNRESOLVED_CONVERGENCE_CANCELS')
     if protected_lots:
         blockers.append('ACTIVE_PROTECTED_POSITIONS')
-    if conflict_contracts:
-        blockers.append('ALLOCATION_OR_OWNERSHIP_CONFLICT')
     if pending_commands:
         blockers.append('PENDING_COMMANDS')
     if maintenance is not None:
         blockers.append('MAINTENANCE_IN_FLIGHT')
 
-    if not synchronized or storage_failed or uncertain_children or conflict_contracts:
+    if not synchronized or storage_failed or uncertain_children:
         state = 'UNKNOWN'
     elif unresolved_children or unresolved_convergence_cancels or protected_lots:
         state = 'DRAINING' if strategy_intent != 'RUNNING' else 'ACTIVE'

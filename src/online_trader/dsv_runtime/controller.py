@@ -122,6 +122,12 @@ class ExplicitOrderController(
             self._diagnostics = tracker
         return tracker
 
+    def _is_standalone(self) -> bool:
+        return (
+            (getattr(self, 'scope', None) or {}).get('owner_mode') == 'STANDALONE'
+            or getattr(getattr(self, 'port', None), 'owner_mode', None) == 'STANDALONE'
+        )
+
     @staticmethod
     def _disarm_all_entries(state) -> None:
         """Globally disarm new entries and stop remaining open targets across every active contract."""
@@ -254,27 +260,11 @@ class ExplicitOrderController(
         own = 'long_qty' if position['direction'] == 'LONG' else 'short_qty'
         other = 'short_qty' if own == 'long_qty' else 'long_qty'
         if market.get('standalone_external_model'):
-            strategy_own = market[own] - market.get('manual_' + position['direction'].lower(), 0)
-            strategy_other = market[other] - market.get('manual_' + other.split('_')[0], 0)
-            if for_effect == 'REDUCE':
-                if strategy_own < position['owned']:
-                    return f'OWN_QTY_UNDERCOVERED({position["owned"]}>{market[own]})'
-                if not position['owned']:
-                    return None
-                routes, reason = ExplicitOrderController._reduction_routes_with_reason(
-                    state, position, market, position['owned'], include_pending_orders=False)
-                return None if routes else (reason or 'REDUCTION_ROUTES_EMPTY')
-            if strategy_own != position['owned']:
-                return f'OWN_QTY_MISMATCH({position["owned"]}!={market[own]})'
-            if strategy_other:
-                return f'OPPOSITE_SIDE_PRESENT({market[other]})'
-            if market.get('external_active_orders'):
-                return 'EXTERNAL_ACTIVE_ORDERS'
-            if not position['owned']:
-                return None
-            routes, reason = ExplicitOrderController._reduction_routes_with_reason(
-                state, position, market, position['owned'], include_pending_orders=False)
-            return None if routes else (reason or 'REDUCTION_ROUTES_EMPTY')
+            # Standalone non-blocking & binary principle: trust live broker positions directly;
+            # never block opens/exits/repricing on internal-ledger mismatch or external orders.
+            if for_effect == 'REDUCE' and position['owned'] and market[own] <= 0:
+                return f'OWN_QTY_UNDERCOVERED({position["owned"]}>{market[own]})'
+            return None
         if market[own] != position['owned']:
             return f'OWN_QTY_MISMATCH({position["owned"]}!={market[own]})'
         if market[other]:
@@ -319,6 +309,37 @@ class ExplicitOrderController(
         side = position['direction'].lower()
         if market.get('position_known') is False:
             return [], 'POSITION_FACTS_UNAVAILABLE'
+        if market.get('standalone_external_model'):
+            total_qty = int(market.get(f'{side}_qty') or 0)
+            today_raw = market.get(f'{side}_today')
+            hist_raw = market.get(f'{side}_historical')
+            if today_raw is None or hist_raw is None:
+                today, historical = total_qty, 0
+            else:
+                today = min(total_qty, max(0, int(today_raw)))
+                historical = max(0, total_qty - today)
+            separated = contract.split('.')[0] in {'SHFE', 'INE'}
+            budget = close_budget(
+                market=market, orders=state.get('orders', {}).values(), direction=position['direction'],
+                trading_day=day,
+            ) if include_pending_orders else None
+            routes = []
+            remaining_need = needed
+            if separated:
+                candidates = (('CLOSE', historical), ('CLOSETODAY', today))
+            else:
+                candidates = (('CLOSE', total_qty),)
+            for offset, cap_qty in candidates:
+                if remaining_need <= 0 or cap_qty <= 0:
+                    continue
+                free = cap_qty if budget is None else budget.available(offset=offset)
+                qty = min(free, remaining_need)
+                if qty > 0:
+                    routes.append({'native_offset': offset, 'quantity': qty})
+                    remaining_need -= qty
+            if not routes:
+                return [], 'CLOSE_BUDGET_EXHAUSTED' if total_qty > 0 else 'EMPTY_CLOSE_ROUTES'
+            return routes, None
         if (include_pending_orders and market.get('external_active_orders')
                 and not market.get('external_order_reservations')):
             return [], 'EXTERNAL_ORDER_DETAILS_UNAVAILABLE'
@@ -420,12 +441,16 @@ class ExplicitOrderController(
             desired = self._desired(position, market, 'REDUCE', wall_time)
             close_direction = 'SELL' if position['direction'] == 'LONG' else 'BUY'
             crossing_external = (
-                [
-                    str(order.get('native_order_id') or '')
-                    for order in market.get('external_order_reservations', ())
-                    if external_may_cross(order, close_direction, desired)
-                ]
-                if desired is not None else []
+                []
+                if self._is_standalone()
+                else (
+                    [
+                        str(order.get('native_order_id') or '')
+                        for order in market.get('external_order_reservations', ())
+                        if external_may_cross(order, close_direction, desired)
+                    ]
+                    if desired is not None else []
+                )
             )
             block_key = ('controller', market['contract_id'], f"DETACHED_REDUCE:{position['id']}")
             if routes and desired is not None and not crossing_external:
@@ -522,7 +547,17 @@ class ExplicitOrderController(
                 attempt=position.get('consecutive_exit_rejections', 0),
             )
         count = position.get('consecutive_exit_rejections', 0)
+        standalone = self._is_standalone()
         if category == 'STRUCTURAL':
+            if standalone:
+                failed_at = order.get('exit_failure_at')
+                if wall_time is not None and failed_at is not None and float(wall_time) - float(failed_at) < 15.0:
+                    position['execution_reason'] = 'EXIT_TRANSIENT_RETRY_BACKOFF'
+                    return False
+                fresh = self._has_fresh_quote_for_order(order, market)
+                if not fresh:
+                    position['execution_reason'] = 'EXIT_WAIT_FRESH_QUOTE'
+                return fresh
             position['exit_manual_takeover'] = True
             position['execution_reason'] = 'EXIT_MANUAL_TAKEOVER_REQUIRED'
             return False
@@ -536,7 +571,7 @@ class ExplicitOrderController(
                 position['execution_reason'] = 'EXIT_WAIT_FRESH_QUOTE'
             return fresh
         if category == 'TRANSIENT':
-            if count > 20:
+            if count > 20 and not standalone:
                 position['exit_manual_takeover'] = True
                 position['execution_reason'] = 'EXIT_MANUAL_TAKEOVER_REQUIRED'
                 return False
@@ -550,11 +585,12 @@ class ExplicitOrderController(
             if not fresh:
                 position['execution_reason'] = 'EXIT_WAIT_FRESH_QUOTE'
             return fresh
-        if count >= 3:
+        if count >= 3 and not standalone:
             position['exit_manual_takeover'] = True
             position['execution_reason'] = 'EXIT_MANUAL_TAKEOVER_REQUIRED'
             return False
-        delay = 0 if count <= 1 else 1
+        schedule = (0, 1, 2, 4, 8, 15, 30)
+        delay = schedule[min(max(0, count - 1), len(schedule) - 1)] if standalone else (0 if count <= 1 else 1)
         failed_at = order.get('exit_failure_at')
         if wall_time is not None and failed_at is not None and float(wall_time) - float(failed_at) < delay:
             position['execution_reason'] = 'EXIT_TRANSIENT_RETRY_BACKOFF'
@@ -802,7 +838,8 @@ class ExplicitOrderController(
             block_key = ('controller', contract_id, effect)
             accounting = self.target_accounting(state, position, effect)
             block_detail = None
-            if (state.get('sync_pending_by_contract') or {}).get(contract_id):
+            standalone = self._is_standalone()
+            if not standalone and (state.get('sync_pending_by_contract') or {}).get(contract_id):
                 block_detail = 'SYNCHRONIZE_PENDING_CHILDREN_MISSING'
             elif opening:
                 if not state.get('running'):
@@ -812,7 +849,7 @@ class ExplicitOrderController(
                     block_detail = f'FEED_HEALTH_BLOCK:{feed_status}' if feed_status else 'FEED_HEALTH_BLOCK'
                 elif not market.get('allow_new_entry', market.get('allow_new_order', True)):
                     block_detail = market.get('quote_fresh_reason') or 'ALLOW_NEW_ENTRY_FALSE'
-                elif any(
+                elif not standalone and any(
                     order['contract_id'] == contract_id and not order.get('convergence_order')
                     and order_risk(order).reservation_qty
                     and (order['position_id'] != position['id']
@@ -1095,11 +1132,15 @@ class ExplicitOrderController(
                     )
             else:
                 close_direction = 'SELL' if position['direction'] == 'LONG' else 'BUY'
-                crossing_external = [
-                    str(order.get('native_order_id') or '')
-                    for order in market.get('external_order_reservations', ())
-                    if external_may_cross(order, close_direction, desired)
-                ]
+                crossing_external = (
+                    []
+                    if self._is_standalone()
+                    else [
+                        str(order.get('native_order_id') or '')
+                        for order in market.get('external_order_reservations', ())
+                        if external_may_cross(order, close_direction, desired)
+                    ]
+                )
                 if crossing_external:
                     routes, route_reason = [], 'EXTERNAL_ORDER_PRICE_CONFLICT'
                 else:

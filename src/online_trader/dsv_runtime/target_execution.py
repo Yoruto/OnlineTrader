@@ -287,8 +287,12 @@ def close_budget(
     historical = market.get(f'{side}_historical')
     buckets_incomplete = False
     if today is None or historical is None or today + historical != total:
-        buckets_incomplete = bool(separated and known and total > 0)
-        today, historical = (0, 0) if separated else (total, 0)
+        if market.get('standalone_external_model'):
+            today = min(total, max(0, int(today or 0)))
+            historical = max(0, total - today)
+        else:
+            buckets_incomplete = bool(separated and known and total > 0)
+            today, historical = (0, 0) if separated else (total, 0)
     snapshot = market.get('active_close_order_qty', {})
     external = {}
     unknown_direction_external = []

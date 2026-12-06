@@ -63,7 +63,8 @@ def observe_quote(
         session = source_phase['session']
     raw_age = None if source is None else source_age_ns(sample.utc, source, raw)
     quality, reason = 'UNKNOWN', 'QUOTE_UNAVAILABLE'
-    if not adapter._protection_clock_ready():
+    standalone_model = getattr(adapter, 'owner_mode', None) == 'STANDALONE'
+    if not adapter._protection_clock_ready() and not standalone_model:
         quality, reason = 'CLOCK_UNVERIFIED', 'CLOCK_PROTECTION_WINDOW_EXPIRED'
         source = None
     elif malformed:
@@ -236,10 +237,17 @@ def build_market(
                 if field in position_entry:
                     result[field] = position_entry[field]
             if not position_entry.get('buckets_consistent', True):
-                result['position_known'] = False
+                if standalone_model:
+                    for side in ('long', 'short'):
+                        total_qty = int(result[f'{side}_qty'])
+                        today_qty = min(total_qty, max(0, int(result[f'{side}_today'])))
+                        result[f'{side}_today'] = today_qty
+                        result[f'{side}_historical'] = max(0, total_qty - today_qty)
+                else:
+                    result['position_known'] = False
         else:
             result.update(ZERO_POSITION_FIELDS)
-            if not position_snapshot.get('raw_complete', False):
+            if not position_snapshot.get('raw_complete', False) and not standalone_model:
                 result['position_known'] = False
     else:
         for field, native in POSITION_FIELDS.items():
@@ -282,11 +290,14 @@ def build_market(
         result['risk_ratio'] = decimal_text(Decimal(risk).quantize(Decimal('0.000000000001'), rounding=ROUND_FLOOR))
     # SDK frozen margin covers native-acknowledged children; calls still
     # invisible to the SDK reserve local margin until they are reconciled.
+    # In Standalone mode, do not nullify global pending_margin for all contracts
+    # due to a single unconfirmed order (per-contract short TTL handles anti-duplicate).
     pending: str | None = '0'
-    for order in orders.values():
-        if order['effect'] == 'OPEN' and order['send_state'] != 'NATIVE_SEEN' and order_risk(order).reservation_qty:
-            pending = None
-            break
+    if not standalone_model:
+        for order in orders.values():
+            if order['effect'] == 'OPEN' and order['send_state'] != 'NATIVE_SEEN' and order_risk(order).reservation_qty:
+                pending = None
+                break
     result['pending_margin'] = pending
     expiry = expiry_date(getattr(quote, 'expire_datetime', None))
     if expiry is not None and now is not None:

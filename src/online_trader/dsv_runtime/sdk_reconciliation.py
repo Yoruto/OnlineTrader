@@ -305,6 +305,29 @@ class SdkReconciliationMixin:
             if native_id not in raw_orders and native_id not in trade_orders:
                 absent.append(child_id)
         if reconcile_evidence is not None:
+            if reconcile_evidence.get('mode') == 'STANDALONE_TTL_AUTO_RELEASE':
+                candidates = reconcile_evidence.get('candidate_child_ids') or ()
+                for child_id in sorted(candidates):
+                    if child_id in absent or child_id in seen_children:
+                        continue
+                    order = state.get('orders', {}).get(child_id)
+                    if order is None:
+                        continue
+                    if (order.get('send_state') not in {'UNKNOWN', 'CALL_RETURNED'}
+                            or execution_resolved(order)
+                            or order.get('native_id') is not None
+                            or order.get('filled_qty')
+                            or order.get('broker_state') not in {None, 'NOT_SEEN'}):
+                        continue
+                    native_id = self.order_id(child_id)
+                    if native_id in trade_orders or native_id in raw_real_orders:
+                        continue
+                    absent.append(child_id)
+                    self._local_returns.discard(child_id)
+                    first_seen = getattr(self, '_local_order_first_seen', None)
+                    if isinstance(first_seen, dict):
+                        first_seen.pop(child_id, None)
+                return absent
             if not self._validate_reconcile_evidence_at_commit(
                 reconcile_evidence,
                 current_day=current_day,
@@ -764,6 +787,10 @@ class SdkReconciliationMixin:
             return [], None
         now_ns = time.monotonic_ns()
         self._reap_timed_out_probe(now_ns)
+        with self._probe_lock_obj():
+            if getattr(self, '_probe_state', 'IDLE') == 'COMPLETED' and getattr(self, '_probe_task', None) is not None:
+                self._probe_task = None
+                self._probe_state = 'IDLE'
         first_seen = getattr(self, '_local_order_first_seen', None)
         if first_seen is None:
             first_seen = {}
@@ -832,181 +859,35 @@ class SdkReconciliationMixin:
         for child_id in list(first_seen):
             if child_id not in pending_set:
                 first_seen.pop(child_id, None)
-        stale_ns = int(self._LOCAL_ORDER_STALE_SECONDS * NS_PER_SECOND)
-        timed_out = [
+        stale_ns = int(getattr(self, '_STANDALONE_UNCONFIRMED_TTL_SECONDS', 8.0) * NS_PER_SECOND)
+        ttl_expired = [
             cid for cid in pending_local
             if (
-                state['orders'][cid].get('send_state') == 'UNKNOWN'
-                or now_ns - first_seen[cid]['first_seen_ns'] >= stale_ns
-            )
-        ]
-        probe_candidates = [
-            cid for cid in timed_out
-            if (
                 cid not in main_evidence_children
-                and not self._is_broker_presence_known(cid, state['orders'][cid])
-                and state['orders'][cid].get('native_trading_day') == day
+                and now_ns - first_seen[cid]['first_seen_ns'] >= stale_ns
             )
         ]
-
-        probe_lock = self._probe_lock_obj()
-        probe_result = None
-        reprobe_requested = False
-        with probe_lock:
-            if getattr(self, '_probe_state', 'IDLE') == 'COMPLETED' and getattr(self, '_probe_task', None) is not None:
-                task = self._probe_task
-                probe_result = task.get('result')
-                reprobe_requested = bool(task.get('reprobe_requested'))
-                self._probe_task = None
-                self._probe_state = 'IDLE'
-
-        reconcile_evidence = None
-        if probe_result is not None:
-            is_operator = probe_result.get('mode') == 'OPERATOR_RECONCILE'
-            stale_epoch = (
-                probe_result.get('generation') != current_gen
-                or probe_result.get('source_epoch') != current_td_epoch
-                or probe_result.get('adapter_epoch') != adapter_epoch
-            )
-            if stale_epoch:
+        if ttl_expired and snapshot_complete and not day_held:
+            for cid in ttl_expired:
+                order = state['orders'][cid]
                 self._emit_throttled_diag(
-                    ('local_order_probe', 'stale_epoch'),
-                    'LOCAL_ORDER_PROBE_DISCARDED_STALE_EPOCH',
-                    task_id=probe_result.get('task_id'),
-                    reason='CONNECTION_EPOCH_CHANGED',
+                    ('local_order_ttl_release', cid),
+                    'LOCAL_ORDER_TTL_AUTO_RELEASED',
+                    level=logging.WARNING,
+                    contract_id=order['contract_id'],
+                    position_id=order.get('position_id'),
+                    child_order_id=cid,
+                    native_order_id=self.order_id(cid),
+                    reason='STANDALONE_SHORT_TTL_ABSENT_ON_BROKER',
                 )
-                if is_operator:
-                    self._last_reconcile_outcome = {
-                        'status': 'INVALIDATED_STALE_EPOCH',
-                        'task_id': probe_result.get('task_id'),
-                        'reason': 'CONNECTION_EPOCH_CHANGED',
-                        'at_ns': str(now_ns),
-                    }
-            elif probe_result.get('error'):
-                self._emit_throttled_diag(
-                    ('local_order_probe', 'failed'),
-                    'LOCAL_ORDER_PROBE_FAILED',
-                    stage='operator_reconcile_probe' if is_operator else 'broker_snapshot_probe',
-                    task_id=probe_result.get('task_id'),
-                    reason=probe_result['error'],
-                )
-                if is_operator:
-                    self._last_reconcile_outcome = {
-                        'status': 'FAILED',
-                        'task_id': probe_result.get('task_id'),
-                        'reason': probe_result['error'],
-                        'at_ns': str(now_ns),
-                    }
-            else:
-                order_ids = probe_result.get('order_ids') or frozenset()
-                trade_order_ids = probe_result.get('trade_order_ids') or frozenset()
-                targets = probe_result.get('target_child_ids') or frozenset()
-                started_ns = probe_result.get('started_ns')
-                sufficient = (
-                    snapshot_complete
-                    and not day_held
-                    and self._protection_clock_ready()
-                    and not bool((self._health or {}).get('reason'))
-                    and self._probe_evidence_sufficient(probe_result, expected_day=day)
-                )
-                absent_candidates = []
-                for cid in timed_out:
-                    order = state['orders'][cid]
-                    native_id = self.order_id(cid)
-                    if native_id in order_ids or native_id in trade_order_ids:
-                        src = 'PROBE_TRADE' if native_id in trade_order_ids else 'PROBE_ORDER'
-                        self._record_pending_presence(
-                            cid, native_id, source=src,
-                            trading_day=probe_result.get('trading_day') or order.get('native_trading_day') or day,
-                        )
-                        self._emit_throttled_diag(
-                            ('local_order_probe', 'found', cid),
-                            'LOCAL_ORDER_PROBE_FOUND_ON_BROKER',
-                            contract_id=order['contract_id'],
-                            child_order_id=cid,
-                            native_order_id=native_id,
-                            reason='ORDER_EXISTS_ON_BROKER_AWAITING_PUSH',
-                        )
-                        continue
-                    first_obs_ns = self._order_first_observed_ns(cid, order)
-                    if (
-                        sufficient
-                        and cid in targets
-                        and not self._is_broker_presence_known(cid, order)
-                        and cid not in main_evidence_children
-                        and order.get('native_trading_day') == day
-                        and type(started_ns) is int
-                        and (first_obs_ns is None or started_ns >= first_obs_ns)
-                    ):
-                        if is_operator:
-                            absent_candidates.append(cid)
-                        else:
-                            self._emit_throttled_diag(
-                                ('local_order_probe', 'absent_evidence', cid),
-                                'LOCAL_ORDER_PROBE_ABSENT_EVIDENCE',
-                                level=logging.WARNING,
-                                contract_id=order['contract_id'],
-                                position_id=order.get('position_id'),
-                                child_order_id=cid,
-                                native_order_id=native_id,
-                                authority_effect='NONE',
-                                reason='CONTRACT_ISOLATED_AWAITING_RECONCILE',
-                            )
-                if is_operator:
-                    if absent_candidates:
-                        reconcile_evidence = {
-                            'task_id': probe_result.get('task_id'),
-                            'mode': 'OPERATOR_RECONCILE',
-                            'generation': probe_result.get('generation'),
-                            'source_epoch': probe_result.get('source_epoch'),
-                            'adapter_epoch': probe_result.get('adapter_epoch'),
-                            'expected_day': day,
-                            'probe_trading_day': probe_result.get('trading_day'),
-                            'account_key': probe_result.get('account_key'),
-                            'started_ns': started_ns,
-                            'captured_ns': probe_result.get('captured_ns'),
-                            'completed_ns': probe_result.get('completed_ns'),
-                            'candidate_child_ids': frozenset(absent_candidates),
-                        }
-                        self._last_reconcile_outcome = {
-                            'status': 'ABSENCE_VERIFIED',
-                            'task_id': probe_result.get('task_id'),
-                            'child_order_ids': sorted(absent_candidates),
-                            'at_ns': str(now_ns),
-                        }
-                    else:
-                        self._last_reconcile_outcome = {
-                            'status': 'INSUFFICIENT_EVIDENCE' if not sufficient else 'NOT_RELEASABLE',
-                            'task_id': probe_result.get('task_id'),
-                            'sufficient': sufficient,
-                            'at_ns': str(now_ns),
-                        }
-
-        probe_fn = getattr(self, '_broker_snapshot_probe', None)
-        if probe_candidates and callable(probe_fn) and snapshot_complete and not day_held:
-            if reprobe_requested:
-                self._start_or_reuse_probe(
-                    probe_fn,
-                    mode='OPERATOR_RECONCILE',
-                    target_child_ids=probe_candidates,
-                    expected_day=day,
-                    now_ns=now_ns,
-                    current_td_epoch=current_td_epoch,
-                    adapter_epoch=adapter_epoch,
-                    enforce_cooldown=False,
-                )
-            elif reconcile_evidence is None:
-                self._start_or_reuse_probe(
-                    probe_fn,
-                    mode='AUTO_DIAGNOSTIC',
-                    target_child_ids=probe_candidates,
-                    expected_day=day,
-                    now_ns=now_ns,
-                    current_td_epoch=current_td_epoch,
-                    adapter_epoch=adapter_epoch,
-                    enforce_cooldown=True,
-                )
-        return timed_out, reconcile_evidence
+            return [], {
+                'mode': 'STANDALONE_TTL_AUTO_RELEASE',
+                'expected_day': day,
+                'candidate_child_ids': frozenset(ttl_expired),
+            }
+        # Within the short 8s anti-duplicate window, keep normal single-order reservation
+        # without isolating the contract into sync_pending_by_contract.
+        return [], None
 
     def _classify_reconcile_pending(self, state, *, day: str) -> dict[str, list[str]]:
         pending_map = state.get('sync_pending_by_contract') or {}

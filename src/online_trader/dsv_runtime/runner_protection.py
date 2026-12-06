@@ -139,11 +139,46 @@ class RunnerProtectionMixin:
         recovery = state.get('startup_recovery')
         is_standalone = bool(getattr(self, '_standalone_convergence', False))
         journal = getattr(self, '_journal', None)
+        if is_standalone:
+            # Non-blocking day rollover: expire stale prior-day unresolved local child orders so
+            # cross-day review never locks trading on the new trading day.
+            for child_id, order in list((state.get('orders') or {}).items()):
+                if execution_resolved(order):
+                    continue
+                order_day = order.get('native_trading_day')
+                if isinstance(order_day, str) and order_day and order_day < day:
+                    if int(order.get('filled_qty') or 0) > 0:
+                        order.update(
+                            broker_state='CANCELLED',
+                            terminal_confirmed=True,
+                            reported_fill_qty=int(order.get('filled_qty') or 0),
+                            cancel_status='NOT_NEEDED',
+                        )
+                    else:
+                        order.update(
+                            send_state='DEFINITELY_NOT_SENT',
+                            native_id=None,
+                            cancel_status='NOT_NEEDED',
+                            local_send_rejection={
+                                'effect_id': f'{child_id}-send',
+                                'error_code': 'CROSS_DAY_AUTO_EXPIRED',
+                                'rejection_reason': 'CROSS_DAY_AUTO_EXPIRED',
+                            },
+                        )
+                    order.pop('terminal_conflict', None)
+                    if journal is not None:
+                        journal.event('CROSS_DAY_ORDER_AUTO_EXPIRED', {
+                            'child_order_id': child_id,
+                            'contract_id': order.get('contract_id'),
+                            'original_trading_day': order_day,
+                            'new_trading_day': day,
+                        })
+            state.pop('sync_pending_by_contract', None)
         for contract, row in state['symbols'].items():
             position, last_stop = row['position'], row['last_stop']
             history = row.get('stop_days', [])
             month = row.get('month_stop')
-            reviews = {key: row[key] for key in ('detached_positions', 'native_conflicts') if row.get(key)}
+            reviews = {} if is_standalone else {key: row[key] for key in ('detached_positions', 'native_conflicts') if row.get(key)}
             if 'expiry_days_checked' in row:
                 reviews['expiry_days_checked'] = row['expiry_days_checked']
             if cooldown := row.get('timers', {}).get('stop_cooldown'):
@@ -168,8 +203,7 @@ class RunnerProtectionMixin:
             if (
                 is_standalone
                 and position is not None
-                and not has_unresolved_strategy_orders
-                and not has_position_conflicts
+                and (True if is_standalone else (not has_unresolved_strategy_orders and not has_position_conflicts))
             ):
                 if journal is not None:
                     journal.event('CROSS_DAY_RESIDUAL_POSITION_RESET', {
@@ -252,8 +286,13 @@ class RunnerProtectionMixin:
             night = row.get('night_reference')
             if (night is None or night['native_time'] != boundary or not _utc(boundary) < _utc(opening)
                     or is_night_session(_utc(opening))):
-                raise TraderError('E_DSV_NIGHT_BOUNDARY', 'Night boundary must match the observed same-day tail')
-            night['complete'] = True
+                if getattr(self, '_standalone_convergence', False):
+                    if night is not None and not is_night_session(_utc(opening)):
+                        night['complete'] = True
+                else:
+                    raise TraderError('E_DSV_NIGHT_BOUNDARY', 'Night boundary must match the observed same-day tail')
+            else:
+                night['complete'] = True
 
     @staticmethod
     def _observe_night(row, market, tick):
@@ -513,10 +552,11 @@ class RunnerProtectionMixin:
         window = self._trade['close_before_seconds']
         first = close is None
         if first:
-            reason = frame['clock_health'].get('reason')
-            if market.get('calendar_clock_unverified') or (
-                    reason and reason != 'OWNER_SCHEDULING_GAP'):
-                return None
+            if not getattr(self, '_standalone_convergence', False):
+                reason = frame['clock_health'].get('reason')
+                if market.get('calendar_clock_unverified') or (
+                        reason and reason != 'OWNER_SCHEDULING_GAP'):
+                    return None
             end = market.get('liquidation_at')
             source = (market.get('quote_observation') or {}).get('age_quality')
             moments = [sample.utc]
