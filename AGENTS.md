@@ -37,9 +37,9 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 
 ## 3. 交易业务与安全红线
 
-1. **单 Owner / 单 Sender / 单 SQLite 写者**：同一台 Windows 主机最多一个 Runtime；不同主机不互斥（允许同账户多机按柜台规则运行）。每次启动创建进程所有的临时执行库，退出即删除，不跨 boot 交接。严禁把交易 SDK/下单/撤单/保护逻辑移出当前 Owner。**限定例外（已批准）**：允许仅含 CTP `MdApi` 的**只读行情接收器**运行在独立只读子进程中以隔离原生 DLL 崩溃与阻塞释放；该子进程严禁创建 `TraderApi`、严禁访问交易控制管道或临时执行库、无任何账户事实写权限与下单权。
+1. **单 Owner / 单 Sender / 单 SQLite 写者**：同一台 Windows 主机最多一个 Runtime；不同主机不互斥（允许同账户多机按柜台规则运行）。每次启动创建进程所有的临时执行库，退出即删除，不跨 boot 交接。严禁把交易 SDK/下单/撤单/保护逻辑移出当前 Owner。**限定例外（已批准）**：允许两类完全隔离的**只读 CTP 子进程**以隔离原生 DLL 崩溃与阻塞释放——（a）仅含 CTP `MdApi` 的只读行情接收器（`--ctp-md-worker`，`gateway/ctp_worker.py`，严禁创建 `TraderApi`）；（b）仅用于 SimNow 历史结算单只读查询的短生命周期子进程（`--ctp-settlement-worker`，`gateway/ctp_settlement.py`，仅调用 `ReqAuthenticate`/`ReqUserLogin`/`ReqQrySettlementInfo`）。两类子进程均严禁下单/撤单、严禁访问交易控制管道或临时执行库、无任何账户交易事实写权限。
 2. **期货账户权威与 `DISARMED` 安全**：柜台为持仓、委托、成交、资金的最终权威。`DISARMED` 期间只同步事实、推算目标并预览，严禁自动发单或撤单。
-3. **`commit-before-send` 与 `UNKNOWN` 占量**：每次发单/撤单前必须先写入临时 Journal；调用结果未知（`SEND_POSSIBLE` / `UNKNOWN`）时必须保留最大剩余占量并等待核对。所有退出路径共享同一剩余目标；撤单请求未终态前不释放占量，GUI/策略生命周期不得删除保护。
+3. **`commit-before-send` 与 `UNKNOWN` 占量**：每次发单/撤单前必须先写入临时 Journal；调用结果未知（`SEND_POSSIBLE` / `UNKNOWN`）时必须保留最大剩余占量防重（Standalone 采用 8 秒短超时自动释放并在迟到原生回报到达时允许重绑，Replacement/Legacy 保持严格核对闭环）。所有退出路径共享同一剩余目标；撤单请求未终态前不释放占量，GUI/策略生命周期不得删除保护。
 4. **控制通道隔离**：交易控制仅通过同一 Windows 交互用户的 Workbench 通道提交；CLI、公开 API、委托工具仅只读。旧 `runtime-control.json`、`private/operators.json`、watchdog 与 handoff 文件一律忽略。
 5. **参数计算与模板预览边界**：33 项模板、批量 CSV 导入导出、偏移计算器（`offset_calc`）仅返回预览结果，不得直接写入交易权限或覆盖生效配置/保护计划；计算与生效绑定数据哈希与预览哈希，不得以今日未完结 K 线作回退。
 6. **外部对账单只读边界**：对账单比较只读；仅在 `ONLINE_SIM`/开发账本且 Owner 关闭、周期全部平仓、委托终态一致时允许原子登记费用与回执，不改写成交价量或保护，且保持 `DISARMED`。
@@ -79,7 +79,7 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 ### 5.2 随包配置与完整制品交付
 - **本机私有账号与令牌优先从 `.local/` 查找**：极狐发布令牌、自动更新只读令牌、模拟期货账号等本地私有凭据统一放在仓库根目录被 `.gitignore` 忽略的 `.local/` 下（如 `.local/jihulab-release.json`、`.local/jihulab-release.token`、`.local/jihulab-read.token`、`.local/jihulab-owner.token`、`.local/sim-futures-accounts.txt`）；需要相关凭据时优先从 `.local/` 读取，严禁提交到 Git、严禁打印明文、严禁将 `.local/` 整体打入制品。
 - **完整交付制品必须随包带齐配置**（首次/全量安装器、便携包 `RuntimeConfigured`、客户包、测试包均适用）。禁止交付缺配置、空配置或占位配置包；含账户口令的制品只通过获准私有渠道交付。
-- **受管程序更新载荷（`ONLINE_TRADER_UPDATE_PAYLOAD/1`）例外**：仅含程序本体与 `update-payload.json`（`standalone: false, requires_managed_root: true`），严禁包含 `runtime/`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`algo-execution.json`、`update-source.json`、`active.json`、`OnlineTrader.ini`，以免覆盖用户既有配置；单独解压直接启动须 fail-closed 拒绝运行（详见 [delivery.md](docs/delivery.md)）。
+- **受管程序更新载荷（`ONLINE_TRADER_UPDATE_PAYLOAD/1`）例外**：仅含程序本体与 `update-payload.json`（`standalone: false, requires_managed_root: true`），严禁包含 `runtime/`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`algo-execution.json`、`market-data.json`、`update-source.json`、`active.json`、`OnlineTrader.ini`，以免覆盖用户既有配置；单独解压直接启动须 fail-closed 拒绝运行（详见 [delivery.md](docs/delivery.md)）。
 - **可选算法默认不随包打包**：`build-portable.ps1`、`build-test-portable.ps1`、`build-update-payload.ps1` 与 `freeze-portable.ps1` 默认排除 `optional/algo_execution/`，仅在显式传入 `-IncludeAlgoExecution` 时打入。
 - 独立 Trading Runtime 新交付必须显式带入 `runtime.json` 及已确认的 `OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`（不得依赖已废弃的 `runtime-control.json` / `private/operators.json`）。
 - **白银合约规则**：正式交付物允许随包配置白银（含白银主连及上期所 `ag` 具体合约月），适用与其它品种相同的配置校验要求；不得仅因存在白银配置而停止交付，也不得未经确认擅自增删或替换白银合约。

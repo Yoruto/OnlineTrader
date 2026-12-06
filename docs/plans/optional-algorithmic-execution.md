@@ -427,8 +427,8 @@ VWAP / POV 的阶段不能仅因为接口已经预留就默认开放；必须先
 9. 基础安装包和算法增强安装包分别构建、分别验收。
 10. 所有测试结论绑定候选 Git SHA、测试 Profile 和 PASS / FAIL / SKIP / NOT_RUN 证据；未运行的项目不得标记为通过。
 
-## 15. 本 PR 的范围声明
+## 15. 当前落地状态与后续推进
 
-本 PR 仅新增本设计文件，供后续实现拆分和评审。它不新增算法源码、不修改现有交易路径、不更改默认配置、不改变打包方式，也不宣称 Adaptive、TWAP、VWAP 或 POV 已经可用。
+Phase 0（端口/懒加载与原生降级）、Phase 1（Adaptive 自适应定价）、Phase 2（`DIRECT` / `TWAP` 调度）以及 Phase 5 的 Workbench 配置/指标面板与 `-IncludeAlgoExecution` 可选出包开关均已落地源码，核心合同已合入 [architecture.md](../architecture.md)、[runtime.md](../runtime.md)、[workbench.md](../workbench.md) 与 [delivery.md](../delivery.md)。
 
-实施时应按 Phase 0 → Phase 1 → Phase 2 → 数据验收后的 Phase 3 / Phase 4 推进；每个阶段单独评审和回归，避免一次性把未验证的算法引入实盘交易链路。
+后续仅余 Phase 3（`VWAP`）、Phase 4（`POV`）与模拟账户端到端签收；推进前须先验证数据输入覆盖与质量，每个阶段单独评审和回归，避免把未验证算法引入实盘交易链路。

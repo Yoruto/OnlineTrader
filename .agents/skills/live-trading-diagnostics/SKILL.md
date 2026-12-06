@@ -5,7 +5,7 @@ description: Investigate OnlineTrader live, simulation, or desktop incidents usi
 
 # Live Trading & Desktop Incident Diagnostics
 
-Start with [AGENTS.md](../../../AGENTS.md), [diagnostics.md](../../../docs/diagnostics.md), [HANDOVER.md](../../../docs/HANDOVER.md) §7, [runtime.md](../../../docs/runtime.md), and [workbench.md](../../../docs/workbench.md).
+Start with [AGENTS.md](../../../AGENTS.md), [diagnostics.md](../../../docs/diagnostics.md), [HANDOVER.md](../../../docs/HANDOVER.md) §5, [runtime.md](../../../docs/runtime.md), and [workbench.md](../../../docs/workbench.md).
 
 ## Iron law: root cause before any fix
 
@@ -19,7 +19,9 @@ Locate artifacts under `<runtime-root>/diagnostics/` (dev-launcher logs live sep
 - **Startup failures (`E_STARTUP_METADATA`)**: Read `startup-failure.json` (`message` / `detail`) for expired symbols, non-`FUTURE` contracts, CZCE horizon mismatches, or metadata fetch failures (`runtime/desktop_bootstrap.py`, `runtime/startup_metadata.py`).
 - **UI hangs / freezes**: Read `ui-hang-diagnostics.jsonl` (main-thread 16-frame stacks, default 5s threshold, `UI_HANG_RECOVERED`) and `ui-hang-faulthandler.log` (all-thread dumps, 512 KiB cap) from `desktop/ui_hang_monitor.py`.
 - **Execution, risk & order lifecycle**: Inspect `ONLINE_TRADER_DIAGNOSTIC_EVENT/1` streams, correlating by `runtime_boot_id`, `account_pseudonym`, `configuration_revision`, and `event_seq`. Keep `execution_journal_event_seq` (trading chain) separate from `history_snapshot_seq` (history cache).
+- **Standalone self-healing events**: Watch for `LOCAL_ORDER_TTL_AUTO_RELEASED` (8s short-TTL release), `CROSS_DAY_ORDER_AUTO_EXPIRED`, and `CROSS_DAY_RESIDUAL_POSITION_RESET`.
 - **Structural rejects**: Check `order_diagnostics.py` classifications (`EXCHANGE_OPEN_OR_POSITION_LIMIT`, `SELF_TRADE_PREVENTED`, `INVALID_ORDER_PARAMETERS`, `INSUFFICIENT_FUNDS`).
+- **Account history sync**: Check `history_sync_status` in `account-history.db` (read-only) and logs for `AccountHistorySyncWorker` / `--ctp-settlement-worker` (`gateway/ctp_settlement.py`; note `TQKQ` honestly reports `UNAVAILABLE`).
 
 ## Phase 2: High-frequency code-to-cause triage map
 
@@ -27,15 +29,15 @@ Locate artifacts under `<runtime-root>/diagnostics/` (dev-launcher logs live sep
 | --- | --- |
 | No auto-orders after start | Standalone boots `DISARMED` (fact sync + Plan B preview only) until user arms strategy. |
 | `E_STARTUP_METADATA` | Inspect `startup-failure.json` and `configuration/instrument_identity.py` / `startup_metadata.py`. |
-| `CROSS_DAY_MANUAL_REVIEW_REQUIRED` | Prior-day unresolved abnormal order. Regular auto/manual `RECONCILE` is intentionally blocked; verify Scheme A conditions in `controller.py` (no broker presence/`native_id`/trades/alive orders, exact position-vs-lot match; trade-first invalidation; global open disarm). |
-| `RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT` | Single-live-thread probe timed out and prior thread has not exited yet; abnormal contract stays isolated while healthy contracts continue. |
-| `EXTERNAL_ORDER_PRICE_CONFLICT` | Reverse external working order may cross protective or detached reduce price; requires manual cancellation of the external order (`manual_cancel_required`). |
-| `STALE` vs `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>` | `STALE` is Workbench projection lag; `OWNER_RECHECK_OPERATIONS` are allowed only when an existing target ownership baseline is available, no disconnect or `E_STORAGE` failure exists, and Owner revalidates current authoritative state. `QUOTE_AGE` / `FEED_HEALTH_BLOCK` is the Owner market freshness gate (blocks **new opens only**, never protective exits/cancels). `DSV_QUOTE_AGE_EXCEEDED` is Legacy-only. |
-| Optional CTP feed errors / exits | Shadow-only (`TQ_ONLY`/`DUAL_OBSERVE`); verify errors stay isolated in `gateway/ctp_worker.py` / `dsv_runtime/market_feed.py` and never block Owner. |
+| `LOCAL_ORDER_TTL_AUTO_RELEASED` | Expected Standalone self-healing: an unconfirmed local child exceeded 8s (`_STANDALONE_UNCONFIRMED_TTL_SECONDS = 8.0`) with no matching broker order/trade in live snapshot and was released; late native acks re-bind automatically. |
+| `CROSS_DAY_ORDER_AUTO_EXPIRED` / `CROSS_DAY_RESIDUAL_POSITION_RESET` | Expected Standalone `_roll_day()` cleanup: prior-day unresolved local children expired and residual positions reset to target `0` (stays `DISARMED`). |
+| `CROSS_DAY_MANUAL_REVIEW_REQUIRED` / `RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT` / `EXTERNAL_ORDER_PRICE_CONFLICT` | **Replacement / Legacy paths only** (not emitted as blockers in Standalone; see `docs/runtime.md` §9). If observed on Standalone, investigate whether `owner_mode == 'STANDALONE'` / `_is_standalone()` was misconfigured. |
+| `STALE` vs `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>` | `STALE` is Workbench projection lag; `OWNER_RECHECK_OPERATIONS` (including `MANUAL_CLOSE`, `MANUAL_CLOSE_ALL`, `CANCEL_SELECTED`) pass through when target ownership exists and no disconnect/`E_STORAGE` exists. `QUOTE_AGE` / `FEED_HEALTH_BLOCK` is the Owner market freshness gate (blocks **new opens only**, never protective exits/cancels; `CLOCK_UNCERTAIN` is not a blocker). `DSV_QUOTE_AGE_EXCEEDED` is Legacy-only. |
+| Optional CTP feed or settlement worker errors | Both `--ctp-md-worker` (`gateway/ctp_worker.py`) and `--ctp-settlement-worker` (`gateway/ctp_settlement.py`) are isolated read-only subprocesses; verify errors stay isolated and never block Owner. |
 
 ## Phase 3: Trace boundaries & report honestly
 
-1. Trace backward across component boundaries: `Workbench UI -> CommandBus/Named Pipe -> runtime-view -> StandaloneDsvOwner -> ExecutionPlanner/OrderRisk -> ExplicitOrderController/Journal -> DsvSdkAdapter/Broker`.
+1. Trace backward across component boundaries: `Workbench UI -> workbench_shell / CommandBus / Named Pipe -> runtime-view -> StandaloneDsvOwner -> ExecutionPlanner/OrderRisk -> ExplicitOrderController/Journal -> DsvSdkAdapter/Broker`.
 2. Compare the failing path against the expected working path and recent `git log` changes on the implicated files.
 3. Structure every diagnostic report into three explicit sections before proposing any fix:
    - **Confirmed Root Cause** (backed by exact log lines, event sequences, and source file/line references);
