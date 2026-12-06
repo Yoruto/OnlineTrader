@@ -1044,11 +1044,452 @@ class ControllerConvergenceMixin:
         }
         return effects, status_payload, events
 
+    def _plan_cross_day_risk_reduction(
+        self,
+        state,
+        configured_markets,
+        unconfigured_markets,
+        non_strategy_orders,
+        perm_by_cid,
+        ext_by_contract,
+        *,
+        wall_time=None,
+        mono_time=None,
+    ):
+        """Execute strict risk-reduction-only cross-day cleanup while DISARMED (Standalone only).
+
+        Never emits OPEN effects, never modifies ``state['running']``, never blocks healthy
+        contracts on another contract's missing facts/quote/active-order, and respects
+        SHFE/INE today-vs-historical bucket boundaries.
+        """
+        effects = []
+        statuses = {}
+        events = []
+        current_day = state.get('trading_day')
+        if not isinstance(current_day, str) or not current_day:
+            return effects, statuses, events
+
+        all_targets = []
+        for cid in sorted(configured_markets or ()):
+            all_targets.append((cid, configured_markets[cid], True))
+        unconf_map = {m['contract_id']: m for m in (unconfigured_markets or ())}
+        for cid in sorted(unconf_map):
+            all_targets.append((cid, unconf_map[cid], False))
+
+        all_orders = list((state.get('orders') or {}).values())
+        prior_local_by_cid: dict[str, list[dict]] = {}
+        for order in all_orders:
+            if execution_resolved(order):
+                continue
+            order_day = order.get('native_trading_day')
+            if isinstance(order_day, str) and order_day and order_day < current_day:
+                prior_local_by_cid.setdefault(order['contract_id'], []).append(order)
+
+        prior_ext_by_cid: dict[str, list[dict]] = {}
+        for ext_order in (non_strategy_orders or ()):
+            ext_day = ext_order.get('order_trading_day') or ext_order.get('trading_day')
+            if isinstance(ext_day, str) and ext_day and ext_day < current_day:
+                prior_ext_by_cid.setdefault(ext_order['contract_id'], []).append(ext_order)
+
+        # Always cancel still-active prior-day orders (local or external) under DISARMED.
+        for cid in sorted(set(prior_local_by_cid) | set(prior_ext_by_cid)):
+            perm = perm_by_cid.get(cid) or {}
+            can_cancel = bool(perm.get('can_cancel', False))
+            if cid in prior_local_by_cid:
+                local_list = prior_local_by_cid[cid]
+                reqs = self._plan_owned_cancellations(
+                    state,
+                    local_list,
+                    excess_qty=sum(order_risk(o).reservation_qty for o in local_list),
+                    permitted=can_cancel,
+                    wall_time=wall_time,
+                    mono_time=mono_time,
+                    reason='CROSS_DAY_CANCEL',
+                )
+                for req in reqs:
+                    effects.append(req)
+                    events.append({
+                        'event': 'CONVERGENCE_ACTION',
+                        'contract_id': cid,
+                        'action': 'CROSS_DAY_CANCEL_LOCAL_ORDER',
+                        'effect_id': req['id'],
+                        'child_order_id': req['child_order_id'],
+                        'native_order_id': req['native_order_id'],
+                    })
+            if cid in prior_ext_by_cid and can_cancel:
+                for ext_order in prior_ext_by_cid[cid]:
+                    req = self._cancel_non_strategy_order(
+                        state, ext_order, perm=perm, wall_time=wall_time, mono_time=mono_time,
+                    )
+                    if req is not None:
+                        effects.append(req)
+                        events.append({
+                            'event': 'CONVERGENCE_ACTION',
+                            'contract_id': cid,
+                            'action': 'CROSS_DAY_CANCEL_EXTERNAL_ORDER',
+                            'effect_id': req['id'],
+                            'native_order_id': req['native_order_id'],
+                            'direction': ext_order.get('direction'),
+                            'volume_left': ext_order.get('volume_left'),
+                        })
+
+        cleanup = state.get('cross_day_cleanup')
+        cleanup_active = (
+            isinstance(cleanup, dict)
+            and cleanup.get('active') is True
+            and cleanup.get('trading_day') == current_day
+        )
+        if not cleanup_active:
+            return effects, statuses, events
+
+        any_pending = False
+        contract_progress: dict[str, dict] = {}
+        for cid, market, is_configured in all_targets:
+            perm = perm_by_cid[cid]
+            row = state['symbols'].get(cid, {}) if is_configured else {}
+            pos = row.get('position') if is_configured else None
+            pos_orders = self.child_orders(state, pos) if pos is not None else ()
+            target_long, target_short = account_position_target(pos, market, orders=pos_orders)
+            actual_long = int(market.get('long_qty') or 0)
+            actual_short = int(market.get('short_qty') or 0)
+            hist_long = int(market.get('long_historical') or 0)
+            hist_short = int(market.get('short_historical') or 0)
+            manual_long, manual_short = account_position_target(None, market)
+            owned_positions = ([pos] if pos is not None else []) + [
+                state['retired_positions'][pid] for pid in row.get('detached_positions', ())
+            ]
+            pending_summary = contract_pending_summary(all_orders, cid)
+            owned_long = sum(p['owned'] for p in owned_positions if p['direction'] == 'LONG')
+            owned_short = sum(p['owned'] for p in owned_positions if p['direction'] == 'SHORT')
+            overnight_long = min(
+                hist_long,
+                max(0, actual_long - manual_long - owned_long - pending_summary['open_long']),
+            )
+            overnight_short = min(
+                hist_short,
+                max(0, actual_short - manual_short - owned_short - pending_summary['open_short']),
+            )
+            xday_orders = [
+                o for o in all_orders
+                if o.get('convergence_order')
+                and o.get('order_source') == 'CROSS_DAY_RISK_REDUCTION'
+                and o['contract_id'] == cid
+                and not execution_resolved(o)
+            ]
+            has_prior_orders = bool(prior_local_by_cid.get(cid) or prior_ext_by_cid.get(cid))
+            separated = cid.partition('.')[0] in {'SHFE', 'INE'}
+            buckets_inconsistent = bool(market.get('position_buckets_inconsistent'))
+            position_unproved = (
+                market.get('position_known') is False
+                or (separated and buckets_inconsistent)
+            )
+            perm_meta = {
+                'market_phase': perm.get('market_phase'),
+                'evidence_state': perm.get('evidence_state'),
+                'status_source': perm.get('status_source'),
+                'continuous_matching': bool(perm.get('continuous_matching')),
+                'can_open': bool(perm.get('can_open')),
+                'can_close': bool(perm.get('can_close')),
+                'can_cancel': bool(perm.get('can_cancel')),
+            }
+            qty_meta = {
+                'actual_long': actual_long,
+                'actual_short': actual_short,
+                'target_long': target_long,
+                'target_short': target_short,
+                'excess_long': max(0, actual_long - target_long),
+                'excess_short': max(0, actual_short - target_short),
+                'deficit_long': max(0, target_long - actual_long),
+                'deficit_short': max(0, target_short - actual_short),
+                'pending_open_long': pending_summary['open_long'],
+                'pending_open_short': pending_summary['open_short'],
+                'pending_close_long': pending_summary['close_long'],
+                'pending_close_short': pending_summary['close_short'],
+            }
+
+            # Cancel any excess in-flight cross-day close orders if residual dropped.
+            excess_cancel_status = None
+            excess_cancel_wait = None
+            for pos_side, ov_qty in (('LONG', overnight_long), ('SHORT', overnight_short)):
+                side_orders = [o for o in xday_orders if o.get('convergence_side') == pos_side]
+                if not side_orders:
+                    continue
+                risks = [order_risk(order) for order in side_orders]
+                over = 0 if position_unproved else sum(risk.reservation_qty for risk in risks) - ov_qty
+                if over > 0:
+                    reqs = self._plan_owned_cancellations(
+                        state, side_orders, excess_qty=over, permitted=bool(perm.get('can_cancel')),
+                        wall_time=wall_time, mono_time=mono_time,
+                    )
+                    effects.extend(reqs)
+                    if not perm.get('can_cancel'):
+                        excess_cancel_status = self._convergence_deferred_status(perm)
+                        excess_cancel_wait = perm.get('wait_reason')
+                    elif any(risk.send_uncertain for risk in risks) and not reqs:
+                        excess_cancel_status = 'SEND_RESULT_UNKNOWN'
+                    else:
+                        excess_cancel_status = 'CANCELLING_EXCESS_CLOSE'
+
+            if position_unproved:
+                any_pending = True
+                defer_reason = (
+                    'MISSING_TODAY_HIS_BUCKETS'
+                    if (separated and buckets_inconsistent)
+                    else 'POSITION_FACTS_UNAVAILABLE'
+                )
+                statuses[cid] = {
+                    'configured': is_configured,
+                    'status': 'DEFERRED_FACTS_INCOMPLETE',
+                    'wait_reason': defer_reason,
+                    'failure_count': 0,
+                    **qty_meta,
+                    **perm_meta,
+                }
+                events.append({
+                    'event': 'CONVERGENCE_DEFERRED',
+                    'contract_id': cid,
+                    'reason': defer_reason,
+                })
+                contract_progress[cid] = {
+                    'status': 'DEFERRED_FACTS_INCOMPLETE',
+                    'wait_reason': defer_reason,
+                    'overnight_long': overnight_long,
+                    'overnight_short': overnight_short,
+                    'prior_orders_remaining': len(prior_local_by_cid.get(cid, ())) + len(prior_ext_by_cid.get(cid, ())),
+                }
+                continue
+
+            if has_prior_orders:
+                any_pending = True
+                c_status = 'CANCELLING_PRIOR_DAY_ORDERS' if perm.get('can_cancel') else self._convergence_deferred_status(perm)
+                c_wait = 'WAITING_PRIOR_DAY_ORDER_CANCEL' if perm.get('can_cancel') else perm.get('wait_reason')
+                statuses[cid] = {
+                    'configured': is_configured,
+                    'status': c_status,
+                    'wait_reason': c_wait,
+                    'failure_count': 0,
+                    **qty_meta,
+                    **perm_meta,
+                }
+                contract_progress[cid] = {
+                    'status': c_status,
+                    'wait_reason': c_wait,
+                    'overnight_long': overnight_long,
+                    'overnight_short': overnight_short,
+                    'prior_orders_remaining': len(prior_local_by_cid.get(cid, ())) + len(prior_ext_by_cid.get(cid, ())),
+                }
+                continue
+
+            if overnight_long == 0 and overnight_short == 0:
+                if xday_orders:
+                    any_pending = True
+                    st_name = excess_cancel_status or 'CONVERGING_FILL_PENDING'
+                    st_wait = excess_cancel_wait
+                    statuses[cid] = {
+                        'configured': is_configured,
+                        'status': st_name,
+                        'wait_reason': st_wait,
+                        'failure_count': 0,
+                        **qty_meta,
+                        **perm_meta,
+                    }
+                    contract_progress[cid] = {
+                        'status': st_name,
+                        'wait_reason': st_wait,
+                        'overnight_long': 0,
+                        'overnight_short': 0,
+                        'prior_orders_remaining': 0,
+                    }
+                continue
+
+            any_pending = True
+            ticks = market.get('ticks') or ()
+            if not perm.get('can_close', False) or not ticks:
+                defer_status = excess_cancel_status or self._convergence_deferred_status(perm)
+                defer_reason = excess_cancel_wait or perm.get('wait_reason') or 'OUTSIDE_SESSION_OR_NO_QUOTE'
+                statuses[cid] = {
+                    'configured': is_configured,
+                    'status': defer_status,
+                    'wait_reason': defer_reason,
+                    'failure_count': 0,
+                    **qty_meta,
+                    **perm_meta,
+                }
+                events.append({
+                    'event': 'CONVERGENCE_DEFERRED',
+                    'contract_id': cid,
+                    'reason': defer_reason,
+                    'market_phase': perm.get('market_phase'),
+                    'excess_long': overnight_long,
+                    'excess_short': overnight_short,
+                })
+                contract_progress[cid] = {
+                    'status': defer_status,
+                    'wait_reason': defer_reason,
+                    'overnight_long': overnight_long,
+                    'overnight_short': overnight_short,
+                    'prior_orders_remaining': 0,
+                }
+                continue
+
+            contract_status = excess_cancel_status or 'CONVERGING'
+            contract_wait_reason = excess_cancel_wait
+            contract_failures = 0
+            tick = market.get('tick') or ticks[-1]
+            has_ext = bool(ext_by_contract.get(cid))
+            for pos_side, excess_qty in (('LONG', overnight_long), ('SHORT', overnight_short)):
+                if excess_qty <= 0:
+                    continue
+                side_orders = [o for o in xday_orders if o.get('convergence_side') == pos_side]
+                desired, price_reason = self._convergence_close_price(market, pos_side)
+                if desired is None:
+                    contract_status = price_reason
+                    contract_wait_reason = price_reason
+                    events.append({
+                        'event': 'CONVERGENCE_DEFERRED',
+                        'contract_id': cid,
+                        'side': pos_side,
+                        'reason': price_reason,
+                        'excess_qty': excess_qty,
+                    })
+                    continue
+                risks = [order_risk(order) for order in side_orders]
+                pending_qty = sum(risk.reservation_qty for risk in risks)
+                if pending_qty > excess_qty:
+                    continue
+                uncertain = any(
+                    risk.reservation_qty and (risk.send_uncertain or risk.cancel_pending or risk.fact_conflict)
+                    for risk in risks
+                )
+                repricing = False
+                if perm.get('can_cancel', False) and perm.get('continuous_matching', False):
+                    for order in side_orders:
+                        if order.get('native_id') is None or order['broker_state'] != 'ALIVE':
+                            continue
+                        cur_px = Decimal(order['limit_price'])
+                        prop_px = Decimal(desired)
+                        worse = prop_px > cur_px if order['direction'] == 'BUY' else prop_px < cur_px
+                        if worse and (req := self.cancel(order, 'REPRICE', wall_time=wall_time, mono_time=mono_time)):
+                            effects.append(req)
+                            repricing = True
+                if repricing:
+                    contract_status = 'REPRICING'
+                    continue
+                needed = max(0, excess_qty - pending_qty)
+                if needed <= 0:
+                    contract_status = 'SEND_RESULT_UNKNOWN' if uncertain else 'CONVERGING_FILL_PENDING'
+                    continue
+                free_today, free_hist, budget, budget_fact_reason = self._available_account_close(
+                    state, market, ext_by_contract.get(cid, ()), owned_positions, pos_side,
+                )
+                # Overnight residual risk reduction closes historical lots strictly via CLOSE;
+                # never guess CLOSETODAY on SHFE/INE.
+                if not free_hist:
+                    contract_status = 'DEFERRED_FACTS_INCOMPLETE'
+                    contract_wait_reason = (
+                        budget_fact_reason
+                        or ('MISSING_TODAY_HIS_BUCKETS' if budget.buckets_incomplete else 'CLOSE_BUDGET_EXHAUSTED')
+                    )
+                    events.append({
+                        'event': 'CONVERGENCE_DEFERRED',
+                        'contract_id': cid,
+                        'side': pos_side,
+                        'reason': contract_wait_reason,
+                        'needed': needed,
+                        'reserved_qty': sum(item.quantity for item in budget.reservations),
+                        'budget': budget.bucket_summary(),
+                    })
+                    continue
+                min_qty = int(market.get('min_order_qty', 1))
+                max_qty = int(market.get('max_order_qty', 2_147_483_647))
+                offset = 'CLOSE'
+                send_qty = min(needed, free_hist, max_qty)
+                if send_qty < min_qty:
+                    contract_status = 'DEFERRED_BELOW_MIN_QTY'
+                    contract_wait_reason = 'BELOW_MIN_ORDER_QTY'
+                    events.append({
+                        'event': 'CONVERGENCE_DEFERRED',
+                        'contract_id': cid,
+                        'side': pos_side,
+                        'reason': 'BELOW_MIN_ORDER_QTY',
+                        'needed': send_qty,
+                        'min_order_qty': min_qty,
+                    })
+                    continue
+                side_key = pos_side.lower()
+                cond_fp = self._convergence_cond_fp(
+                    offset, desired, free_today, free_hist, excess_qty, has_ext, perm, tick,
+                    broker_today=market.get(f'{side_key}_today'),
+                    broker_hist=market.get(f'{side_key}_historical'),
+                )
+                backoff = self._check_convergence_rejection_backoff(
+                    state, cid, pos_side, cond_fp=cond_fp, wall_time=wall_time, needed=needed,
+                )
+                if backoff is not None:
+                    b_status, b_reason, b_failures, b_event = backoff
+                    contract_failures += b_failures
+                    contract_status = b_status
+                    contract_wait_reason = b_reason
+                    if b_event is not None:
+                        events.append(b_event)
+                    continue
+                req = self.new_convergence_order(
+                    state, cid, pos_side, market, send_qty, desired, offset,
+                    cond_fp=cond_fp,
+                    order_source='CROSS_DAY_RISK_REDUCTION',
+                )
+                effects.append(req)
+                events.append({
+                    'event': 'CONVERGENCE_ACTION',
+                    'contract_id': cid,
+                    'action': 'CROSS_DAY_RISK_REDUCTION_CLOSE',
+                    'side': pos_side,
+                    'direction': req['direction'],
+                    'native_offset': offset,
+                    'quantity': send_qty,
+                    'limit_price': desired,
+                    'configured': is_configured,
+                })
+
+            post_pending = contract_pending_summary(state['orders'].values(), cid)
+            statuses[cid] = {
+                'configured': is_configured,
+                'status': contract_status,
+                'wait_reason': contract_wait_reason,
+                'failure_count': contract_failures,
+                **qty_meta,
+                'pending_open_long': post_pending['open_long'],
+                'pending_open_short': post_pending['open_short'],
+                'pending_close_long': post_pending['close_long'],
+                'pending_close_short': post_pending['close_short'],
+                **perm_meta,
+            }
+            contract_progress[cid] = {
+                'status': contract_status,
+                'wait_reason': contract_wait_reason,
+                'overnight_long': overnight_long,
+                'overnight_short': overnight_short,
+                'prior_orders_remaining': 0,
+            }
+
+        cleanup['contracts'] = contract_progress
+        any_prior_anywhere = bool(prior_local_by_cid or prior_ext_by_cid)
+        if not any_pending and not any_prior_anywhere and state.get('synchronized'):
+            cleanup['active'] = False
+            cleanup['status'] = 'COMPLETED'
+            cleanup['completed_at_sequence'] = int(state.get('sequence') or 0)
+            self.journal.event('CROSS_DAY_CLEANUP_COMPLETED', {
+                'trading_day': current_day,
+                'from_day': cleanup.get('from_day'),
+                'sequence': int(state.get('sequence') or 0),
+            })
+        return effects, statuses, events
+
     def reconcile_stopped_convergence(
         self, state, configured_markets, unconfigured_markets, non_strategy_orders, *,
-        wall_time=None, wall_iso=None, mono_time=None,
+        wall_time=None, wall_iso=None, mono_time=None, status_out=None, events_out=None,
     ):
-        """Reconcile convergence responsibilities while DISARMED (no new opens/closes/reprices)."""
+        """Reconcile convergence and cross-day risk-reduction responsibilities while DISARMED."""
         self._reconcile_convergence_cancels(state, non_strategy_orders)
         if wall_time is None and wall_iso is not None:
             wall_time = datetime.fromisoformat(wall_iso.replace('Z', '+00:00')).timestamp()
@@ -1067,12 +1508,30 @@ class ControllerConvergenceMixin:
         for cid, market in (configured_markets or {}).items():
             if cid in (state.get('symbols') or {}):
                 sync_startup_disposal_state(state, cid, market)
+        current_day = state.get('trading_day')
+        cleanup = state.get('cross_day_cleanup')
+        xday_active = (
+            self._is_standalone()
+            and isinstance(cleanup, dict)
+            and cleanup.get('active') is True
+            and cleanup.get('trading_day') == current_day
+        )
         for cid, perm in perm_by_cid.items():
             manual_by_side = self._startup_pending_manual_closes(state, cid)
             orders = [
                 order for order in state['orders'].values()
                 if order.get('convergence_order') and order['contract_id'] == cid
                 and not execution_resolved(order)
+                and not (
+                    xday_active
+                    and order.get('order_source') == 'CROSS_DAY_RISK_REDUCTION'
+                    and order.get('native_trading_day') == current_day
+                )
+                and not (
+                    isinstance(current_day, str)
+                    and isinstance(order.get('native_trading_day'), str)
+                    and order['native_trading_day'] < current_day
+                )
                 and not (
                     order.get('order_source') == 'MANUAL_PENDING_CLOSE'
                     and order.get('convergence_side') in manual_by_side
@@ -1095,6 +1554,22 @@ class ControllerConvergenceMixin:
                 )
                 if manual_res is not None:
                     effects.extend(manual_res[0])
+        if self._is_standalone():
+            xday_effects, xday_statuses, xday_events = self._plan_cross_day_risk_reduction(
+                state,
+                configured_markets,
+                unconfigured_markets,
+                non_strategy_orders,
+                perm_by_cid,
+                ext_by_contract,
+                wall_time=wall_time,
+                mono_time=mono_time,
+            )
+            effects.extend(xday_effects)
+            if isinstance(status_out, dict):
+                status_out.update(xday_statuses)
+            if isinstance(events_out, list):
+                events_out.extend(xday_events)
         return effects
 
     def plan_convergence(self, state, configured_markets, unconfigured_markets, non_strategy_orders, wall_time,

@@ -88,6 +88,7 @@ CONVERGENCE_WAIT_MESSAGES = {
     'DEFERRED_STRUCTURAL_REJECTION': '柜台拒单条件未变化，等待持仓/挂单或盘口变化后重试',
     'DEFERRED_STARTUP_EVIDENCE_PENDING': '启动证据待核对，暂缓自动收敛（不影响其他正常合约）',
     'WAITING_NON_STRATEGY_CANCEL': '正在撤销非策略活动挂单',
+    'WAITING_PRIOR_DAY_ORDER_CANCEL': '正在自动撤销跨日遗留活动挂单',
 }
 
 
@@ -139,7 +140,7 @@ def convergence_status_label(conv_state: str | None, wait_reason: str | None, *,
         return '状态待确认'
     if code in {'DEFERRED_SESSION_OR_QUOTE', 'DEFERRED_OUTSIDE_SESSION', 'DEFERRED_QUOTE_UNAVAILABLE'}:
         return '休市待平'
-    if code == 'CANCELLING_NON_STRATEGY_ORDERS':
+    if code in {'CANCELLING_NON_STRATEGY_ORDERS', 'CANCELLING_PRIOR_DAY_ORDERS'}:
         return '撤销委托中'
     return '收敛平仓中' if configured else '清仓收敛中'
 

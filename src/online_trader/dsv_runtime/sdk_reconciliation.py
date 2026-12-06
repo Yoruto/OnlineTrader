@@ -864,6 +864,7 @@ class SdkReconciliationMixin:
             cid for cid in pending_local
             if (
                 cid not in main_evidence_children
+                and (state['orders'][cid].get('native_trading_day') or day) == day
                 and now_ns - first_seen[cid]['first_seen_ns'] >= stale_ns
             )
         ]

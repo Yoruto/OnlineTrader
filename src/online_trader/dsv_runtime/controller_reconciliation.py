@@ -144,6 +144,116 @@ class ControllerReconciliationMixin:
             payload['source'] = source
         self.journal.event('CROSS_DAY_MANUAL_RESOLUTION_SUPERSEDED', payload)
 
+    def _reactivate_cross_day_cleanup(self, state, *, reason: str, contract_id: str | None = None) -> None:
+        if not self._is_standalone():
+            return
+        current_day = state.get('trading_day')
+        if not isinstance(current_day, str) or not current_day:
+            return
+        cleanup = state.get('cross_day_cleanup')
+        if not isinstance(cleanup, dict) or cleanup.get('trading_day') != current_day:
+            cleanup = {
+                'active': True,
+                'from_day': None,
+                'trading_day': current_day,
+                'status': 'ACTIVE',
+                'started_at_sequence': int(state.get('sequence') or 0),
+                'completed_at_sequence': None,
+                'contracts': {},
+            }
+            state['cross_day_cleanup'] = cleanup
+        else:
+            cleanup['active'] = True
+            cleanup['status'] = 'ACTIVE'
+            cleanup['completed_at_sequence'] = None
+        cleanup['retriggered_by'] = reason
+        if contract_id:
+            cleanup.setdefault('contracts', {}).setdefault(contract_id, {})['retriggered_by'] = reason
+
+    def _supersede_cross_day_local_expiry(
+        self,
+        state,
+        order,
+        *,
+        fact_kind: str,
+        native_id: str,
+        status: str | None = None,
+        source: str | None = None,
+    ) -> None:
+        """Re-bind late real broker ORDER / TRADE / BROKER_PRESENCE after local cross-day expiry."""
+        expiry = order.get('cross_day_local_expiry')
+        order_day = order.get('native_trading_day')
+        current_day = state.get('trading_day')
+        is_prior_day = isinstance(order_day, str) and isinstance(current_day, str) and order_day < current_day
+        if not isinstance(expiry, dict):
+            if is_prior_day and self._is_standalone():
+                self._reactivate_cross_day_cleanup(
+                    state, reason=f'LATE_PRIOR_DAY_{fact_kind}', contract_id=order.get('contract_id'),
+                )
+            return
+        if fact_kind == 'ORDER':
+            already = bool(expiry.get('superseded_by_native'))
+            expiry['superseded_by_native'] = True
+            expiry['superseded_by_kind'] = 'ORDER'
+            expiry['superseded_native_order_id'] = native_id
+            expiry['superseded_status'] = status
+            if status == 'ALIVE' and order.get('cancel_status') == 'NOT_NEEDED':
+                order['cancel_status'] = expiry.get('prior_cancel_status')
+                expiry['cancel_status_restored'] = True
+            self._reactivate_cross_day_cleanup(
+                state, reason='LATE_ORDER', contract_id=order.get('contract_id'),
+            )
+            if not already:
+                self.journal.event('CROSS_DAY_LOCAL_EXPIRY_SUPERSEDED', {
+                    'child_order_id': order['child_order_id'],
+                    'contract_id': order['contract_id'],
+                    'native_order_id': native_id,
+                    'fact_kind': fact_kind,
+                    'status': status,
+                    'original_trading_day': expiry.get('original_trading_day'),
+                    'expired_on_day': expiry.get('expired_on_day'),
+                })
+        elif fact_kind == 'TRADE':
+            first_trade = not expiry.get('late_trade_seen')
+            expiry['late_trade_seen'] = True
+            expiry['late_trade_native_order_id'] = native_id
+            self._reactivate_cross_day_cleanup(
+                state, reason='LATE_TRADE', contract_id=order.get('contract_id'),
+            )
+            if first_trade:
+                self.journal.event('CROSS_DAY_LATE_TRADE_REBOUND', {
+                    'child_order_id': order['child_order_id'],
+                    'contract_id': order['contract_id'],
+                    'native_order_id': native_id,
+                    'original_trading_day': expiry.get('original_trading_day'),
+                    'expired_on_day': expiry.get('expired_on_day'),
+                })
+        elif fact_kind == 'BROKER_PRESENCE':
+            already = bool(expiry.get('broker_presence_observed'))
+            expiry['broker_presence_observed'] = True
+            expiry['broker_presence_source'] = source
+            if (
+                source in {'MAIN_ORDER', 'PROBE_ORDER'}
+                and order.get('broker_state') in {None, 'NOT_SEEN', 'ALIVE'}
+                and not order.get('terminal_confirmed')
+            ):
+                expiry['superseded_by_broker_presence'] = True
+                if order.get('cancel_status') == 'NOT_NEEDED':
+                    order['cancel_status'] = expiry.get('prior_cancel_status')
+                    expiry['cancel_status_restored'] = True
+            self._reactivate_cross_day_cleanup(
+                state, reason='LATE_BROKER_PRESENCE', contract_id=order.get('contract_id'),
+            )
+            if not already:
+                self.journal.event('CROSS_DAY_LOCAL_EXPIRY_BROKER_PRESENCE', {
+                    'child_order_id': order['child_order_id'],
+                    'contract_id': order['contract_id'],
+                    'native_order_id': native_id,
+                    'source': source,
+                    'original_trading_day': expiry.get('original_trading_day'),
+                    'expired_on_day': expiry.get('expired_on_day'),
+                })
+
     def record_broker_presence(self, state, observations, *, frame):
         """Persist positive broker existence evidence into the current boot Journal."""
         standalone = self._is_standalone()
@@ -198,6 +308,13 @@ class ControllerReconciliationMixin:
             }
             order['broker_presence_observed'] = record
             self._supersede_manual_resolution(
+                state,
+                order,
+                fact_kind='BROKER_PRESENCE',
+                native_id=native_id,
+                source=source,
+            )
+            self._supersede_cross_day_local_expiry(
                 state,
                 order,
                 fact_kind='BROKER_PRESENCE',
@@ -536,6 +653,13 @@ class ControllerReconciliationMixin:
                 order,
                 fact_kind=fact['kind'],
                 native_id=native_id,
+            )
+            self._supersede_cross_day_local_expiry(
+                state,
+                order,
+                fact_kind=fact['kind'],
+                native_id=native_id,
+                status=fact.get('status'),
             )
             if fact['kind'] == 'ORDER':
                 if stamp := fact.get('source_time_ns'):

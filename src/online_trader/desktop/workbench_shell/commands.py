@@ -547,6 +547,10 @@ class WorkbenchCommandsCoordinator:
             host.show_home_feedback(host.notice_label.text())
             return
         connection = host.view.get('connection') or {}
+        if connection.get('execution_mode') == 'STANDALONE':
+            host.notice_label.setText('Standalone 模式已启用跨交易日自动恢复，无需人工处置跨日委托。')
+            host.show_home_feedback(host.notice_label.text())
+            return
         review_rows = [
             row
             for row in (connection.get('cross_day_manual_review') or ())

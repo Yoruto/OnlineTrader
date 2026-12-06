@@ -307,8 +307,13 @@ class WorkbenchWindow(StatusWindow):
         )
         for name in ('close', 'flatten', 'cancel', 'cancel_entries', 'reconcile'):
             self.command_buttons[name].setEnabled(owner_controls)
+        is_standalone_mode = bool(
+            self.view is not None
+            and (self.view.get('connection') or {}).get('execution_mode') == 'STANDALONE'
+        )
         has_cross_day = bool(
             self.view is not None
+            and not is_standalone_mode
             and (self.view.get('connection') or {}).get('cross_day_manual_review')
         )
         resolve_button = self.command_buttons['resolve_cross_day']

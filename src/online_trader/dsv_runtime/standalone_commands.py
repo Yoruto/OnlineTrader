@@ -228,6 +228,8 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
             raise TraderError('E_REVISION_CONFLICT', '待核对处置命令已退役，请刷新工作台后选择实际持仓平仓')
         manual_resolve = parameters.get('cross_day_manual_resolve')
         if manual_resolve is not None:
+            if (snapshot.get('scope') or {}).get('owner_mode') == 'STANDALONE':
+                raise TraderError('E_AUTH', 'Standalone 模式已启用跨交易日自动恢复，不再支持跨日人工结案')
             if type(manual_resolve) is not dict:
                 raise TraderError('E_SCHEMA', 'Cross-day manual resolution requires an object payload')
             allowed_resolve_keys = {

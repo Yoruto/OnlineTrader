@@ -2068,18 +2068,19 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
         snap_after = session.snapshot()
-        self.assertTrue(execution_resolved(snap_after['orders'][conv_child]))
+        self.assertFalse(snap_after['running'])
+        expired_order = snap_after['orders'][conv_child]
+        self.assertTrue(execution_resolved(expired_order))
+        self.assertEqual(expired_order['send_state'], 'UNKNOWN')
+        self.assertIsInstance(expired_order.get('cross_day_local_expiry'), dict)
         self.assertFalse(snap_after.get('sync_pending_by_contract'))
-        # Non-blocking rollover automatically resolves the prior-day convergence order and emits a fresh 5-lot close!
-        if not snap_after['running']:
-            adapter.command(session, {'id': 'cmd-rearm-conv', 'action': 'START'})
-            clock.advance(1_000)
-            api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1055.0)
-            api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-            adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+        # Without calling START (DISARMED), Standalone automatically sends a 5-lot CLOSE for overnight residual!
         day2_conv_sends = [c for c in api.calls[calls_before_roll:] if c[0] == CONTRACT_A]
         self.assertEqual(len(day2_conv_sends), 1)
+        self.assertEqual(day2_conv_sends[0][1], 'SELL')
+        self.assertEqual(day2_conv_sends[0][2], 'CLOSE')
         self.assertEqual(day2_conv_sends[0][3], 5)
+        self.assertFalse(any(c[2] == 'OPEN' for c in api.calls[calls_before_roll:]))
 
         # Part B: Global DISARMED during cross-day resolution MUST also stop CONTRACT_B's remaining open target!
         acct_disarm = 'DEV:audit-round2-global-disarm'

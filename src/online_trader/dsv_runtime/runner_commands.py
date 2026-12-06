@@ -458,6 +458,8 @@ class RunnerCommandsMixin:
             }
             return [{'reason': 'INVENTORY_CLOSE_ACCEPTED', 'contract_id': cid, 'side': side, 'max_close': qty}], []
         if action == 'RESOLVE_CROSS_DAY_ORDERS':
+            if getattr(self, '_standalone_convergence', False):
+                raise TraderError('E_AUTH', 'Standalone 模式已启用跨交易日自动恢复，不再支持跨日人工结案')
             resolved = self._controller.resolve_cross_day_manual(
                 state,
                 child_order_ids=command['child_order_ids'],

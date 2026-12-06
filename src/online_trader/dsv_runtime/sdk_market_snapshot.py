@@ -237,6 +237,7 @@ def build_market(
                 if field in position_entry:
                     result[field] = position_entry[field]
             if not position_entry.get('buckets_consistent', True):
+                result['position_buckets_inconsistent'] = True
                 if standalone_model:
                     for side in ('long', 'short'):
                         total_qty = int(result[f'{side}_qty'])
@@ -247,7 +248,11 @@ def build_market(
                     result['position_known'] = False
         else:
             result.update(ZERO_POSITION_FIELDS)
-            if not position_snapshot.get('raw_complete', False) and not standalone_model:
+            if (
+                position_snapshot.get('read_failed')
+                or code in (position_snapshot.get('invalid_contracts') or ())
+                or (not position_snapshot.get('raw_complete', False) and not standalone_model)
+            ):
                 result['position_known'] = False
     else:
         for field, native in POSITION_FIELDS.items():

@@ -9,7 +9,7 @@
 1. **交易持续可用原则（非阻塞交易）**：只要**账号数据正常、行情正常、策略正常**，系统就必须保持能够进行交易。无论出现什么核对或判断类问题（如无法核对持仓、无法判断委托等），都不能阻塞交易进行。
 2. **委托/订单/持仓二元归属原则**：所有委托、订单与持仓**只分为两类**——**本机记录的人工操作**与**非人工操作（无论是否由本机策略进行）**。在进行持仓收敛、撤单、平仓、预算核算与保护等处理时，只按照这两类进行区分与处理，不再额外拆分多套归属态。
 
-Standalone 保留的**极简物理防线**包括：`DISARMED` 启动零自动发单、连接/重连实时柜台快照等待、交易所交易时段与新开仓 `QUOTE_AGE` 门禁、未确认子单 8 秒短时防重、交易所拒单退避，以及 `E_STORAGE` 存储损坏停机。
+Standalone 保留的**极简物理防线**包括：`DISARMED` 启动零自动开仓（仅保留经确认的跨交易日遗留非人工风险自动减仓与旧单撤销例外）、连接/重连实时柜台快照等待、交易所交易时段与新开仓 `QUOTE_AGE` 门禁、未确认子单 8 秒短时防重、交易所拒单退避，以及 `E_STORAGE` 存储损坏停机（旁路人工来源库异常不触发停机，按非人工降级并自动恢复）。
 
 ---
 
@@ -37,7 +37,7 @@ Standalone 通过 `manual_inventory.py` 与 `dsv_storage/manual_origins.py` 将�
 
 | 场景 | Standalone 现行合同 |
 | --- | --- |
-| **启动未启用策略（`DISARMED`）** | 同步柜台事实、对配置合约执行 Plan B 推算目标、为有仓非配置合约设定目标 `0` 并在 Workbench 预览差异；**严禁自动发单或撤单**。 |
+| **启动未启用策略（`DISARMED`）** | 同步柜台事实、对配置合约执行 Plan B 推算目标、为有仓非配置合约设定目标 `0` 并在 Workbench 预览差异；**严禁普通开仓、追单或自动 ARM**；仅在确认跨交易日切换后，允许执行严格的 `risk_reduction_only` 跨日自动风险清理（撤销旧日活动委托、平掉已确认的跨日残余非人工昨仓），完成后保持 `DISARMED`。 |
 | **停开后仍有已授权责任** | 停止新开仓和主动账户收敛，继续处理既有保护目标和风险收缩撤单。 |
 | **启动策略后（`ARMED`）** | 逐合约按 Actual 与 Target 执行收敛；优先撤销不再需要的非人工挂单；按优先级分配退出与开仓额度。 |
 | **非配置合约存在持仓** | `DsvSdkAdapter._capture_account_positions()` 统一抓取全账户持仓快照并复用于非配置合约订阅与收敛，策略目标为 `0`（保留本机当日人工仓），`ARMED` 后以激进限价平掉超额仓位。 |
@@ -50,9 +50,11 @@ Standalone 通过 `manual_inventory.py` 与 `dsv_storage/manual_origins.py` 将�
 ## 3. 日内交易边界、Plan B 启动推算与跨交易日处理
 
 1. **日内定位与权威交易日**：现阶段仅支持日内交易，不延续上一交易日策略持仓与旧报单意图。交易日由权威交易日历与柜台事实确定，不以自然日 00:00 切分；同交易日凌晨重启不执行跨日清仓，也不重置当日成交次数与止损统计。
-2. **跨交易日自动清理（`runner_protection.py:_roll_day`）**：
-   - 连续运行进入新交易日时，Standalone **自动作废上一交易日未终结的本机子单**（标记 `DEFINITELY_NOT_SENT`，记录 `CROSS_DAY_ORDER_AUTO_EXPIRED`），清空旧日 `sync_pending_by_contract` / 冲突标记并重置旧日持仓基线（`CROSS_DAY_RESIDUAL_POSITION_RESET`），新交易日保持 `DISARMED` 等待授权；
-   - 上一交易日残余昨仓目标一律设为 `0`，获得授权（`ARMED`）后于首个可平仓时段自动清仓，不因上日 K 线或历史成交缺失而阻塞。
+2. **跨交易日自动清理与 `DISARMED` 自动风险减仓（`runner_protection.py` / `controller_convergence.py` / `controller_reconciliation.py`）**：
+   - 连续运行进入新交易日时，Standalone 对柜台完整快照中已不存在的上一交易日未决本机子单记录显式本地交易日过期事实（`cross_day_local_expiry`，记录 `CROSS_DAY_ORDER_AUTO_EXPIRED`），**保留原始 `send_state` / `broker_state` / `native_id` / `filled_qty` 而绝不伪造 `DEFINITELY_NOT_SENT` 或柜台 `CANCELLED`**；若柜台快照不完整则保留占量并自动重试；若迟到真实 `ORDER` / `TRADE` / 柜台存在性证据到达则自动重新绑定并重新激活跨日清理；
+   - 若新交易日柜台仍存在旧日活动委托（本机或非本机），在 `DISARMED` 下自动撤单并等待终态；
+   - 上一交易日残余非人工昨仓目标一律设为 `0`，由 `reconcile_stopped_convergence()` 在 `DISARMED` 下以严格 `risk_reduction_only` 模式于首个合法平仓时段自动平仓（遵循 `SHFE`/`INE` 今昨分桶、行情有效性与涨跌停退避，每合约独立处置、不阻塞正常合约、绝不产生 `OPEN`），全部清理完成后继续保持 `DISARMED`；
+   - Standalone 已移除跨日人工处置按钮、确认弹窗与 `RESOLVE_CROSS_DAY_ORDERS` 命令入口（自动恢复状态通过投影 `connection.cross_day_cleanup` 只读展示）；Replacement/Legacy 路径仍保留原 Scheme A 受限人工恢复合同。
 3. **Plan B 启动推算（`startup_inference.py` / `runner_preview.py`）**：
    - 通过唯一权威交易日历（`gateway/native_days.py`）与日历驱动覆盖的分钟 K 线（`sdk_adapter.py` 动态订阅当日完整跨度，移除 400 根截断）对配置合约做启动推算：
      - **`PROVED`**：完整证据下当日成交与 K 线信号匹配策略规则且未触发止损/全平/强平（或空仓基线），保留策略目标并建立均价/`peak`/`half_stage` 基线；进入本 boot 正常执行（`ACTIVE_IN_BOOT`）后不再被 Plan B 覆盖。

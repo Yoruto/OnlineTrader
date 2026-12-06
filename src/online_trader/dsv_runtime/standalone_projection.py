@@ -695,7 +695,20 @@ def workbench_view(
     config['config_snapshot_hash'] = content_hash(config_snapshot)
     owner_fault_detail = snapshot.get('owner_fault_detail')
     has_sync_isolation = bool(snapshot.get('sync_pending_by_contract'))
-    cross_day_review = cross_day_unresolved_orders(snapshot)
+    is_standalone_scope = scope.get('owner_mode') == 'STANDALONE'
+    cross_day_review = [] if is_standalone_scope else cross_day_unresolved_orders(snapshot)
+    raw_cleanup = snapshot.get('cross_day_cleanup')
+    cross_day_cleanup = (
+        {
+            'active': bool(raw_cleanup.get('active')),
+            'from_day': raw_cleanup.get('from_day'),
+            'trading_day': raw_cleanup.get('trading_day'),
+            'status': raw_cleanup.get('status'),
+            'retriggered_by': raw_cleanup.get('retriggered_by'),
+            'contracts': copy.deepcopy(raw_cleanup.get('contracts') or {}),
+        }
+        if isinstance(raw_cleanup, dict) else None
+    )
     startup_evidence_pending = [
         {
             'contract_id': item['contract_id'],
@@ -762,8 +775,13 @@ def workbench_view(
                        'account_positions': account_positions,
                        'non_strategy_orders_count': len(snapshot.get('convergence_cancels') or {}),
                        'cross_day_manual_review': cross_day_review,
+                       'cross_day_cleanup': cross_day_cleanup,
                        'startup_evidence_pending': startup_evidence_pending,
                        'reconciliation_probe': reconciliation_probe,
+                       'manual_origin_health': (
+                           dict(snapshot['manual_origin_health'])
+                           if isinstance(snapshot.get('manual_origin_health'), dict) else None
+                       ),
                        'pending_transactions': 0},
         'markets': markets, 'cycles': cycles, 'orders': orders, 'trades': trades,
         'minute_bars': minute_bars,

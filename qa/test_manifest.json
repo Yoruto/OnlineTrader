@@ -5484,6 +5484,36 @@
       ],
       "case_overrides": {}
     },
+    "test_standalone_attribution_and_cross_day": {
+      "tier": "T1",
+      "domains": [
+        "standalone-attribution-and-cross-day"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [],
+      "timeout_seconds": 30,
+      "cases": [
+        "JointAttributionCrossDayTests.test_joint_corrupt_manual_origins_and_cross_day_auto_recovery",
+        "ManualOriginDegradationTests.test_alias_write_failure_keeps_exact_matched_origins_valid",
+        "ManualOriginDegradationTests.test_corrupt_db_and_missing_machine_guid_never_falsify_account_positions_complete_or_block_strategy",
+        "ManualOriginDegradationTests.test_locked_db_degrades_with_bounded_backoff_without_quarantine_and_recovers",
+        "ManualOriginDegradationTests.test_normal_missing_corrupt_quarantine_and_recreate",
+        "ManualOriginDegradationTests.test_recovery_attribution_stability_restores_without_side_effect_and_locks_after_side_effect",
+        "StandaloneCrossDayAutoRecoveryTests.test_cross_day_local_expiry_preserves_evidence_and_late_order_trade_presence_rebind",
+        "StandaloneCrossDayAutoRecoveryTests.test_four_contract_independent_cross_day_handling_under_disarmed",
+        "StandaloneCrossDayAutoRecoveryTests.test_limit_locked_shfe_bucket_guard_restart_recovery_and_night_midnight_no_false_roll"
+      ],
+      "case_overrides": {}
+    },
     "test_standalone_report": {
       "tier": "T2",
       "domains": [

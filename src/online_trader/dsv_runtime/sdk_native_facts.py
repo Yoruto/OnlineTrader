@@ -437,6 +437,11 @@ def collect_order_facts(
                     and not binding['cross_day_manual_resolution'].get('superseded_by_broker_presence')
                 )
                 or (
+                    isinstance(binding.get('cross_day_local_expiry'), dict)
+                    and not binding['cross_day_local_expiry'].get('superseded_by_native')
+                    and not binding['cross_day_local_expiry'].get('superseded_by_broker_presence')
+                )
+                or (
                     binding['send_state'] == 'NATIVE_SEEN'
                     and binding.get('native_order_time_ns') is None
                     and int(binding.get('filled_qty') or 0) > 0

@@ -422,8 +422,12 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         state = self._bind(session)
         if command.get('action') == 'MANUAL_OPEN':
             authorized_day = command['expected_day']
+            complete_fn = (
+                (lambda: bool(self.connection.broker_connected and self.connection.complete()))
+                if self.connection is not None else True
+            )
             self.step(session, trading_day=self._reconcile_trading_day_arg(),
-                      complete=lambda: self.connection.broker_connected and self.connection.complete(),
+                      complete=complete_fn,
                       force_full_round=True)
             state = session.snapshot()
             if state['trading_day'] != authorized_day:
@@ -1121,16 +1125,11 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 account_positions=account_positions,
             )
             all_markets = markets + frame['unconfigured_markets']
-            try:
-                classified = self._manual_inventory(day, orders, trades, all_markets, sample, bindings)
-            except TraderError as error:
-                if error.code != 'E_STORAGE':
-                    raise
-                self._emit_throttled_diag(('manual_origins', day), 'MANUAL_ORIGIN_READ_FAILED', reason=str(error))
-                for item in all_markets:
-                    item['manual_origin_pending'] = True
-                frame['account_positions_complete'] = False
-                classified = {}
+            classified, origin_audit_update = self._manual_inventory(
+                day, orders, trades, all_markets, sample, bindings, state=state,
+            )
+            if origin_audit_update is not None:
+                frame['manual_origin_audit_update'] = origin_audit_update
             external_open = {}
             for order in non_strategy:
                 if order['native_offset'] == 'OPEN':
@@ -1242,6 +1241,8 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 'account_mapping_supported': True,
                 'raw_complete': False,
                 'complete': False,
+                'read_failed': True,
+                'invalid_contracts': set(),
                 'raw_positions': {},
                 'entries': {},
                 'generation': getattr(self, '_position_snapshot_gen', 0),
@@ -1254,6 +1255,8 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 'account_mapping_supported': True,
                 'raw_complete': False,
                 'complete': False,
+                'read_failed': True,
+                'invalid_contracts': set(),
                 'raw_positions': {},
                 'entries': {},
                 'generation': getattr(self, '_position_snapshot_gen', 0),
@@ -1268,6 +1271,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         new_cache = {}
         raw_positions = {}
         entries = {}
+        invalid_contracts = set()
         raw_complete = True
         changed = False
         for code, pos in positions.items():
@@ -1284,6 +1288,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             new_cache[code] = (sig, entry, consistent)
             if entry is None:
                 raw_complete = False
+                invalid_contracts.add(code)
                 continue
             if not consistent:
                 raw_complete = False
@@ -1301,6 +1306,9 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             'account_mapping_supported': True,
             'raw_complete': raw_complete,
             'complete': complete,
+            'snapshot_complete': bool(snapshot_complete and not day_held),
+            'read_failed': False,
+            'invalid_contracts': invalid_contracts,
             'raw_positions': raw_positions,
             'entries': entries,
             'generation': getattr(self, '_position_snapshot_gen', 0),
@@ -1336,14 +1344,19 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                     'limit_price': number(order.limit_price),
                 }
                 stamp = getattr(order, 'insert_date_time', None)
-                if type(stamp) is int and stamp > 0 and order.offset == 'CLOSETODAY':
+                explicit_day = _explicit_broker_trading_day(order)
+                inferred_day = explicit_day
+                if inferred_day is None and type(stamp) is int and stamp > 0:
                     try:
-                        evidence['trading_day'] = native_day(self._calendar_for(contract_id), contract_id, str(stamp))['trading_day']
+                        inferred_day = native_day(self._calendar_for(contract_id), contract_id, str(stamp))['trading_day']
                     except TraderError as error:
                         if error.code not in {'E_FACT_BARRIER', 'E_CALENDAR_INCOMPLETE'}:
                             raise
-                        # No proved offset bucket. The order reserves both buckets.
-                        evidence['trading_day'] = None
+                        inferred_day = None
+                if inferred_day is not None:
+                    evidence['order_trading_day'] = inferred_day
+                if type(stamp) is int and stamp > 0 and order.offset == 'CLOSETODAY':
+                    evidence['trading_day'] = inferred_day
                 result.append(evidence)
         return result
 
@@ -1601,7 +1614,12 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         ext_codes = {item['contract_id'] for item in non_strategy}
         conv_codes = {
             o['contract_id'] for o in state['orders'].values()
-            if o.get('convergence_order') and not execution_resolved(o) and o['contract_id'] not in self.contracts
+            if (
+                o.get('convergence_order')
+                or (isinstance(o.get('native_trading_day'), str) and o['native_trading_day'] < day)
+            )
+            and not execution_resolved(o)
+            and o['contract_id'] not in self.contracts
         }
         target_codes = set(ext_codes - set(self.contracts)) | conv_codes
         entries = account_positions['entries'] if isinstance(account_positions, dict) else {}
@@ -1610,6 +1628,18 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         )
         snapshot_ok = bool(
             account_positions['complete'] if isinstance(account_positions, dict) else positions_ok
+        )
+        account_read_failed = bool(
+            isinstance(account_positions, dict) and account_positions.get('read_failed')
+        )
+        account_snapshot_ready = bool(
+            account_positions.get('snapshot_complete', snapshot_ok)
+            if isinstance(account_positions, dict) else positions_ok
+        )
+        invalid_contracts = (
+            set(account_positions.get('invalid_contracts') or ())
+            if isinstance(account_positions, dict)
+            else set()
         )
         if entries:
             for code, pos_entry in entries.items():
@@ -1627,12 +1657,19 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         for code in sorted(target_codes):
             pos_entry = entries.get(code) if mapping_supported else None
             pos = None if mapping_supported else all_positions.get(code)
+            buckets_inconsistent = False
             if mapping_supported:
                 if pos_entry is not None:
-                    position_known = bool(snapshot_ok and pos_entry.get('buckets_consistent', False))
+                    buckets_inconsistent = not pos_entry.get('buckets_consistent', False)
+                    position_known = bool(
+                        account_snapshot_ready
+                        and not account_read_failed
+                        and code not in invalid_contracts
+                        and pos_entry.get('buckets_consistent', False)
+                    )
                 else:
                     # Absent from account-level mapping is zero only when the whole snapshot is complete.
-                    position_known = bool(snapshot_ok)
+                    position_known = bool(snapshot_ok and not account_read_failed and code not in invalid_contracts)
             else:
                 position_known = bool(snapshot_ok)
                 if pos is None:
@@ -1649,6 +1686,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                         position_known = False
                 if pos is not None:
                     pos_entry, consistent = _normalize_position_entry(code, pos)
+                    buckets_inconsistent = pos_entry is not None and not consistent
                     position_known = bool(snapshot_ok and pos_entry is not None and consistent)
             quote = self.quotes.get(code)
             if quote is None:
@@ -1753,6 +1791,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 'market_permission': perm,
                 **pos_values,
                 'position_known': bool(position_known),
+                'position_buckets_inconsistent': bool(buckets_inconsistent),
                 **freezes,
             }
             if cal is not None:
@@ -2073,16 +2112,156 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             })
         return facts
 
-    def _manual_inventory(self, day, orders, trades, markets, sample, bindings):
+    @staticmethod
+    def _has_strategy_side_effect_for_side(state: dict | None, day: str, contract_id: str, side: str) -> bool:
+        if not isinstance(state, dict):
+            return False
+        for order in (state.get('orders') or {}).values():
+            if order.get('contract_id') != contract_id or order.get('native_trading_day') != day:
+                continue
+            if order.get('order_source') in {'MANUAL_OPEN', 'MANUAL_PENDING_CLOSE'}:
+                continue
+            if order.get('convergence_order'):
+                if order.get('convergence_side') == side:
+                    return True
+                continue
+            order_side = (
+                ('LONG' if order.get('direction') == 'BUY' else 'SHORT')
+                if order.get('effect') == 'OPEN'
+                else ('SHORT' if order.get('direction') == 'BUY' else 'LONG')
+            )
+            if order_side == side:
+                return True
+        row = (state.get('symbols') or {}).get(contract_id) or {}
+        position = row.get('position')
+        if (
+            isinstance(position, dict)
+            and position.get('direction') == side
+            and (position.get('activated_in_boot') or bool(position.get('children')))
+        ):
+            return True
+        return False
+
+    def _manual_inventory(self, day, orders, trades, markets, sample, bindings, *, state=None):
         store = getattr(self, 'manual_origins', None)
-        origins = {} if store is None else store.match_orders(day, orders)
-        if not origins:
-            return {}
-        origins = dict(origins)
+        origins = {}
+        store_health = None
+        if store is not None:
+            origins = dict(store.match_orders(day, orders))
+            store_health = store.health
+            if store.is_degraded:
+                self._emit_throttled_diag(
+                    ('manual_origins', day, store_health.get('state')),
+                    'MANUAL_ORIGIN_READ_FAILED',
+                    state=store_health.get('state'),
+                    error_kind=store_health.get('error_kind'),
+                    reason=store_health.get('reason'),
+                )
+            elif store_health.get('recovered_from_corruption') and store_health.get('quarantine_path'):
+                self._emit_throttled_diag(
+                    ('manual_origins_corrupt', store_health.get('quarantine_path')),
+                    'MANUAL_ORIGIN_CORRUPT_RECOVERED',
+                    quarantine_path=store_health.get('quarantine_path'),
+                )
+            if store_health.get('alias_write_failed'):
+                self._emit_throttled_diag(
+                    ('manual_origins_alias', day),
+                    'MANUAL_ORIGIN_ALIAS_WRITE_FAILED',
+                    reason=store_health.get('alias_error'),
+                )
         for order_id, order in bindings.items():
-            if order['effect'] == 'REDUCE' and not order.get('convergence_order'):
+            if order.get('order_source') == 'MANUAL_OPEN' and order.get('native_trading_day') == day:
+                origins[order_id] = (order['contract_id'], order['direction'], order['native_offset'], 'MANUAL_OPEN')
+            elif (
+                order['effect'] == 'REDUCE'
+                and order.get('order_source') == 'MANUAL_PENDING_CLOSE'
+                and order.get('inventory_source') in {'MANUAL', 'ALL'}
+                and order.get('native_trading_day') == day
+            ):
+                origins[order_id] = (order['contract_id'], order['direction'], order['native_offset'], 'MANUAL_CLOSE')
+            elif order['effect'] == 'REDUCE' and not order.get('convergence_order'):
                 origins[order_id] = (order['contract_id'], order['direction'], order['native_offset'], 'STRATEGY_CLOSE')
+
+        audit_day = ((state.get('manual_origin_audit') or {}).get(day) or {}) if isinstance(state, dict) else {}
+        prev_degraded = audit_day.get('degraded_orders') or {}
+        locked_non_manual = audit_day.get('locked_non_manual') or {}
+        prev_reconfirmed = audit_day.get('reconfirmed_manual') or {}
+        for oid in locked_non_manual:
+            origins.pop(oid, None)
+
+        new_degraded: dict[str, dict[str, str]] = {}
+        new_locked: dict[str, dict[str, str]] = {}
+        new_reconfirmed: dict[str, dict[str, str]] = {}
+
+        if store is not None and store.is_degraded:
+            market_codes = {m['contract_id'] for m in markets}
+            probe_facts = {
+                code: {'session_windows': [w for w in self.periods.get(code, ()) if w['trading_day'] == day],
+                       'evidence': {'invalid_trade_count': 0}, 'today_trades': []}
+                for code in market_codes
+            }
+            self._append_startup_trades(probe_facts, day, trades, self.calendar, calendar_for=self._calendar_for)
+            for code, payload in probe_facts.items():
+                for tr in payload['today_trades']:
+                    oid = tr['order_id']
+                    if tr['offset'] == 'OPEN' and oid not in origins and oid not in prev_degraded and oid not in locked_non_manual:
+                        side = 'LONG' if tr['direction'] == 'BUY' else 'SHORT'
+                        new_degraded[oid] = {'contract_id': code, 'side': side}
+        elif store is not None and not store.is_degraded and prev_degraded:
+            for oid, info in prev_degraded.items():
+                if oid in locked_non_manual or oid in prev_reconfirmed:
+                    continue
+                origin_entry = origins.get(oid)
+                if not origin_entry or origin_entry[3] != 'MANUAL_OPEN':
+                    continue
+                cid = info['contract_id']
+                side = info['side']
+                if self._has_strategy_side_effect_for_side(state, day, cid, side):
+                    origins.pop(oid, None)
+                    new_locked[oid] = {
+                        'contract_id': cid,
+                        'side': side,
+                        'reason': 'STRATEGY_SIDE_EFFECT_ALREADY_EXECUTED',
+                    }
+                else:
+                    new_reconfirmed[oid] = {
+                        'contract_id': cid,
+                        'side': side,
+                        'reason': 'PROVENANCE_RECOVERED_WITHOUT_SIDE_EFFECT',
+                    }
+
+        audit_update = None
+        if store_health is not None and (
+            store_health.get('state') != 'HEALTHY'
+            or store_health.get('recovered_from_corruption')
+            or store_health.get('alias_write_failed')
+            or new_degraded
+            or new_locked
+            or new_reconfirmed
+            or (isinstance(state, dict) and (state.get('manual_origin_health') or {}).get('state') != store_health.get('state'))
+        ):
+            audit_update = {
+                'day': day,
+                'health': {
+                    'state': store_health.get('state'),
+                    'error_kind': store_health.get('error_kind'),
+                    'reason': store_health.get('reason'),
+                    'quarantine_path': store_health.get('quarantine_path'),
+                    'recovered_from_corruption': bool(store_health.get('recovered_from_corruption')),
+                    'alias_write_failed': bool(store_health.get('alias_write_failed')),
+                    'alias_error': store_health.get('alias_error'),
+                    'failure_streak': int(store_health.get('failure_streak') or 0),
+                },
+                'degraded_orders': new_degraded,
+                'lock_non_manual': new_locked,
+                'reconfirmed_manual': new_reconfirmed,
+            }
+
+        for market in markets:
+            market['manual_origin_pending'] = False
         affected = {contract for contract, _, _, origin in origins.values() if origin == 'MANUAL_OPEN'}
+        if not affected:
+            return {}, audit_update
         facts = {
             code: {'session_windows': [w for w in self.periods.get(code, ()) if w['trading_day'] == day],
                    'evidence': {'invalid_trade_count': 0}, 'today_trades': []}
@@ -2096,10 +2275,6 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             if code not in facts:
                 continue
             retained, result[code] = classify_manual_inventory(facts[code]['today_trades'], origins, contract=code)
-            wait = facts[code]['evidence']['invalid_trade_count'] > 0 or any(
-                tr['attribution'] != ATTRIBUTION_CONFIRMED_TODAY for tr in facts[code]['today_trades']
-            )
-            market['manual_origin_pending'] = wait
             cutoff = market.get('liquidation_at')
             prior = market.get('prior_liquidation') or {}
             force_close = bool(
@@ -2109,7 +2284,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             market['manual_force_close'] = force_close
             for side in ('long', 'short'):
                 market['manual_' + side] = min(retained[side.upper()], market[side + '_today'])
-        return result
+        return result, audit_update
 
     def _append_startup_trades(self, facts, day, trades, calendar, *, calendar_for=None):
         seen = {}
@@ -2299,6 +2474,10 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         if trading_day != state.get('trading_day'):
             return False
         if getattr(self, 'owner_mode', None) == 'STANDALONE':
+            if (state.get('cross_day_cleanup') or {}).get('active'):
+                return False
+            if self.manual_origins is not None and self.manual_origins.retry_due():
+                return False
             recovery = state.get('startup_recovery')
             if recovery is None:
                 if not state.get('startup_inferred'):
@@ -2495,10 +2674,12 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         if (state.get('owner_fault_code') or state.get('storage_failed') or row.get('native_conflicts')
                 or row.get('detached_positions') or cid in (state.get('sync_pending_by_contract') or {})
                 or not market.get('account_positions_complete') or market.get('position_known') is not True
-                or market.get('manual_origin_pending') or (self.market_health or {}).get('feed_entry_blocked')
+                or (self.market_health or {}).get('feed_entry_blocked')
                 or not (market.get('market_permission') or {}).get('can_open') or not market.get('ticks')
                 or market.get('external_active_orders') or market.get('pending_margin') is None):
             raise TraderError('E_NOT_READY', '账户、行情或委托尚未核对到可开仓状态')
+        if self.manual_origins is not None:
+            self.manual_origins.ensure_writable(state['trading_day'])
         tick = market['ticks'][-1]
         market['tick'] = tick
         if legal_price(tick, command['limit_price']) != command['limit_price']:
@@ -2689,11 +2870,12 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                            offset=effect['native_offset'], volume=quantity(effect['quantity'], positive=True),
                            limit_price=float(Decimal(effect['limit_price'])), order_id=native, account=self.account)
             source = effect.get('order_source')
-            if source == 'MANUAL_OPEN' or (
-                effect['native_offset'] != 'OPEN' and
-                market.get('manual_' + ('long' if effect['direction'] == 'SELL' else 'short'), 0) > 0
+            if self.manual_origins is not None and (
+                source == 'MANUAL_OPEN' or (
+                    effect['native_offset'] != 'OPEN' and
+                    market.get('manual_' + ('long' if effect['direction'] == 'SELL' else 'short'), 0) > 0
+                )
             ):
-                rejection_reason = 'MANUAL_ORIGIN_STORAGE'
                 order = self.session._state['orders'][effect['child_order_id']]
                 origin = 'STRATEGY_CLOSE'
                 if source == 'MANUAL_OPEN':
@@ -2702,11 +2884,31 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                     order.get('convergence_order') and market.get('manual_force_close')
                 ):
                     origin = 'MANUAL_CLOSE'
-                self.manual_origins.record(
-                    day=effect['trading_day'], order_id=native, contract=effect['contract_id'],
-                    direction=effect['direction'], offset=effect['native_offset'], origin=origin,
-                    command_id=effect.get('command_id', effect['id']), child_id=effect['child_order_id'],
-                )
+                if source == 'MANUAL_OPEN':
+                    rejection_reason = 'MANUAL_ORIGIN_STORAGE'
+                    self.manual_origins.record(
+                        day=effect['trading_day'], order_id=native, contract=effect['contract_id'],
+                        direction=effect['direction'], offset=effect['native_offset'], origin=origin,
+                        command_id=effect.get('command_id', effect['id']), child_id=effect['child_order_id'],
+                    )
+                else:
+                    try:
+                        self.manual_origins.record(
+                            day=effect['trading_day'], order_id=native, contract=effect['contract_id'],
+                            direction=effect['direction'], offset=effect['native_offset'], origin=origin,
+                            command_id=effect.get('command_id', effect['id']), child_id=effect['child_order_id'],
+                        )
+                    except TraderError as origin_error:
+                        if origin_error.code != 'E_STORAGE':
+                            raise
+                        self._emit_throttled_diag(
+                            ('manual_origin_record_degraded', effect['contract_id']),
+                            'MANUAL_ORIGIN_RECORD_DEGRADED',
+                            contract_id=effect['contract_id'],
+                            child_order_id=effect['child_order_id'],
+                            origin=origin,
+                            reason=str(origin_error),
+                        )
         except Exception as error:
             error_code = getattr(error, 'code', 'E_DSV_PRE_SEND')
             self._diag().emit(

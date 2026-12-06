@@ -786,6 +786,8 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 quantity(ext.get('volume_left'), positive=True)
                 if ext.get('trading_day') is not None:
                     _day(ext['trading_day'])
+                if ext.get('order_trading_day') is not None:
+                    _day(ext['order_trading_day'])
 
     def _evaluate(self, state, frame, *, timing=None):
         mono = str(frame['monotonic_ms'])
@@ -819,9 +821,9 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             row.update(stop_days=stops['stop_days'], month_stop=stops['month_stop'],
                        day_stop=stops['day_stopped'], day_stop_reason=stops['day_stopped_reason'])
         if day != old_day:
-            self._roll_day(state, day)
+            self._roll_day(state, day, expire_prior_orders=not standalone_mode)
             self._reset_algo_velocity_baselines()
-            if self._sdk_port is not None:
+            if self._sdk_port is not None or standalone_mode:
                 state['running'] = False
         if state['session_id'] is not None and frame['session_id'] != state['session_id']:
             self._reset_algo_velocity_baselines()
@@ -852,6 +854,31 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 if child_id in native_seen or child_id in present_seen:
                     raise TraderError('E_DSV_NATIVE_FACT', 'Negative reconciliation contradicts native facts in this round')
                 self._controller.confirm_absent(state, child_id, frame=frame)
+        if (
+            standalone_mode
+            and frame.get('synchronized') is True
+            and frame.get('broker_order_snapshot_complete', True) is True
+        ):
+            alive_native_children = {
+                fact['child_order_id']
+                for fact in frame['native']
+                if fact.get('kind') == 'ORDER' and fact.get('status') == 'ALIVE'
+            }
+            present_order_children = {
+                item['child_order_id']
+                for item in frame.get('broker_present_orders', ())
+                if item.get('source') in {'MAIN_ORDER', 'PROBE_ORDER'}
+            }
+            self._expire_prior_day_local_orders(
+                state,
+                day,
+                active_native_children=alive_native_children,
+                present_children=present_order_children,
+            )
+            pending = {
+                child for child in pending
+                if child in state['orders'] and not execution_resolved(state['orders'][child])
+            }
         if frame.get('synchronized') is False:
             self._mark_unsynchronized(state)
             self._reset_algo_velocity_baselines()
@@ -866,6 +893,8 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 for cid in isolated_contracts:
                     self._reset_algo_velocity_baselines(cid)
         if getattr(self, '_standalone_convergence', False) and state['synchronized']:
+            if origin_update := frame.get('manual_origin_audit_update'):
+                self._apply_manual_origin_audit(state, origin_update, frame['sequence'])
             recovery = state.get('startup_recovery') or {}
             needs_startup = bool(frame.get('startup_account_facts')) or any(
                 c not in recovery or bool((recovery.get(c) or {}).get('recovery_deferred_by_disposal'))
@@ -1061,19 +1090,98 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                     state['convergence_status'] = statuses
                     self._emit_convergence_diagnostics(statuses, events)
                     return effects
+                cleanup_statuses = {}
+                cleanup_events = []
                 effects = self._controller.reconcile_stopped_convergence(
                     state, observed_configured, unconfigured_observed, ext_orders,
                     wall_time=conv_wall_s, wall_iso=frame['wall_time'], mono_time=conv_mono_s,
+                    status_out=cleanup_statuses, events_out=cleanup_events,
                 )
-                state['convergence_status'] = self._compute_convergence_preview(
+                preview = self._compute_convergence_preview(
                     state, observed_configured, unconfigured_observed, ext_orders,
                     wall_iso=frame['wall_time'], clock_unverified=bool(state.get('clock_recovery_required')),
                 )
+                for cid, cstat in cleanup_statuses.items():
+                    preview[cid] = cstat
+                state['convergence_status'] = preview
+                if cleanup_events or cleanup_statuses:
+                    self._emit_convergence_diagnostics(preview, cleanup_events)
                 return effects
         effects = plan_execution_round(self._controller, state, execution_work, converge=converge)
         if getattr(self, '_standalone_convergence', False):
             update_account_close_rows(state, list(market_rows.values()) + frame.get('unconfigured_markets', []))
         return decisions, effects
+
+    def _apply_manual_origin_audit(self, state, update, sequence):
+        day = update.get('day') or state['trading_day']
+        audit_root = state.setdefault('manual_origin_audit', {})
+        # Retain current day audit only to avoid unbounded checkpoint growth.
+        for stale_day in [k for k in audit_root if k != day]:
+            audit_root.pop(stale_day, None)
+        audit_day = audit_root.setdefault(day, {
+            'degraded_orders': {},
+            'locked_non_manual': {},
+            'reconfirmed_manual': {},
+        })
+        health = update.get('health')
+        if isinstance(health, dict):
+            prev_state = (state.get('manual_origin_health') or {}).get('state')
+            state['manual_origin_health'] = dict(health)
+            if health.get('state') != prev_state:
+                self._journal.event('MANUAL_ORIGIN_HEALTH_CHANGED', {
+                    'trading_day': day,
+                    'previous_state': prev_state,
+                    'state': health.get('state'),
+                    'error_kind': health.get('error_kind'),
+                    'quarantine_path': health.get('quarantine_path'),
+                    'sequence': sequence,
+                })
+        new_degraded = update.get('degraded_orders') or {}
+        if new_degraded:
+            degraded_map = audit_day.setdefault('degraded_orders', {})
+            added = {}
+            for oid, info in new_degraded.items():
+                if oid not in degraded_map:
+                    entry = dict(info) | {'first_degraded_seq': sequence}
+                    degraded_map[oid] = entry
+                    added[oid] = entry
+            if added:
+                self._journal.event('MANUAL_ORIGIN_DEGRADED', {
+                    'trading_day': day,
+                    'orders': added,
+                    'health_state': (health or {}).get('state') if isinstance(health, dict) else None,
+                    'sequence': sequence,
+                })
+        new_locked = update.get('lock_non_manual') or {}
+        if new_locked:
+            locked_map = audit_day.setdefault('locked_non_manual', {})
+            added_lock = {}
+            for oid, info in new_locked.items():
+                if oid not in locked_map:
+                    entry = dict(info) | {'locked_seq': sequence}
+                    locked_map[oid] = entry
+                    added_lock[oid] = entry
+            if added_lock:
+                self._journal.event('MANUAL_ORIGIN_LOCKED_NON_MANUAL', {
+                    'trading_day': day,
+                    'orders': added_lock,
+                    'sequence': sequence,
+                })
+        new_reconfirmed = update.get('reconfirmed_manual') or {}
+        if new_reconfirmed:
+            reconf_map = audit_day.setdefault('reconfirmed_manual', {})
+            added_reconf = {}
+            for oid, info in new_reconfirmed.items():
+                if oid not in reconf_map:
+                    entry = dict(info) | {'reconfirmed_seq': sequence}
+                    reconf_map[oid] = entry
+                    added_reconf[oid] = entry
+            if added_reconf:
+                self._journal.event('MANUAL_ORIGIN_RECONFIRMED', {
+                    'trading_day': day,
+                    'orders': added_reconf,
+                    'sequence': sequence,
+                })
 
     def _observe_clock(self, state, frame, timing):
         state.update(time_semantics_version=TIME_SEMANTICS, time_sample=frame['time_sample'],

@@ -92,7 +92,27 @@ class SelfRecoveryUiClosureTests(unittest.TestCase):
                     'native_trading_day': '2026-04-08',
                 },
             ]
+            # Standalone retires manual cross-day resolution button and confirmation dialogs.
             window._runtime_client_store.apply(cross_state, cursor2, pub2)
+            app.processEvents()
+            self.assertTrue(btn.isHidden())
+            self.assertFalse(btn.isEnabled())
+            with (
+                patch.object(window, 'message_box_cls') as msg_cls,
+                patch.object(window._runtime_command_bus, 'submit') as submit,
+            ):
+                window.resolve_cross_day_orders()
+            msg_cls.assert_not_called()
+            submit.assert_not_called()
+
+            # Replacement/Legacy mode keeps Scheme A cross-day manual resolution button & payload contract.
+            cross_state_repl, cursor3, pub3 = _standalone_state(builder, step=2, seq=3)
+            cross_state_repl['view']['connection']['execution_mode'] = 'REPLACEMENT'
+            cross_state_repl['view']['blocks'] = [{'reason_code': 'CROSS_DAY_MANUAL_REVIEW_REQUIRED', 'active': True}]
+            cross_state_repl['view']['connection']['cross_day_manual_review'] = list(
+                cross_state['view']['connection']['cross_day_manual_review']
+            )
+            window._runtime_client_store.apply(cross_state_repl, cursor3, pub3)
             app.processEvents()
             self.assertFalse(btn.isHidden())
             self.assertTrue(btn.isEnabled())

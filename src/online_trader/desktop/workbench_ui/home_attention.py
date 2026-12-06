@@ -321,6 +321,29 @@ def attention_summary(
                 '系统会自动对照完整柜台快照，数量仍保留，请勿重复下单'
             ],
         )
+    elif (
+        connection.get('execution_mode') == 'STANDALONE'
+        and isinstance(connection.get('cross_day_cleanup'), Mapping)
+        and connection['cross_day_cleanup'].get('active')
+    ):
+        cleanup = connection['cross_day_cleanup']
+        contracts = cleanup.get('contracts') or {}
+        active_cids = [str(cid) for cid in contracts][:4]
+        detail_cids = '、'.join(active_cids)
+        if len(contracts) > 4:
+            detail_cids += f' 等 {len(contracts)} 个合约'
+        msg = (
+            f'正在自动撤单并平仓清理跨交易日遗留非人工风险（{detail_cids}），完成后继续保持未启动（DISARMED），不会自动开新仓。'
+            if detail_cids
+            else '正在自动核对并清理跨交易日遗留非人工风险，完成后继续保持未启动（DISARMED），不会自动开新仓。'
+        )
+        result.update(
+            title='正在自动清理跨交易日遗留风险',
+            reconcile=False,
+            detail_target='orders',
+            detail_text='查看委托',
+            items=[msg],
+        )
     elif startup_pending:
         pending_cids = '、'.join(str(row['contract_id']) for row in startup_pending[:4])
         if len(startup_pending) > 4:

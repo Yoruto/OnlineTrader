@@ -44,7 +44,7 @@ Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Tradi
   - 若已有目标归属基线且未断连/存储故障（`E_STORAGE`），放行降风险操作（停策略、暂停开仓、撤单 `CANCEL_SELECTED`、人工平仓 `MANUAL_CLOSE` / `MANUAL_CLOSE_ALL`、全平并停止、重新核对），由 Owner 按最新实态裁决；
   - 不得把界面 `STALE` 误判为「Owner 行情滞后」；仅当 Owner 明确返回 Standalone 的 `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>`（或 Legacy 的 `DSV_QUOTE_AGE_EXCEEDED`）时显示行情滞后或断流提示。
 - **状态提示与断线重连**：
-  - Standalone 下不再因时钟异常、单合约未确认子单或启动证据不足锁死整个工作台（本机未确认子单保留 8 秒防重窗口后由 Owner 自动释放；`CROSS_DAY_MANUAL_REVIEW_REQUIRED`、`STARTUP_EVIDENCE_PENDING`、`EXTERNAL_ORDER_PRICE_CONFLICT` 相关处置引导仅作为 Replacement/Legacy 对照路径的防御性保留）；
+  - Standalone 下不再因时钟异常、单合约未确认子单、来源库旁路故障或启动证据不足锁死整个工作台（本机未确认子单保留 8 秒防重窗口后由 Owner 自动释放；跨日遗留旧单与残余非人工昨仓由 Runtime 在 `DISARMED` 下自动撤单与平仓清理并通过 `connection.cross_day_cleanup` 展示只读进度，Standalone 界面不展示跨日人工处置按钮/确认弹窗且拒绝 `RESOLVE_CROSS_DAY_ORDERS`；`CROSS_DAY_MANUAL_REVIEW_REQUIRED`、`STARTUP_EVIDENCE_PENDING`、`EXTERNAL_ORDER_PRICE_CONFLICT` 仅作为 Replacement/Legacy 对照路径保留）；
   - 运行中失联时底部显示已等待时间与 30 秒重试倒计时，支持「立即重连」查询原执行器状态。
 - **左侧导航分区（`WorkbenchLayout`）**：5 个一级分区——`交易工作台`（行情监控、策略持仓）、`订单与成交`（当前委托、自有成交、自有历史订单、账号委托历史、账号成交历史、对账与报表、手动下单）、`策略参数`（监控合约、交易参数与模板、偏移计算、算法执行）、`日志与诊断`（运行事件、连接与行情含 `MarketFeedMonitorPanel` 双行情只读对照面板、命令回执）、`账户与设置`（账户、系统设置、品种信息及可选软件更新）。`MarketFeedMonitorPanel` 按北京时间毫秒级格式做增量刷新（隐藏标签页延后刷新），不直接读取原始录制文件。
 

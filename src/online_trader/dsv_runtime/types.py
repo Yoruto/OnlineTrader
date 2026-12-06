@@ -84,6 +84,7 @@ class ChildOrderRecord(TypedDict, total=False):
     local_cancel_rejection: dict[str, Any] | None
     last_cancel_dispatch: dict[str, Any] | None
     cross_day_manual_resolution: dict[str, Any] | None
+    cross_day_local_expiry: dict[str, Any] | None
 
 
 class LocalOrderFactRecord(TypedDict):

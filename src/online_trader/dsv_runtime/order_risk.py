@@ -57,8 +57,25 @@ def manually_released(order: Mapping[str, Any]) -> bool:
     )
 
 
+def locally_cross_day_expired(order: Mapping[str, Any]) -> bool:
+    """Return True when Standalone locally expired a prior-day order without forging broker facts."""
+    expiry = order.get('cross_day_local_expiry')
+    if not isinstance(expiry, dict):
+        return False
+    order_day = order.get('native_trading_day')
+    expired_day = expiry.get('expired_on_day')
+    return (
+        not expiry.get('superseded_by_native')
+        and not expiry.get('superseded_by_broker_presence')
+        and isinstance(order_day, str)
+        and expiry.get('original_trading_day') == order_day
+        and isinstance(expired_day, str)
+        and expired_day > order_day
+    )
+
+
 def execution_resolved(order: Mapping[str, Any]) -> bool:
-    return terminal(order) or manually_released(order)
+    return terminal(order) or manually_released(order) or locally_cross_day_expired(order)
 
 
 def cancel_risk_blocked(order: Mapping[str, Any]) -> bool:

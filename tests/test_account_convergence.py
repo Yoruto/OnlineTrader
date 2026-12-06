@@ -1760,29 +1760,46 @@ class AccountConvergenceTests(unittest.TestCase):
             f'{day2}T01:09:59Z', '86409000000000', adapter._continuity.previous.clock_epoch,
         )
         adapter._continuity.continuous_samples = 2
-        quotes['SHFE.ag2702'].datetime = f'{day2} 09:10:01.000000'
-        quotes['DCE.p2701'].datetime = f'{day2} 09:10:01.000000'
+        quotes['SHFE.ag2702'].datetime = f'{day2} 09:10:00.000000'
+        quotes['DCE.p2701'].datetime = f'{day2} 09:10:00.000000'
         adapter.synchronized = False
         adapter.step(session, trading_day=day2, complete=True)
         snap_d2_disarmed = session.snapshot()
-        # Even with Day 2 K-line unready, prior-day residual is UNPROVED (target 0), not EVIDENCE_PENDING, and stays DISARMED.
+        # Even with Day 2 K-line unready, prior-day residual is UNPROVED (target 0) and stays DISARMED,
+        # while DISARMED cross-day risk reduction automatically submits CLOSE for the 5 overnight lots (zero OPEN).
+        self.assertFalse(snap_d2_disarmed['running'])
         self.assertEqual(snap_d2_disarmed['startup_recovery']['SHFE.ag2702']['status'], 'UNPROVED')
         self.assertEqual(snap_d2_disarmed['startup_recovery']['SHFE.ag2702']['reason'], 'UNPROVED_OVERNIGHT_POSITION')
         self.assertEqual(snap_d2_disarmed['startup_inference']['SHFE.ag2702']['target_long'], 0)
         self.assertEqual(snap_d2_disarmed['startup_recovery']['DCE.p2701']['status'], 'PROVED')
         self.assertEqual(snap_d2_disarmed['startup_recovery']['DCE.p2701']['lifecycle_state'], 'RECOVERED')
-        self.assertEqual(inserted, [])
-
-        # ARM on Day 2 -> flattens the 5 residual historical lots via CLOSE.
-        session.command({'id': 'cmd-arm-d2', 'action': 'START'})
-        quotes['SHFE.ag2702'].datetime = f'{day2} 09:10:02.000000'
-        quotes['DCE.p2701'].datetime = f'{day2} 09:10:02.000000'
-        adapter.step(session, trading_day=day2, complete=True)
+        self.assertFalse(any(o['offset'] == 'OPEN' for o in inserted))
         ag_closes = [o for o in inserted if o['symbol'] == 'SHFE.ag2702']
         self.assertEqual(len(ag_closes), 1)
         self.assertEqual(ag_closes[0]['direction'], 'SELL')
         self.assertEqual(ag_closes[0]['offset'], 'CLOSE')
         self.assertEqual(ag_closes[0]['volume'], 5)
+
+        # Fill the 5-lot overnight close -> broker flat -> cleanup completes while remaining DISARMED.
+        close_oid = ag_closes[0]['order_id']
+        d2_fill_ns = int(datetime(2026, 11, 14, 1, 10, 1, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
+        adapter.api.get_order()[close_oid].status = 'FINISHED'
+        adapter.api.get_order()[close_oid].volume_left = 0
+        adapter.api.get_order()[close_oid].insert_date_time = d2_fill_ns
+        adapter.api.get_trade()['tr-ag-xday-1'] = SimpleNamespace(
+            trade_id='tr-ag-xday-1', order_id=close_oid, exchange_id='SHFE', instrument_id='ag2702',
+            direction='SELL', offset='CLOSE', volume=5, price=7550.0, trade_date_time=d2_fill_ns,
+        )
+        positions['SHFE.ag2702'].pos_long = 0
+        positions['SHFE.ag2702'].pos_long_his = 0
+        quotes['SHFE.ag2702'].datetime = f'{day2} 09:10:02.000000'
+        quotes['DCE.p2701'].datetime = f'{day2} 09:10:02.000000'
+        adapter.step(session, trading_day=day2, complete=True)
+        snap_d2_done = session.snapshot()
+        self.assertFalse(snap_d2_done['running'])
+        self.assertFalse(snap_d2_done['cross_day_cleanup']['active'])
+        self.assertEqual(snap_d2_done['cross_day_cleanup']['status'], 'COMPLETED')
+        self.assertFalse(any(o['offset'] == 'OPEN' for o in inserted))
 
 
 if __name__ == '__main__':

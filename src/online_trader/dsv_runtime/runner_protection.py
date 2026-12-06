@@ -132,7 +132,63 @@ class RunnerProtectionMixin:
         return (_utc(market['session_open']) <= native < _utc(market['session_close'])
                 and (previous is None or native > _utc(previous)))
 
-    def _roll_day(self, state, day):
+    def _expire_prior_day_local_orders(
+        self,
+        state,
+        day: str,
+        *,
+        active_native_children: set[str] | frozenset[str] = frozenset(),
+        present_children: set[str] | frozenset[str] = frozenset(),
+    ) -> list[str]:
+        """Mark prior-day absent local child orders with explicit local cross-day expiry facts.
+
+        Preserves original ``send_state``, ``broker_state``, ``native_id``, and ``filled_qty``
+        instead of fabricating ``DEFINITELY_NOT_SENT`` or broker ``CANCELLED`` facts.
+        """
+        if not getattr(self, '_standalone_convergence', False):
+            return []
+        journal = getattr(self, '_journal', None)
+        expired: list[str] = []
+        for child_id, order in list((state.get('orders') or {}).items()):
+            if execution_resolved(order):
+                continue
+            order_day = order.get('native_trading_day')
+            if not isinstance(order_day, str) or not order_day or order_day >= day:
+                continue
+            if child_id in active_native_children or child_id in present_children:
+                continue
+            prior_cancel = order.get('cancel_status')
+            order['cross_day_local_expiry'] = {
+                'original_trading_day': order_day,
+                'expired_on_day': day,
+                'prior_send_state': order.get('send_state'),
+                'prior_broker_state': order.get('broker_state'),
+                'prior_cancel_status': prior_cancel,
+                'prior_filled_qty': int(order.get('filled_qty') or 0),
+                'prior_native_id': order.get('native_id'),
+                'superseded_by_native': False,
+                'superseded_by_broker_presence': False,
+            }
+            order.pop('local_order_id', None)
+            order.pop('terminal_conflict', None)
+            if prior_cancel is not None:
+                order['cancel_status'] = 'NOT_NEEDED'
+            expired.append(child_id)
+            if journal is not None:
+                journal.event('CROSS_DAY_ORDER_AUTO_EXPIRED', {
+                    'child_order_id': child_id,
+                    'contract_id': order.get('contract_id'),
+                    'native_id': order.get('native_id'),
+                    'filled_qty': int(order.get('filled_qty') or 0),
+                    'prior_send_state': order.get('send_state'),
+                    'prior_broker_state': order.get('broker_state'),
+                    'original_trading_day': order_day,
+                    'new_trading_day': day,
+                })
+        return expired
+
+    def _roll_day(self, state, day, *, expire_prior_orders: bool = True):
+        old_day = state.get('trading_day')
         self._mark_unsynchronized(state)
         state['trading_day'] = day
         inferred = state.get('startup_inference')
@@ -140,40 +196,23 @@ class RunnerProtectionMixin:
         is_standalone = bool(getattr(self, '_standalone_convergence', False))
         journal = getattr(self, '_journal', None)
         if is_standalone:
-            # Non-blocking day rollover: expire stale prior-day unresolved local child orders so
-            # cross-day review never locks trading on the new trading day.
-            for child_id, order in list((state.get('orders') or {}).items()):
-                if execution_resolved(order):
-                    continue
-                order_day = order.get('native_trading_day')
-                if isinstance(order_day, str) and order_day and order_day < day:
-                    if int(order.get('filled_qty') or 0) > 0:
-                        order.update(
-                            broker_state='CANCELLED',
-                            terminal_confirmed=True,
-                            reported_fill_qty=int(order.get('filled_qty') or 0),
-                            cancel_status='NOT_NEEDED',
-                        )
-                    else:
-                        order.update(
-                            send_state='DEFINITELY_NOT_SENT',
-                            native_id=None,
-                            cancel_status='NOT_NEEDED',
-                            local_send_rejection={
-                                'effect_id': f'{child_id}-send',
-                                'error_code': 'CROSS_DAY_AUTO_EXPIRED',
-                                'rejection_reason': 'CROSS_DAY_AUTO_EXPIRED',
-                            },
-                        )
-                    order.pop('terminal_conflict', None)
-                    if journal is not None:
-                        journal.event('CROSS_DAY_ORDER_AUTO_EXPIRED', {
-                            'child_order_id': child_id,
-                            'contract_id': order.get('contract_id'),
-                            'original_trading_day': order_day,
-                            'new_trading_day': day,
-                        })
-            state.pop('sync_pending_by_contract', None)
+            state['cross_day_cleanup'] = {
+                'active': True,
+                'from_day': old_day,
+                'trading_day': day,
+                'status': 'ACTIVE',
+                'started_at_sequence': int(state.get('sequence') or 0),
+                'completed_at_sequence': None,
+                'contracts': {},
+            }
+            if journal is not None:
+                journal.event('CROSS_DAY_ROLLOVER_CLEANUP_ACTIVATED', {
+                    'from_day': old_day,
+                    'trading_day': day,
+                })
+            if expire_prior_orders:
+                self._expire_prior_day_local_orders(state, day)
+                state.pop('sync_pending_by_contract', None)
         for contract, row in state['symbols'].items():
             position, last_stop = row['position'], row['last_stop']
             history = row.get('stop_days', [])
