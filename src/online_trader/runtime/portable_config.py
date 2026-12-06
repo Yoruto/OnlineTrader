@@ -39,20 +39,45 @@ def _read(root, name):
         raise TraderError('E_RUNTIME_CONFIG', f'Cannot read a valid {name}') from None
 
 
-class _ConfiguredCredentials:
-    """Read-only backend for the existing provider-specific credential references."""
+class PlaintextCredentialProvider:
+    """Explicit plaintext credential backend backed by private/OnlineTrader-defaults.json.
 
-    def __init__(self):
-        self._values = {}
+    Follows the unified CredentialProvider contract with masked repr so plaintext
+    credentials never leak into logs, diagnostics, IPC payloads, or update bundles.
+    """
 
-    def add(self, target, username, password):
+    backend_kind = 'PLAINTEXT_FILE'
+    supports_write = False
+
+    def __init__(self) -> None:
+        self._values: dict[str, dict[str, str]] = {}
+
+    def __repr__(self) -> str:
+        return 'PlaintextCredentialProvider(<masked>)'
+
+    def add(self, target: str, username: str, password: str) -> None:
         self._values[target] = {'username': username, 'password': password}
 
-    def get(self, target):
+    def get(self, target: str) -> dict[str, str]:
         try:
             return self._values[target].copy()
         except KeyError:
             raise TraderError('E_CREDENTIALS', 'The selected account lacks a private configuration') from None
+
+    def put(self, target: str, username: str, password: str) -> None:
+        raise TraderError(
+            'E_CREDENTIALS',
+            'Portable plaintext credentials are read-only at runtime; edit private/OnlineTrader-defaults.json',
+        )
+
+    def delete(self, target: str) -> None:
+        raise TraderError(
+            'E_CREDENTIALS',
+            'Portable plaintext credentials are read-only at runtime; edit private/OnlineTrader-defaults.json',
+        )
+
+
+_ConfiguredCredentials = PlaintextCredentialProvider
 
 
 class PortableAccountStore(AccountStore):

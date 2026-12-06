@@ -181,9 +181,12 @@ def run_session(store, selected, request, *, use_profile_file=False, workbench_e
             )
         process = None
         try:
-            process = ViewProcess(pipe, selected['account_key'], store.directory, session.ledger,
-                                  store.history_path(selected))
-            with RuntimeInstanceRegistration(store, selected, pipe):
+            with RuntimeInstanceRegistration(
+                store, selected, pipe, boot_id=session.boot_id, startup_phase='STARTING',
+            ) as registration:
+                process = ViewProcess(pipe, selected['account_key'], store.directory, session.ledger,
+                                      store.history_path(selected))
+                registration.update_phase('RUNNING')
                 result = run_confirmed_start(request_path, output, configured_store=store,
                                              trusted_control_pid=process.trusted_pid,
                                              use_portable_profile_file=use_profile_file,

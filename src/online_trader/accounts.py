@@ -5,6 +5,7 @@ Credential Manager, outside the append-only journal and configuration exports.
 """
 from contextlib import ExitStack
 from dataclasses import dataclass
+from typing import Protocol
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -55,8 +56,25 @@ def validate_simulation_defaults(values):
     _password(values['kq_password'])
 
 
+class CredentialProvider(Protocol):
+    """Unified credential storage contract shared by Windows Vault and portable plaintext configs."""
+
+    backend_kind: str
+    supports_write: bool
+
+    def get(self, target: str) -> dict[str, str]: ...
+    def put(self, target: str, username: str, password: str) -> None: ...
+    def delete(self, target: str) -> None: ...
+
+
 class WindowsVault:
     """Generic per-user credentials, persisted locally; no machine/service fallback."""
+
+    backend_kind = 'WINDOWS_VAULT'
+    supports_write = True
+
+    def __repr__(self) -> str:
+        return 'WindowsVault(<masked>)'
     class Credential(ctypes.Structure):
         _fields_ = [('Flags',wintypes.DWORD),('Type',wintypes.DWORD),('TargetName',wintypes.LPWSTR),
             ('Comment',wintypes.LPWSTR),('LastWritten',wintypes.FILETIME),('CredentialBlobSize',wintypes.DWORD),

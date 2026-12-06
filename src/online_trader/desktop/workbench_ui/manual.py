@@ -223,7 +223,7 @@ class ManualTradingPanel:
         view = self._get_current_view()
         config = view['configuration'] if view is not None else {}
         bound = self.manual_code.currentText() in (config.get('scoped_contracts') or self._get_names())
-        ready = (
+        ready = bool(
             self.manual_controls_enabled
             and view is not None
             and (config.get('manual_single_order') or

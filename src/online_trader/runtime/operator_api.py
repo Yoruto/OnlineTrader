@@ -76,14 +76,38 @@ class WorkbenchEndpoint:
                     scope_row = stream.execute('SELECT payload FROM scope WHERE id=1').fetchone()
                     receipt_row = stream.execute(
                         "SELECT payload FROM receipts WHERE kind='RUNTIME_COMMAND' AND id=?", (command_id,)).fetchone()
-                    if scope_row is None or receipt_row is None:
+                    if scope_row is None:
                         return None
                     scope = strict_loads(scope_row[0])
+                    if scope.get('account_key') != self.account_key or scope.get('owner_mode') != 'STANDALONE':
+                        raise TraderError('E_AUTH', 'The command belongs to a different Runtime authority')
+                    if receipt_row is None:
+                        domain_row = stream.execute(
+                            "SELECT digest, payload FROM receipts WHERE kind='COMMAND' AND id=?",
+                            (command_id,),
+                        ).fetchone()
+                        if domain_row is None:
+                            return None
+                        domain_digest, domain_raw = domain_row
+                        domain_receipt = strict_loads(domain_raw)
+                        synthesized = {
+                            'command_id': command_id,
+                            'payload_hash': str(domain_digest),
+                            'status': 'COMMITTED',
+                            'receipt_revision': '1',
+                            'tx_id': 'target-' + str(domain_digest)[:40],
+                            'event_seq': '1',
+                            'durable_seq': '1',
+                            'state_revision': '1',
+                            'error_code': 'NONE',
+                            'reason': '领域命令已提交，正在等待运行回执同步。',
+                            'evidence_ids': [str(domain_receipt.get('state_after_digest') or '')[:32]],
+                        }
+                        return {'command_id': command_id, 'operation': None, 'scope': None, 'parameters': None,
+                                'binding': None}, synthesized
                     bundle = strict_loads(receipt_row[0])
                     command, receipt = bundle['command'], bundle['receipt']
-                    if (scope.get('account_key') != self.account_key
-                            or scope.get('owner_mode') != 'STANDALONE'
-                            or command.get('operation') not in WORKBENCH_OPERATIONS
+                    if (command.get('operation') not in WORKBENCH_OPERATIONS
                             or command.get('command_id') != command_id
                             or receipt.get('command_id') != command_id):
                         raise TraderError('E_AUTH', 'The command belongs to a different Runtime authority')
@@ -124,10 +148,18 @@ class WorkbenchEndpoint:
                     if application == 0x44535631:
                         row = stream.execute('SELECT payload FROM scope WHERE id=1').fetchone()
                         target_scope = None if row is None else strict_loads(row[0])
-                        saved = stream.execute(
-                            "SELECT payload FROM events WHERE kind='DSV_PARAMETERS_SAVED' ORDER BY seq DESC LIMIT 1"
+                        checkpoint_row = stream.execute(
+                            'SELECT payload FROM checkpoint WHERE id=1'
                         ).fetchone()
-                        current_revision = '1' if saved is None else str(strict_loads(saved[0])['config_revision'])
+                        checkpoint_state = None if checkpoint_row is None else strict_loads(checkpoint_row[0])
+                        current_revision = None
+                        if isinstance(checkpoint_state, dict) and checkpoint_state.get('config_revision') is not None:
+                            current_revision = str(checkpoint_state['config_revision'])
+                        if current_revision is None:
+                            saved = stream.execute(
+                                "SELECT payload FROM events WHERE kind='DSV_PARAMETERS_SAVED' ORDER BY seq DESC LIMIT 1"
+                            ).fetchone()
+                            current_revision = '1' if saved is None else str(strict_loads(saved[0])['config_revision'])
                         if (target_scope is None or target_scope.get('account_key') != self.account_key
                                 or target_scope.get('owner_mode') != 'STANDALONE'
                                 or target_scope.get('runtime_boot_id') != binding['kernel_boot_id']

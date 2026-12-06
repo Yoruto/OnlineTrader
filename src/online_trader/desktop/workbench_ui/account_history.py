@@ -142,6 +142,7 @@ class AccountHistoryPanel:
         self.account_history_request_number = 0
         self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
         self.account_history_coverage = []
+        self.account_history_sync_status: dict[str, dict[str, object]] = {}
         self.account_history_pending = set()
         self.account_history_error = None
         self._refresh_needed = False
@@ -371,6 +372,7 @@ class AccountHistoryPanel:
         if old_account not in (None, binding[0]):
             self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
             self.account_history_coverage = []
+            self.account_history_sync_status = {}
         first = last - timedelta(days=365)
         self.account_history_range = (first.isoformat(), last.isoformat())
         self._set_account_history_status('正在从 Runtime 原账本读取账号历史…')
@@ -418,6 +420,8 @@ class AccountHistoryPanel:
             self._render_account_history()
             return
         self.account_history_coverage = value.get('coverage', [])
+        if isinstance(value.get('sync_status'), dict):
+            self.account_history_sync_status = dict(value['sync_status'])
         if section in self.account_history_records:
             records = self.account_history_records[section]
             for record in value.get('records', []):
@@ -460,6 +464,9 @@ class AccountHistoryPanel:
             f'仅有自有事实 {facts_only} 日，未观察 {missing} 日。'
             '未观察不代表零成交；旧日缺口需经核实的结算来源补齐。'
         )
+        sync_summary = self._format_sync_status_summary()
+        if sync_summary:
+            status = status + ' ' + sync_summary
         if self.account_history_pending:
             status = '正在读取账号历史；保留上次可信结果。 ' + status
         if self.account_history_error:
@@ -483,6 +490,31 @@ class AccountHistoryPanel:
         self._sync_day_combos((self.account_trade_from, self.account_trade_to), trade_days)
         self._render_account_history_tables()
         self._on_updated()
+
+    def _format_sync_status_summary(self) -> str:
+        sync_map = getattr(self, 'account_history_sync_status', None)
+        if not isinstance(sync_map, dict) or not sync_map:
+            return ''
+        labels = {'TRADES': '成交', 'POSITIONS': '持仓', 'FUNDS': '资金'}
+        states = {
+            'RUNNING': '同步中',
+            'COMPLETE': '已完成',
+            'COMPLETE_EMPTY': '无记录',
+            'FAILED': '失败',
+            'UNAVAILABLE': '暂不可用',
+        }
+        parts = []
+        for key in ('TRADES', 'POSITIONS', 'FUNDS'):
+            item = sync_map.get(key)
+            if not isinstance(item, dict):
+                continue
+            state_label = states.get(str(item.get('status') or ''), str(item.get('status') or '未知'))
+            count = item.get('record_count')
+            if item.get('status') == 'COMPLETE' and isinstance(count, int):
+                parts.append(f'{labels[key]}={state_label}({count}条)')
+            else:
+                parts.append(f'{labels[key]}={state_label}')
+        return ('历史回溯：' + '、'.join(parts) + '。') if parts else ''
 
     @staticmethod
     def _sync_day_combos(combos, days):

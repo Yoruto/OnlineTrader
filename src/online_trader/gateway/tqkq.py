@@ -32,9 +32,10 @@ def account_number(value):
         return decimal_text(Decimal(text).quantize(Decimal('0.000000000001'), rounding=ROUND_HALF_EVEN))
 
 
-def broker_account_facts(api, account):
+def broker_account_facts(api, account, *, positions_mapping=None):
     """Copy the native sections from one SDK update without inferring ownership."""
     funds = api.get_account(account=account)
+    raw_positions = positions_mapping if positions_mapping is not None else api.get_position(account=account)
     positions = [
         {'contract_id': code, 'long': position.pos_long, 'short': position.pos_short,
          'long_today': getattr(position, 'pos_long_today', None),
@@ -43,7 +44,7 @@ def broker_account_facts(api, account):
          'short_historical': getattr(position, 'pos_short_his', None),
          'long_reference_price': number(getattr(position, 'open_price_long', None)),
          'short_reference_price': number(getattr(position, 'open_price_short', None))}
-        for code, position in api.get_position(account=account).items()
+        for code, position in raw_positions.items()
         if position.pos_long or position.pos_short
     ]
     orders = [

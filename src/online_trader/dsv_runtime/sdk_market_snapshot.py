@@ -5,6 +5,7 @@ No threads, no SDK lifecycle ownership, and no send/cancel authority live here.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import copy
 from datetime import datetime
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
@@ -17,10 +18,13 @@ from online_trader.dsv_core.transition import price_value
 from online_trader.dsv_runtime.order_risk import execution_resolved, order_risk
 from online_trader.dsv_runtime.sdk_native_facts import (
     BEIJING,
+    CLOSE_FROZEN_FIELDS,
     POSITION_FIELDS,
+    ZERO_POSITION_FIELDS,
     close_freezes,
     format_amount,
     phase_query,
+    session_phase_query,
 )
 from online_trader.errors import TraderError
 from online_trader.gateway.dsv_facts import native_integer, utc
@@ -55,7 +59,7 @@ def observe_quote(
     session = None
     source_phase = None
     if source is not None:
-        source_phase = phase_query(cal_obj, code, utc(source))
+        source_phase = session_phase_query(cal_obj, code, utc(source))
         session = source_phase['session']
     raw_age = None if source is None else source_age_ns(sample.utc, source, raw)
     quality, reason = 'UNKNOWN', 'QUOTE_UNAVAILABLE'
@@ -150,6 +154,7 @@ def build_market(
     external_active: Any = None,
     sample: Any = None,
     trades: Any = None,
+    position_snapshot: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if window is None:
         window = phase_query(adapter.calendar, code, utc(now))
@@ -160,7 +165,11 @@ def build_market(
         if active
         else next((period for period in periods if datetime.fromisoformat(period['open_utc']) > now), periods[-1])
     )
-    position = adapter.api.get_position(code, account=adapter.account)
+    use_unified_snapshot = bool(
+        position_snapshot is not None and position_snapshot.get('account_mapping_supported')
+    )
+    position_entry = position_snapshot['entries'].get(code) if use_unified_snapshot else None
+    position = None if use_unified_snapshot else adapter.api.get_position(code, account=adapter.account)
     quote = adapter.quotes[code]
     tick = adapter._tick(code, quote, session, quote_time) if active else None
     standalone_model = getattr(adapter, 'owner_mode', None) == 'STANDALONE'
@@ -219,9 +228,23 @@ def build_market(
                 'native_candle_ns': None if tick is None else tick['native_candle_ns'],
             },
         )
-    for field, native in POSITION_FIELDS.items():
-        result[field] = native_integer(getattr(position, native))
-    result.update(close_freezes(position))
+    if use_unified_snapshot:
+        if position_entry is not None:
+            for field in POSITION_FIELDS:
+                result[field] = position_entry[field]
+            for field in CLOSE_FROZEN_FIELDS:
+                if field in position_entry:
+                    result[field] = position_entry[field]
+            if not position_entry.get('buckets_consistent', True):
+                result['position_known'] = False
+        else:
+            result.update(ZERO_POSITION_FIELDS)
+            if not position_snapshot.get('raw_complete', False):
+                result['position_known'] = False
+    else:
+        for field, native in POSITION_FIELDS.items():
+            result[field] = native_integer(getattr(position, native))
+        result.update(close_freezes(position))
     if active:
         if adapter.grant is not None and previous.get('position'):
             result['max_order_qty'] = adapter.grant.value['max_order_quantity']

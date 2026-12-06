@@ -225,6 +225,102 @@ def extend_grant_for_contracts(
     return DsvSimulationGrant.parse(canonical_bytes(value))
 
 
+def probe_added_contract_quotes(
+    adapter: Any,
+    added: tuple[str, ...] | list[str],
+    *,
+    require_schedule: bool,
+    existing_quotes: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any], dict[str, Decimal], dict[str, dict[str, Any]]]:
+    """Subscribe and check newly added contracts once without blocking the Owner loop.
+
+    Returns ``('READY', quotes, multipliers, schedules)`` when all metadata is available,
+    or ``('PENDING', quotes, {}, {})`` when newly subscribed quotes are still awaiting
+    their initial SDK metadata update. Expired/invalid contracts fail fast immediately.
+    """
+    quotes: dict[str, Any] = dict(existing_quotes or {})
+    for code in added:
+        if code in quotes:
+            continue
+        if code in adapter.quotes:
+            quotes[code] = adapter.quotes[code]
+            continue
+        try:
+            quotes[code] = adapter.api.get_quote(code)
+        except TraderError:
+            raise
+        except (TimeoutError, ConnectionError, OSError) as error:
+            adapter._emit_throttled_diag(
+                ('added_contract_quote_conn', code),
+                'SDK_ADDED_CONTRACT_QUOTE_FAILED',
+                contract_id=code,
+                error_code='E_STARTUP_METADATA',
+                reason=type(error).__name__,
+            )
+            raise TraderError(
+                'E_STARTUP_METADATA',
+                f'读取合约 {code} 行情资料时连接异常，请检查行情网络后重试。',
+            ) from error
+        except Exception as error:
+            adapter._emit_throttled_diag(
+                ('added_contract_quote_invalid', code),
+                'SDK_ADDED_CONTRACT_QUOTE_FAILED',
+                contract_id=code,
+                error_code='E_INVALID_CONTRACT',
+                reason=type(error).__name__,
+            )
+            raise TraderError(
+                'E_INVALID_CONTRACT',
+                f'合约 {code} 不存在或无法识别，请检查合约代码是否有效。',
+            ) from error
+    if not require_schedule and adapter.grant is None:
+        return 'READY', quotes, {}, {}
+    try:
+        multipliers: dict[str, Decimal] = {}
+        schedules: dict[str, dict[str, Any]] = {}
+        for code in added:
+            mult, sched = validate_added_quote(code, quotes[code], require_schedule=require_schedule)
+            multipliers[code] = mult
+            if sched is not None:
+                schedules[code] = sched
+        return 'READY', quotes, multipliers, schedules
+    except TraderError as error:
+        if error.code == 'E_INVALID_CONTRACT' or any(_get(quotes[code], 'expired') is True for code in added):
+            raise
+        return 'PENDING', quotes, {}, {}
+
+
+def finalize_prepared_added_contracts(
+    adapter: Any,
+    session: Any,
+    added_contracts: Any,
+    candidate_profile: Any,
+    quotes: dict[str, Any],
+    multipliers: dict[str, Decimal],
+    schedules: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    state = adapter._bind(session)
+    added = tuple(added_contracts or ())
+    if not added:
+        return None
+    previous_enabled = adapter.enabled
+    adapter.enabled = False
+    try:
+        merged_calendar, merged_periods, merged_days = merge_added_calendar(adapter, state, added, schedules)
+        updated_grant = extend_grant_for_contracts(
+            adapter.grant, added, candidate_profile, merged_calendar, multipliers,
+        )
+        return {
+            'calendar': merged_calendar,
+            'periods': merged_periods,
+            'trading_days': merged_days,
+            'grant': updated_grant,
+            'quotes': quotes,
+        }
+    finally:
+        adapter.enabled = previous_enabled
+
+
 def prepare_added_contracts(
     adapter: Any,
     session: Any,

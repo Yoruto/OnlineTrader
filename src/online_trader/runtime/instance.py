@@ -7,11 +7,22 @@ import os
 import threading
 
 from online_trader.errors import TraderError
+from online_trader.runtime.process_identity import SYNCHRONIZE, pid_alive
 
 
 CLOCK_GATE = r"Global\OnlineTrader.ClockMaintenance.Gate.v1"
 CLOCK_OWNERS = r"Global\OnlineTrader.ClockMaintenance.Owners.v1"
+# Owner Rights + Built-in Administrators (for elevated clock-maintenance.ps1) + SYSTEM.
+# Excludes general Authenticated Users (AU) so other local/RDP users cannot block startup.
+CLOCK_ACTIVITY_SDDL = 'D:P(A;;GA;;;OW)(A;;GA;;;BA)(A;;GA;;;SY)'
 HOST_RUNTIME_KEY = 'HOST:RUNTIME:OWNER:V1'
+_ERROR_FILE_NOT_FOUND = 2
+_ERROR_ACCESS_DENIED = 5
+
+
+def _account_mutex_name(account_key: str) -> str:
+    digest = hashlib.sha256(account_key.encode('utf-8')).hexdigest()
+    return 'Global\\OnlineTrader.Account.' + digest
 
 
 class ClockActivity:
@@ -46,7 +57,7 @@ class ClockActivity:
             _fields_ = [('length', wintypes.DWORD), ('descriptor', pointer), ('inherit', wintypes.BOOL)]
 
         descriptor = pointer()
-        if not descriptors('D:P(A;;GA;;;AU)(A;;GA;;;SY)', 1, ctypes.byref(descriptor), None):
+        if not descriptors(CLOCK_ACTIVITY_SDDL, 1, ctypes.byref(descriptor), None):
             raise TraderError('E_CLOCK_MAINTENANCE', 'Cannot establish the clock coordination ACL')
         attrs = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
         gate = None
@@ -106,10 +117,10 @@ class AccountLock:
         if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW("D:P(A;;GA;;;OW)(A;;GA;;;SY)",1,ctypes.byref(descriptor),None):
             raise TraderError("E_INSTANCE_LOCK", "Cannot create account lock security")
         attributes = Attributes(ctypes.sizeof(Attributes), descriptor, False)
-        digest = hashlib.sha256(account_key.encode("utf-8")).hexdigest()
+        mutex_name = _account_mutex_name(account_key)
         try:
             ctypes.set_last_error(0)
-            handle = kernel.CreateMutexW(ctypes.byref(attributes),True,"Global\\OnlineTrader.Account."+digest)
+            handle = kernel.CreateMutexW(ctypes.byref(attributes), True, mutex_name)
             error = ctypes.get_last_error()
         finally:
             kernel.LocalFree(descriptor)
@@ -161,13 +172,39 @@ class RuntimeLock:
         self.close()
 
 
-def runtime_owner_exists():
-    """Return whether the host Runtime mutex is currently owned."""
-    try:
-        probe = RuntimeLock()
-    except TraderError as error:
-        if error.code == 'E_INSTANCE_EXISTS':
+def _host_runtime_mutex_exists_readonly() -> bool:
+    """Check whether the host Runtime mutex object exists without creating or acquiring it."""
+    if os.name != 'nt':
+        raise TraderError('E_PLATFORM', 'Windows is required for the execution owner')
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenMutexW.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel.OpenMutexW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    ctypes.set_last_error(0)
+    handle = kernel.OpenMutexW(SYNCHRONIZE, False, _account_mutex_name(HOST_RUNTIME_KEY))
+    if handle:
+        kernel.CloseHandle(handle)
+        return True
+    error = ctypes.get_last_error()
+    if error == _ERROR_FILE_NOT_FOUND:
+        return False
+    if error == _ERROR_ACCESS_DENIED:
+        raise TraderError('E_INSTANCE_LOCK', 'Host Runtime lock exists but access was denied')
+    raise TraderError('E_INSTANCE_LOCK', f'Cannot query host Runtime lock (winerror={error})')
+
+
+def runtime_owner_exists() -> bool:
+    """Return whether a host Runtime owner appears active without acquiring RuntimeLock.
+
+    Prefers verified process-handle identity from ``runtime-instance.json`` and only
+    falls back to a non-acquiring read-only ``OpenMutexW`` check for early-startup windows.
+    """
+    from online_trader.runtime.instance_registry import read_runtime_instance
+
+    record = read_runtime_instance()
+    if isinstance(record, dict):
+        pid = record.get('pid')
+        started = record.get('process_started_ns')
+        if pid_alive(pid, expected_started_ns=started):
             return True
-        raise
-    probe.close()
-    return False
+    return _host_runtime_mutex_exists_readonly()

@@ -71,6 +71,7 @@ def _day(value):
 def initial_state(trading_day, contracts):
     return {'running': False, 'sequence': 0, 'monotonic_ms': None, 'session_id': None,
             'trading_day': trading_day, 'synchronized': True, 'owner_fault_code': None,
+            'config_revision': '1',
             'symbols': {key: _initial_symbol() for key in contracts}, 'orders': {}, 'retired_positions': {},
             'startup_recovery': {}, 'startup_recovery_refresh_seq': 0}
 
@@ -250,25 +251,45 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             self._failed = True
             raise TraderError('E_DSV_STORE', 'Maintenance lifecycle journal write failed') from error
 
+    @property
+    def config_revision(self) -> str:
+        """Single domain authority for the effective configuration revision."""
+        return str(self._state.get('config_revision') or '1')
+
+    def seed_config_revision(self, revision: str) -> None:
+        """Seed initial revision at startup when the journal state has not incremented yet."""
+        self._check_owner()
+        text = str(revision)
+        if not text.isdigit() or int(text) < 1:
+            raise TraderError('E_DSV_SCOPE', 'Expected a positive integer configuration revision')
+        if str(self._state.get('config_revision') or '1') == '1' and text != '1':
+            self._state['config_revision'] = text
+
     def command_receipt(self, command_id):
         self._check_owner()
         return self._journal.command_receipt(identifier(command_id))
 
-    def record_runtime_command_receipt(self, command, receipt):
-        """Persist the current-boot Runtime correlation after DSV commit."""
+    def record_runtime_command_receipt(self, command, receipt, *, allow_progress: bool = False):
+        """Persist the current-boot Runtime correlation in the single command ledger."""
         self._check_owner()
         identity = identifier(command['command_id'])
         if receipt.get('command_id') != identity or receipt.get('payload_hash') is None:
             raise TraderError('E_DSV_COMMAND', 'Runtime receipt differs from its original command')
         digest = receipt['payload_hash']
         bundle = {'command': command, 'receipt': receipt}
+        non_terminal = {'RECEIVED', 'ACCEPTED', 'APPLYING', 'COMMITTED'}
         try:
             with self._journal.transaction():
                 prior = self._journal.runtime_command_receipt(identity, digest)
                 if prior is not None:
-                    if prior != bundle:
-                        raise TraderError('E_DSV_DUPLICATE_CONFLICT', 'Runtime receipt identity changed content')
-                    return prior
+                    if prior == bundle:
+                        return prior
+                    prior_status = (prior.get('receipt') or {}).get('status')
+                    if allow_progress and prior_status in non_terminal:
+                        self._journal.event('RUNTIME_COMMAND_RECEIPT', bundle)
+                        self._journal.update_runtime_command_receipt(identity, digest, bundle)
+                        return bundle
+                    raise TraderError('E_DSV_DUPLICATE_CONFLICT', 'Runtime receipt identity changed content')
                 self._journal.event('RUNTIME_COMMAND_RECEIPT', bundle)
                 self._journal.record_receipt('RUNTIME_COMMAND', identity, digest, bundle)
             return bundle

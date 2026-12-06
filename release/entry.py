@@ -23,6 +23,9 @@ def console_main(argv):
     if argv[:1] == ['--ctp-md-worker']:
         from online_trader.gateway.ctp_worker import main
         return main()
+    if argv[:1] == ['--ctp-settlement-worker']:
+        from online_trader.gateway.ctp_settlement import worker_main
+        return worker_main()
     from online_trader.cli import main
     return main(argv)
 
@@ -71,7 +74,12 @@ if __name__ == '__main__':
         is_child = ready.name == 'ready' and ready.parent.parent == root and ready.parent.name.startswith('.launch-')
         if portable_entry and not is_child and arguments in ([], ['--autostart']):
             from online_trader.desktop.update_ui import run_startup_update_check
-            from online_trader.desktop.workbench_instance import request_existing_workbench
+            from online_trader.desktop.workbench_instance import (
+                request_existing_workbench,
+                try_activate_existing_workbench,
+            )
+            if try_activate_existing_workbench():
+                raise SystemExit(0)
             try:
                 raise SystemExit(
                     launch_managed(

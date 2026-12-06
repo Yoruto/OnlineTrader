@@ -50,6 +50,7 @@ from online_trader.dsv_runtime.sdk_native_facts import (
     CLOSE_FROZEN_FIELDS as _CLOSE_FROZEN,
     POSITION_FIELDS as _POSITION,
     PRICE_FIELDS as _PRICE_FIELDS,
+    ZERO_POSITION_FIELDS as _ZERO_POSITION_FIELDS,
     build_fact_header as _build_fact_header,
     build_tick as _build_tick,
     check_legacy_orders as _check_legacy_orders_impl,
@@ -58,18 +59,24 @@ from online_trader.dsv_runtime.sdk_native_facts import (
     collect_order_facts as _collect_order_facts_impl,
     collect_trade_facts as _collect_trade_facts_impl,
     contract_code as _contract_code,
+    explicit_broker_trading_day as _explicit_broker_trading_day,
     extract_raw_bar_rows as _extract_raw_bar_rows_impl,
     first_session_bar_open as _first_session_bar_open_impl,
     format_amount as _amount,
     is_morning_opening_session as _is_morning_opening_session_impl,
     morning_open_price as _morning_open_price_impl,
+    normalize_position_entry as _normalize_position_entry,
     phase_query as _phase_query,
+    position_raw_signature as _position_raw_signature,
     quote_time as _quote_time_impl,
+    session_phase_query as _session_phase_query,
 )
 from online_trader.dsv_runtime.sdk_subscriptions import (
     extend_grant_for_contracts as _extend_grant_for_contracts_impl,
+    finalize_prepared_added_contracts as _finalize_prepared_added_contracts_impl,
     merge_added_calendar as _merge_added_calendar_impl,
     prepare_added_contracts as _prepare_added_contracts_impl,
+    probe_added_contract_quotes as _probe_added_contract_quotes_impl,
     read_added_contract_quotes as _read_added_contract_quotes_impl,
     validate_added_quote as _validate_added_quote_impl,
 )
@@ -168,6 +175,10 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         self._unknown_snapshots = {}
         self._broker_snapshot_probe = broker_snapshot_probe
         self._trading_day_resolver = trading_day_resolver
+        self._position_mapping_unsupported = False
+        self._position_entry_cache = {}
+        self._current_position_snapshot = None
+        self._position_snapshot_gen = 0
         self._local_order_first_seen = {}
         self._local_probe_lock = Lock()
         self._probe_state = 'IDLE'
@@ -369,6 +380,22 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         """Prepare quote, calendar, and grant updates before persisting hot-added contracts."""
         return _prepare_added_contracts_impl(self, session, added_contracts, candidate_profile)
 
+    def probe_added_contract_quotes(self, added_contracts, *, existing_quotes=None):
+        """Subscribe and probe newly added contract quotes without blocking the Owner loop."""
+        added = tuple(added_contracts or ())
+        require_schedule = any(not self.periods.get(code) for code in added)
+        return _probe_added_contract_quotes_impl(
+            self, added, require_schedule=require_schedule, existing_quotes=existing_quotes,
+        )
+
+    def finalize_prepared_added_contracts(
+        self, session, added_contracts, candidate_profile, quotes, multipliers, schedules,
+    ):
+        """Finalize calendar and grant updates once newly added contract quotes are ready."""
+        return _finalize_prepared_added_contracts_impl(
+            self, session, added_contracts, candidate_profile, quotes, multipliers, schedules,
+        )
+
     def _needs_standalone_calendar_refresh(self, sample):
         return _needs_standalone_calendar_refresh_impl(self, sample)
 
@@ -563,15 +590,27 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                     }
                 elif cid not in self.contracts:
                     if all_pos_cache is None:
-                        all_pos_cache = self._read_all_positions()
-                    all_positions, pos_ok = all_pos_cache
-                    if pos_ok:
-                        pos_obj = all_positions.get(cid)
-                        broker_positions[cid] = {
-                            'long_qty': 0 if pos_obj is None else native_integer(getattr(pos_obj, 'pos_long', 0)),
-                            'short_qty': 0 if pos_obj is None else native_integer(getattr(pos_obj, 'pos_short', 0)),
-                            'position_known': True,
-                        }
+                        snap_ok = (
+                            bool(self.connection.broker_connected and self.connection.complete())
+                            if self.connection is not None else True
+                        )
+                        all_pos_cache = self._capture_account_positions(
+                            snapshot_complete=snap_ok, day_held=False,
+                        )
+                    if all_pos_cache['complete']:
+                        entry = all_pos_cache['entries'].get(cid)
+                        if entry is None:
+                            broker_positions[cid] = {
+                                'long_qty': 0,
+                                'short_qty': 0,
+                                'position_known': True,
+                            }
+                        elif entry.get('buckets_consistent', False):
+                            broker_positions[cid] = {
+                                'long_qty': entry['long_qty'],
+                                'short_qty': entry['short_qty'],
+                                'position_known': True,
+                            }
             target_child_ids = list(command.get('child_order_ids') or ())
             with self._probe_lock_obj():
                 probe_state = getattr(self, '_probe_state', 'IDLE')
@@ -873,6 +912,13 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 )
                 return
         sample = self._clock_sample()
+        fault_positions = None
+        if getattr(self, 'owner_mode', None) == 'STANDALONE':
+            snap_ok = (
+                bool(self.connection.broker_connected and self.connection.complete())
+                if self.connection is not None else True
+            )
+            fault_positions = self._capture_account_positions(snapshot_complete=snap_ok, day_held=False)
         for code in self.contracts:
             try:
                 quote = self.api.get_quote(code)
@@ -887,20 +933,29 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             if quote is not None:
                 self.quotes[code] = quote
             if getattr(self, 'owner_mode', None) == 'STANDALONE':
-                try:
-                    pos = self.api.get_position(code, account=self.account)
-                except Exception as error:
-                    self._emit_throttled_diag(
-                        ('poll_fault_hold', 'position', code),
-                        'SDK_FAULT_HOLD_POSITION_FAILED',
-                        contract_id=code,
-                        reason=type(error).__name__,
-                    )
-                    pos = None
                 cur = dict(self.dispatch_market.get(code) or {})
-                if pos is not None:
-                    cur['long_qty'] = native_integer(getattr(pos, 'pos_long', 0))
-                    cur['short_qty'] = native_integer(getattr(pos, 'pos_short', 0))
+                if fault_positions is not None and fault_positions['account_mapping_supported']:
+                    entry = fault_positions['entries'].get(code)
+                    if entry is not None:
+                        cur['long_qty'] = entry['long_qty']
+                        cur['short_qty'] = entry['short_qty']
+                    elif fault_positions['raw_complete']:
+                        cur['long_qty'] = 0
+                        cur['short_qty'] = 0
+                else:
+                    try:
+                        pos = self.api.get_position(code, account=self.account)
+                    except Exception as error:
+                        self._emit_throttled_diag(
+                            ('poll_fault_hold', 'position', code),
+                            'SDK_FAULT_HOLD_POSITION_FAILED',
+                            contract_id=code,
+                            reason=type(error).__name__,
+                        )
+                        pos = None
+                    if pos is not None:
+                        cur['long_qty'] = native_integer(getattr(pos, 'pos_long', 0))
+                        cur['short_qty'] = native_integer(getattr(pos, 'pos_short', 0))
                 if quote is not None:
                     last_px = number(getattr(quote, 'last_price', None))
                     if last_px is not None:
@@ -1010,17 +1065,24 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                                                     fact.get('native_trade_id'))) != fact]
         self.metrics['native_facts_changed'] = len(changes)
         funds = self.api.get_account(account=self.account)
+        account_positions = self._capture_account_positions(
+            snapshot_complete=snapshot_complete,
+            day_held=effective_day_held,
+        )
         markets = []
         for code in self.contracts:
             quote_time, observation = self._observe_quote(code, sample, windows[code], day)
             market = self._market(code, day, sample.utc, funds, state['symbols'][code],
                                   code in foreign_orders or code in foreign_trades, state['orders'],
                                   quote_time=quote_time, window=windows[code], observation=observation,
-                                  external_active=code in foreign_orders, sample=sample, trades=trades)
+                                  external_active=code in foreign_orders, sample=sample, trades=trades,
+                                  position_snapshot=account_positions)
             if code in deferred:
                 market.update(ticks=[], native_coverage=False, calendar_reason='CABINET_DAY_UNPROVED')
             if self.owner_mode == 'STANDALONE':
-                market['position_known'] = snapshot_complete and not effective_day_held
+                market['position_known'] = bool(
+                    market.get('position_known', True) and snapshot_complete and not effective_day_held
+                )
             markets.append(market)
         sequence = state['sequence'] + 1
         frame = {'id': f'sdk-{self.epoch}-{sequence}', 'sequence': sequence, 'session_id': self.epoch,
@@ -1051,10 +1113,13 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         if getattr(self, 'owner_mode', None) == 'STANDALONE':
             non_strategy = self._collect_non_strategy_orders(orders, bindings)
             frame['non_strategy_orders'] = non_strategy
-            positions, positions_complete = self._read_all_positions()
-            frame['account_positions_complete'] = positions_complete and snapshot_complete and not effective_day_held
+            positions = account_positions['raw_positions']
+            positions_complete = account_positions['raw_complete']
+            frame['account_positions_complete'] = account_positions['complete']
             frame['unconfigured_markets'] = self._collect_unconfigured_markets(
-                state, non_strategy, sample, day, funds, positions, positions_complete)
+                state, non_strategy, sample, day, funds, positions, positions_complete,
+                account_positions=account_positions,
+            )
             all_markets = markets + frame['unconfigured_markets']
             try:
                 classified = self._manual_inventory(day, orders, trades, all_markets, sample, bindings)
@@ -1137,40 +1202,116 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                     }
         return frame, {row['contract_id']: row for row in markets}
 
-    def _read_all_positions(self):
+    def _capture_account_positions(self, *, snapshot_complete: bool = True, day_held: bool = False) -> dict:
+        """Read the broker account-level position map once and reuse unchanged normalized entries."""
+        if getattr(self, '_position_mapping_unsupported', False):
+            snapshot = {
+                'account_mapping_supported': False,
+                'raw_complete': False,
+                'complete': False,
+                'raw_positions': {},
+                'entries': {},
+                'generation': getattr(self, '_position_snapshot_gen', 0),
+                'sdk_activity': getattr(self, '_sdk_activity', 0),
+            }
+            self._current_position_snapshot = snapshot
+            return snapshot
         try:
             positions = self.api.get_position(account=self.account)
         except TypeError:
             # Older mock / single-contract get_position(code) signature without zero-arg support.
-            return {}, False
+            self._position_mapping_unsupported = True
+            snapshot = {
+                'account_mapping_supported': False,
+                'raw_complete': False,
+                'complete': False,
+                'raw_positions': {},
+                'entries': {},
+                'generation': getattr(self, '_position_snapshot_gen', 0),
+                'sdk_activity': getattr(self, '_sdk_activity', 0),
+            }
+            self._current_position_snapshot = snapshot
+            return snapshot
         except Exception as error:
             self._emit_throttled_diag(
                 ('read_all_positions',),
                 'SDK_READ_ALL_POSITIONS_FAILED',
                 reason=type(error).__name__,
             )
-            return {}, False
+            snapshot = {
+                'account_mapping_supported': True,
+                'raw_complete': False,
+                'complete': False,
+                'raw_positions': {},
+                'entries': {},
+                'generation': getattr(self, '_position_snapshot_gen', 0),
+                'sdk_activity': getattr(self, '_sdk_activity', 0),
+            }
+            self._current_position_snapshot = snapshot
+            return snapshot
         if not hasattr(positions, 'items'):
-            return {}, False
-        result = {}
-        complete = True
+            snapshot = {
+                'account_mapping_supported': True,
+                'raw_complete': False,
+                'complete': False,
+                'raw_positions': {},
+                'entries': {},
+                'generation': getattr(self, '_position_snapshot_gen', 0),
+                'sdk_activity': getattr(self, '_sdk_activity', 0),
+            }
+            self._current_position_snapshot = snapshot
+            return snapshot
+
+        prev_cache = getattr(self, '_position_entry_cache', None)
+        if prev_cache is None:
+            prev_cache = {}
+        new_cache = {}
+        raw_positions = {}
+        entries = {}
+        raw_complete = True
+        changed = False
         for code, pos in positions.items():
-            if isinstance(code, str) and '.' in code and all(
-                getattr(pos, field, None) is not None for field in ('pos_long', 'pos_short')
-            ):
-                try:
-                    for side in ('long', 'short'):
-                        total = native_integer(getattr(pos, f'pos_{side}'))
-                        today = native_integer(getattr(pos, f'pos_{side}_today', None))
-                        historical = native_integer(getattr(pos, f'pos_{side}_his', None))
-                        if total != today + historical:
-                            complete = False
-                    result[code] = pos
-                except TraderError:
-                    complete = False
+            if not (isinstance(code, str) and '.' in code):
+                raw_complete = False
+                continue
+            sig = _position_raw_signature(pos)
+            cached = prev_cache.get(code)
+            if cached is not None and cached[0] == sig:
+                entry, consistent = cached[1], cached[2]
             else:
-                complete = False
-        return result, complete
+                entry, consistent = _normalize_position_entry(code, pos)
+                changed = True
+            new_cache[code] = (sig, entry, consistent)
+            if entry is None:
+                raw_complete = False
+                continue
+            if not consistent:
+                raw_complete = False
+            raw_positions[code] = pos
+            entries[code] = entry
+
+        if len(new_cache) != len(prev_cache):
+            changed = True
+        self._position_entry_cache = new_cache
+        complete = bool(raw_complete and snapshot_complete and not day_held)
+        prev_snap = getattr(self, '_current_position_snapshot', None)
+        if changed or prev_snap is None or prev_snap.get('complete') != complete:
+            self._position_snapshot_gen = getattr(self, '_position_snapshot_gen', 0) + 1
+        snapshot = {
+            'account_mapping_supported': True,
+            'raw_complete': raw_complete,
+            'complete': complete,
+            'raw_positions': raw_positions,
+            'entries': entries,
+            'generation': getattr(self, '_position_snapshot_gen', 0),
+            'sdk_activity': getattr(self, '_sdk_activity', 0),
+        }
+        self._current_position_snapshot = snapshot
+        return snapshot
+
+    def _read_all_positions(self):
+        snapshot = self._capture_account_positions(snapshot_complete=True, day_held=False)
+        return snapshot['raw_positions'], snapshot['raw_complete']
 
     def _safe_all_positions(self):
         result, _ = self._read_all_positions()
@@ -1308,16 +1449,19 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             sorted(d for d, trading in calendar_dates.items() if trading)
             if calendar_dates is not None else None
         )
+        authoritative_calendar = calendar_dates is not None and trading_date_list is not None
         for day_str in target_days:
             target = date.fromisoformat(day_str)
             day_refs = ref_sessions.get(day_str, ())
             if calendar_dates is not None and calendar_dates.get(target, False) and trading_date_list is not None:
                 prior = next((d for d in reversed(trading_date_list) if d < target), None)
                 if prior is None:
+                    authoritative_calendar = False
                     prior = target - timedelta(days=3 if target.weekday() == 0 else 1)
                 gap = [prior + timedelta(days=i) for i in range(1, (target - prior).days)]
                 holiday_gap = any(d.weekday() < 5 and not calendar_dates[d] for d in gap)
             else:
+                authoritative_calendar = False
                 night_refs = [p for p in day_refs if '-night-' in str(p.get('session_id', ''))]
                 if night_refs:
                     holiday_gap = False
@@ -1349,11 +1493,12 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             failed_at[code] = sample.monotonic
             return None
         try:
+            # Never fabricate complete=True from weekday fallback when TQ trading calendar is unavailable.
             cal = TradingCalendar.from_record({
                 'schema_version': cal_rec['schema_version'],
                 'calendar_id': f'{cal_rec["calendar_id"]}-unconf-{code}',
                 'calendar_version': cal_rec['calendar_version'],
-                'complete': True,
+                'complete': bool(authoritative_calendar),
                 'coverage_from_utc': _utc(min(opened)),
                 'coverage_to_utc': _utc(max(closed)),
                 'contracts': [{'contract_id': code, 'sessions': sessions}],
@@ -1430,7 +1575,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         cal_obj = cal if cal is not None else self._calendar_for(code)
         if calendar_phase is None and cal_obj is not None:
             try:
-                calendar_phase = _phase_query(cal_obj, code, sample.now_utc)
+                calendar_phase = _session_phase_query(cal_obj, code, sample.now_utc)
             except TraderError:
                 calendar_phase = None
         if has_valid_quote is None:
@@ -1450,36 +1595,61 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             require_live_quote=require_live_quote,
         )
 
-    def _collect_unconfigured_markets(self, state, non_strategy, sample, day, funds, all_positions, positions_ok):
+    def _collect_unconfigured_markets(
+        self, state, non_strategy, sample, day, funds, all_positions, positions_ok, *, account_positions=None,
+    ):
         ext_codes = {item['contract_id'] for item in non_strategy}
         conv_codes = {
             o['contract_id'] for o in state['orders'].values()
             if o.get('convergence_order') and not execution_resolved(o) and o['contract_id'] not in self.contracts
         }
         target_codes = set(ext_codes - set(self.contracts)) | conv_codes
-        for code, pos in all_positions.items():
-            if code in self.contracts:
-                continue
-            if native_integer(getattr(pos, 'pos_long', 0)) > 0 or native_integer(getattr(pos, 'pos_short', 0)) > 0:
-                target_codes.add(code)
+        entries = account_positions['entries'] if isinstance(account_positions, dict) else {}
+        mapping_supported = bool(
+            isinstance(account_positions, dict) and account_positions.get('account_mapping_supported')
+        )
+        snapshot_ok = bool(
+            account_positions['complete'] if isinstance(account_positions, dict) else positions_ok
+        )
+        if entries:
+            for code, pos_entry in entries.items():
+                if code in self.contracts:
+                    continue
+                if pos_entry['long_qty'] > 0 or pos_entry['short_qty'] > 0:
+                    target_codes.add(code)
+        else:
+            for code, pos in all_positions.items():
+                if code in self.contracts:
+                    continue
+                if native_integer(getattr(pos, 'pos_long', 0)) > 0 or native_integer(getattr(pos, 'pos_short', 0)) > 0:
+                    target_codes.add(code)
         results = []
         for code in sorted(target_codes):
-            pos = all_positions.get(code)
-            position_known = positions_ok
-            if pos is None:
-                try:
-                    pos = self.api.get_position(code, account=self.account)
-                    if pos is not None:
-                        position_known = True
-                except Exception as error:
-                    self._emit_throttled_diag(
-                        ('unconfigured_position', code),
-                        'SDK_UNCONFIGURED_POSITION_FAILED',
-                        contract_id=code,
-                        reason=type(error).__name__,
-                    )
-                    pos = None
-                    position_known = False
+            pos_entry = entries.get(code) if mapping_supported else None
+            pos = None if mapping_supported else all_positions.get(code)
+            if mapping_supported:
+                if pos_entry is not None:
+                    position_known = bool(snapshot_ok and pos_entry.get('buckets_consistent', False))
+                else:
+                    # Absent from account-level mapping is zero only when the whole snapshot is complete.
+                    position_known = bool(snapshot_ok)
+            else:
+                position_known = bool(snapshot_ok)
+                if pos is None:
+                    try:
+                        pos = self.api.get_position(code, account=self.account)
+                    except Exception as error:
+                        self._emit_throttled_diag(
+                            ('unconfigured_position', code),
+                            'SDK_UNCONFIGURED_POSITION_FAILED',
+                            contract_id=code,
+                            reason=type(error).__name__,
+                        )
+                        pos = None
+                        position_known = False
+                if pos is not None:
+                    pos_entry, consistent = _normalize_position_entry(code, pos)
+                    position_known = bool(snapshot_ok and pos_entry is not None and consistent)
             quote = self.quotes.get(code)
             if quote is None:
                 try:
@@ -1502,10 +1672,14 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             observation = None
             if cal is not None:
                 try:
-                    window = _phase_query(cal, code, sample.now_utc)
+                    window = _session_phase_query(cal, code, sample.now_utc)
                 except TraderError:
                     window = None
-            if window is not None and window.get('complete') and window.get('is_trading') is not None:
+            if (
+                window is not None
+                and (window.get('complete') or window.get('schedule_source') == 'INFERRED')
+                and window.get('is_trading') is not None
+            ):
                 session = window['session']
                 if session is None:
                     cal_contracts = {
@@ -1549,6 +1723,22 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 )
                 cal_reason = perm['wait_reason'] or 'UNCONFIGURED_SCHEDULE_UNKNOWN'
             tick = self._tick(code, quote, session, qt) if (active and quote is not None and qt is not None) else None
+            if pos_entry is not None:
+                pos_values = {field: pos_entry[field] for field in _POSITION}
+                freezes = {field: pos_entry[field] for field in _CLOSE_FROZEN if field in pos_entry}
+            elif pos is not None:
+                pos_values = {
+                    'long_qty': native_integer(getattr(pos, 'pos_long', 0)),
+                    'short_qty': native_integer(getattr(pos, 'pos_short', 0)),
+                    'long_today': native_integer(getattr(pos, 'pos_long_today', 0)),
+                    'long_historical': native_integer(getattr(pos, 'pos_long_his', 0)),
+                    'short_today': native_integer(getattr(pos, 'pos_short_today', 0)),
+                    'short_historical': native_integer(getattr(pos, 'pos_short_his', 0)),
+                }
+                freezes = _close_freezes(pos)
+            else:
+                pos_values = dict(_ZERO_POSITION_FIELDS)
+                freezes = {}
             entry = {
                 'contract_id': code,
                 'configured': False,
@@ -1561,14 +1751,9 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 'external_active_orders': code in ext_codes,
                 'standalone_external_model': True,
                 'market_permission': perm,
-                'long_qty': 0 if pos is None else native_integer(getattr(pos, 'pos_long', 0)),
-                'short_qty': 0 if pos is None else native_integer(getattr(pos, 'pos_short', 0)),
-                'long_today': 0 if pos is None else native_integer(getattr(pos, 'pos_long_today', 0)),
-                'long_historical': 0 if pos is None else native_integer(getattr(pos, 'pos_long_his', 0)),
-                'short_today': 0 if pos is None else native_integer(getattr(pos, 'pos_short_today', 0)),
-                'short_historical': 0 if pos is None else native_integer(getattr(pos, 'pos_short_his', 0)),
+                **pos_values,
                 'position_known': bool(position_known),
-                **_close_freezes(pos),
+                **freezes,
             }
             if cal is not None:
                 periods = next((item['sessions'] for item in cal.to_record()['contracts']
@@ -1625,6 +1810,21 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             return ('ERROR', type(error).__name__)
 
     def _startup_position_fingerprint(self, code):
+        snap = getattr(self, '_current_position_snapshot', None)
+        if isinstance(snap, dict) and snap.get('account_mapping_supported'):
+            entry = snap['entries'].get(code)
+            if entry is not None:
+                return (
+                    entry['long_qty'],
+                    entry['short_qty'],
+                    entry['long_today'],
+                    entry['long_historical'],
+                    entry['short_today'],
+                    entry['short_historical'],
+                )
+            if snap.get('raw_complete'):
+                return (0, 0, 0, 0, 0, 0)
+            return ('INCOMPLETE',)
         try:
             pos = self.api.get_position(code, account=self.account)
         except Exception as error:
@@ -1919,13 +2119,20 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 continue
             stamp = getattr(tr, 'trade_date_time', None)
             source_time_ns = str(stamp) if (type(stamp) is int and stamp > 0) else None
-            attribution, attr_reason = classify_trading_day_attribution(
-                calendar_for(code) if calendar_for else calendar,
-                code,
-                target_trading_day=day,
-                source_time_ns=source_time_ns,
-                session_windows=facts[code]['session_windows'],
-            )
+            explicit_day = _explicit_broker_trading_day(tr)
+            if explicit_day is not None:
+                attribution = (
+                    ATTRIBUTION_CONFIRMED_TODAY if explicit_day == day else ATTRIBUTION_CONFIRMED_OTHER_DAY
+                )
+                attr_reason = 'EXPLICIT_BROKER_TRADING_DAY'
+            else:
+                attribution, attr_reason = classify_trading_day_attribution(
+                    calendar_for(code) if calendar_for else calendar,
+                    code,
+                    target_trading_day=day,
+                    source_time_ns=source_time_ns,
+                    session_windows=facts[code]['session_windows'],
+                )
             if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY:
                 continue
             try:
@@ -2043,7 +2250,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         trades = self.api.get_trade(account=self.account)
         standalone_sig = None
         if getattr(self, 'owner_mode', None) == 'STANDALONE':
-            all_pos = self._safe_all_positions()
+            all_pos, positions_complete = self._read_all_positions()
             pending_targets = self._contracts_needing_startup_facts(state, trading_day)
             startup_sig = tuple(
                 (
@@ -2058,6 +2265,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 int(state.get('startup_recovery_refresh_seq') or 0),
                 startup_sig,
                 len(state.get('convergence_cancels', {})),
+                bool(positions_complete),
                 tuple(sorted(
                     (c, getattr(p, 'pos_long', 0), getattr(p, 'pos_short', 0))
                     for c, p in all_pos.items()
@@ -2114,8 +2322,11 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 if any(getattr(o, 'status', None) == 'ALIVE' and getattr(o, 'volume_left', 0)
                        for o in (self.api.get_order(account=self.account) or {}).values()):
                     return False
+                all_pos, positions_complete = self._read_all_positions()
+                if not positions_complete:
+                    return False
                 if any(getattr(p, 'pos_long', 0) or getattr(p, 'pos_short', 0)
-                       for p in self._safe_all_positions().values()):
+                       for p in all_pos.values()):
                     return False
         health = self._health or {}
         if health.get('reason') or health.get('reference_status') != getattr(self, '_last_committed_ref_status', None):
@@ -2199,11 +2410,12 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         return _observe_quote_impl(self, code, sample, current_window, day, cal=cal)
 
     def _market(self, code, day, now, funds, previous, external, orders, *, quote_time=None, window=None,
-                observation=None, external_active=None, sample=None, trades=None):
+                observation=None, external_active=None, sample=None, trades=None, position_snapshot=None):
         return _build_market_impl(
             self, code, day, now, funds, previous, external, orders,
             quote_time=quote_time, window=window, observation=observation,
             external_active=external_active, sample=sample, trades=trades,
+            position_snapshot=position_snapshot,
         )
 
     def _today_open_volume(self, code, day, orders, trades):
@@ -2408,7 +2620,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                     raise TraderError('E_DSV_MARKET_PHASE', 'Market phase currently disallows order submission')
             if 'calendar_session_id' in market:
                 cal_obj = self._calendar_for(effect['contract_id']) or self.calendar
-                window = _phase_query(cal_obj, effect['contract_id'], clock.now_utc)
+                window = _session_phase_query(cal_obj, effect['contract_id'], clock.now_utc)
                 if (self._continuity.compare(clock)['reason'] or not window['is_trading']
                         or window['trading_day'] != effect['trading_day']
                         or window['session']['session_id'] != market['calendar_session_id']):

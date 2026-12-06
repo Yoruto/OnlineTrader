@@ -1,8 +1,8 @@
 # Runtime 架构收敛 RFC：控制面、执行面、IPC 与生命周期权威
 
-- **状态**：提案（RFC），供架构评审；不是已批准的实施清单
-- **日期**：2026-12-05
-- **基线**：main @ 67dc9473c826e53e5bc11cd08241d83f70811e84
+- **状态**：已评审修订（对照 `HEAD@a332a5e` 校正事实与合同边界），按分阶段计划推进实施
+- **日期**：2026-12-06（原稿 2026-12-05）
+- **基线**：main @ a332a5e（原稿 `67dc947`，已包含 `7f0dd0d` 本机当日人工来源）
 - **范围**：架构设计与迁移计划；本 RFC 不修改运行行为
 - **关联问题**：P1-1 Named Pipe 句柄生命周期；P1-2 Runtime Mutex 探测；P1-3 Owner 同步长任务与回执；临时 Journal 刷盘策略；更新器启动锁与窗口唤醒；常规版/便携版凭证后端分叉
 
@@ -41,18 +41,18 @@
 
 | 领域 | 当前源码观察 | 需要解决的架构问题 |
 | --- | --- | --- |
-| Owner 命令处理 | StandaloneDsvOwner.execute_command() 同步调用领域命令；SAVE_DSV_PARAMETERS 会进入 _save_parameters() 和 Adapter 准备流程。 | 命令受理与慢任务执行没有完全分离。 |
-| 新增合约准备 | read_added_contract_quotes() 有最长约 5 秒的等待循环；merge_added_calendar() 会同步调用 get_trading_calendar()。 | 元数据等待和日历查询可能占用 Owner 当前调用线程。 |
-| Workbench RPC | WorkbenchEndpoint 使用 5 秒 StatusClient 超时。 | 客户端超时不代表服务端副作用已取消，存在结果未知窗口。 |
+| Owner 命令处理 | `ControlServer.serve()` 运行在 Owner 主线程；`StandaloneDsvOwner.execute_command()` 同步调用领域命令：`SAVE_DSV_PARAMETERS` 进入 `_save_parameters()` / `prepare_added_contracts()` 及提交后 `api.get_kline_serial()`；`MANUAL_OPEN`、`RECONCILE`、`REFRESH_STARTUP_EVIDENCE`、`CLOSE_ACCOUNT_INVENTORY`、`RESOLVE_CROSS_DAY_ORDERS` 均同步调用 `step(..., force_full_round=True)`。 | 命令受理与慢任务执行没有完全分离。 |
+| 新增合约准备 | `read_added_contract_quotes()` 有最长约 5 秒的等待循环；`merge_added_calendar()` 会同步调用 `get_trading_calendar()`（无超时）。 | 元数据等待和日历查询占用 Owner 主线程。 |
+| Workbench RPC | `WorkbenchEndpoint` 使用 5 秒 `StatusClient` 超时，且在 View Process 中直接以 SQLite `?mode=ro` 读取 Owner 临时 `ledger.db` 查询 `RUNTIME_COMMAND` 回执与 `DSV_PARAMETERS_SAVED` 事件。 | 客户端超时不代表服务端副作用已取消；View Process 直读临时库形成隐蔽耦合。 |
 | 命令回执 | Owner 先调用领域命令，再调用 record_runtime_command_receipt() 写 RUNTIME_COMMAND 回执。 | 领域状态提交与外层运行时回执不是同一个事务边界。 |
 | Named Pipe | PipeConnection.close() 通过 CancelIoEx 后立即 CloseHandle；发送、接收与关闭使用不同锁。 | 线程锁没有统一管理在途 OVERLAPPED 操作和句柄关闭。 |
 | Pipe Listener | accept() 持有 _accept_lock；close() 不持有该锁，且 accept 过程中会移交旧句柄并创建预留实例。 | Listener 关闭、连接移交和新实例创建之间存在并发窗口。 |
 | Runtime Mutex | runtime_owner_exists() 通过创建 RuntimeLock 来探测；该操作本身会尝试取得同一命名 Mutex。 | 探测代码参与了被探测的互斥竞争。 |
-| 退出等待 | shutdown.py 已有基于 PID、进程创建时间和 WaitForSingleObject 的等待能力；但退出确认流程仍会周期性调用 Mutex 探测。 | 已有进程句柄能力没有成为唯一退出通知路径。 |
+| 退出等待 | `shutdown.py` 已有基于 PID、进程创建时间和 `WaitForSingleObject` 的等待能力；但 `_wait_runtime_exit()` 调用 `wait_pid_exit()` 时漏传 `expected_started_ns`，`wait_pid_exit()` 内部又二次按 PID 查创建时间（轻微 TOCTOU），且退出确认与 `runtime_bootstrap.py` / `client.py` 仍周期调用 `runtime_owner_exists()` 抢锁探测；`runtime-instance.json` 尚未记录进程创建时间、`boot_id` 与启动阶段。 | 已有进程句柄能力没有成为唯一退出通知路径。 |
 | Clock Gate ACL | ClockActivity 当前 Gate/Event 安全描述符包含 AU（Authenticated Users）完全控制权限。 | 共享主机上的其他已认证用户可能影响时钟维护门禁。 |
 | Runtime 锁 ACL | AccountLock 已使用 Owner Rights + SYSTEM 的 ACL。 | 不应把 Clock Gate 的 ACL 问题错误扩大成“所有 Mutex ACL 都不安全”。 |
 | 临时 Journal | RuntimeSessionStorage 为每次 Runtime boot 创建 TemporaryDirectory；Journal 使用 WAL 与 synchronous=FULL。 | “临时、仅当次 boot”与“每次提交都要求强持久化”的故障模型需要明确。 |
-| 更新启动锁 | launch_managed() 在 launcher_lock() 作用域内执行更新检查/切换，并继续启动子进程、等待启动就绪。锁等待最长可达 15 秒。 | 更新互斥与已有 Workbench 的窗口激活不应竞争同一个长生命周期锁。 |
+| 更新启动锁 | `launch_managed()` 在 `launcher_lock()` 作用域内执行更新检查/切换、拉起子进程，并直接调用 `process.wait()` 直至子 Workbench 进程退出（全生命周期持锁）；`WorkbenchActivationServer` / `request_existing_workbench()`（Qt `QLocalServer`）虽已存在，但 `release/entry.py` 先抢锁再激活，且 `managed_bootstrap()` 捕获 `E_INSTANCE_EXISTS` 后漏调激活；另外 `ready` 超时回滚 `active.json` 时未恢复兼容包改写的 `runtime/OnlineTrader-parameters.json`。 | 更新互斥与已有 Workbench 的窗口激活不应竞争同一个全生命周期锁。 |
 | 凭证后端 | 常规 AccountStore 默认使用 Windows Credential Manager；PortableAccountStore 则通过 _ConfiguredCredentials 从便携目录的 private 配置载入凭证。 | 两种部署形态具有不同的凭证存储与安全假设。 |
 
 ### 2.1 需要避免的误读
@@ -218,11 +218,12 @@ Command Receipt / Read-only Projection
 
 | 方案 | 评价 | 决策门槛 |
 | --- | --- | --- |
+| 在途 I/O 引用计数 + 单一 Handle 状态机 + `WaitForMultipleObjects` | 保留低连接数桌面场景下的简单线程模型，但彻底由单一状态机控制 `OPEN → CLOSING → DRAINING → CLOSED`，仅在 `inflight == 0` 后执行唯一一次 `CloseHandle`，并通过专用关闭事件即时打断等待。 | **推荐优先原型验证**：实现可控、极易通过 Windows 并发交错测试证明无竞态。 |
 | Windows asyncio Proactor / IOCP | 与 Windows 原生异步 I/O 模型一致，避免为每个连接创建读写线程。 | 先做 Named Pipe API、取消、完成回调、连接关闭和目标 Python 版本的可行性原型。不能只凭 Proactor 支持 Socket 就推断 Named Pipe 生命周期完全适配。 |
 | 专用 IOCP Reactor 线程 | 对句柄所有权和完成顺序控制更直接。 | 需要维护少量 Win32 完成端口封装，测试复杂度可控。 |
 | 单线程同步 I/O | 实现简单。 | 只有在连接数、超时和阻塞上限可证明不会拖累关键控制服务时才考虑；不建议让 IPC 等待进入交易 Owner 线程。 |
 
-**初步倾向**：先验证专用 I/O Reactor/IOCP；若目标 Python 版本的 Proactor 对 Named Pipe 能力完整且取消行为可测试，再选择 asyncio 封装。不要为追求“异步框架统一”而引入未经验证的底层行为。
+**已确认选型（2026-12-06）**：采用**方案 A（在途 I/O 引用计数 + 单一 Handle 状态机 + `WaitForMultipleObjects`）**，保持单机低连接数场景下的简洁性与可验证性，不引入过重的 IOCP / Proactor 复杂性。
 
 ### 4.3 IPC 拓扑与消息边界
 
@@ -341,15 +342,12 @@ Mutex 适合第一项，不应兼任其余三项。
 1. 统一 CredentialProvider 接口：写入、读取、删除、凭证引用、能力声明和错误语义一致。
 2. 账户目录、策略配置、导出文件和更新包中只保存凭证引用/非敏感账户元数据，不复制明文密码。
 3. Windows 安装版继续使用当前用户的 Credential Manager。
-4. 便携版必须明确选择安全策略：
-   - Windows 当前用户 DPAPI/凭证管理器：安全性较好，但复制到另一台电脑或另一 Windows 用户后需要重新授权；
-   - 用户主密码保护的加密凭证包：可迁移，但必须设计 KDF、版本化加密格式、解锁体验和恢复机制；
-   - 明文凭证：只能作为显式、风险充分告知的兼容模式，不得静默回退，也不得进入更新包、日志或诊断报告。
+4. **已确认决策（2026-12-06）**：**便携版明确采用明文凭证存储**（`private/OnlineTrader-defaults.json`），以满足便携目录直接拷贝迁移的使用方式；同时统一 `CredentialProvider` 接口，严禁凭证进入受管更新包（`ONLINE_TRADER_UPDATE_PAYLOAD/1`）、日志、异常文本、IPC 载荷或诊断报告。
 5. 凭证迁移必须可验证、可回滚；不能在启动时无提示地覆盖现有凭证。
 6. SimNow 的交易登录和 KQ 行情登录仍按提供方要求保留为两个逻辑凭证字段，但它们都通过同一凭证抽象安全存取。
 7. 更新只读 Token、交易登录凭证和行情登录凭证应有不同的作用域、权限和轮换策略，不能混为一个 password 字段。
 
-本 RFC 不在未确认便携版跨机器迁移需求前，强制选定 DPAPI 或主密码方案。
+本 RFC 已确认便携版保留明文凭证文件存储，并聚焦于统一读写抽象与防泄漏边界。
 
 ### 6.4 配置与更新包的持久化边界
 
@@ -367,8 +365,9 @@ Mutex 适合第一项，不应兼任其余三项。
 
 | 数据 | 生命周期 | 是否跨 Boot 权威 | 恢复方式 |
 | --- | --- | --- | --- |
-| 当前 boot 执行 Journal | 当前 Owner/Boot | 目前设计为否；需明确崩溃残留处理 | 柜台事实核对 + 启动恢复合同；若需读取旧 Journal，必须另立版本化协议。 |
-| 命令受理/回执 | 至少覆盖客户端重试和命令未决周期 | 应当是，不能只存在易失内存 | 按 command_id 查询、恢复未完成命令状态。 |
+| 当前 boot 执行 Journal | 当前 Owner/Boot | 否（符合 `AGENTS.md` §3.1，退出即删）；需明确崩溃残留处理 | 柜台事实核对 + 启动恢复合同；若需读取旧 Journal，必须另立版本化协议。 |
+| 命令受理/回执 | **当前 Boot 生命周期**（覆盖客户端断连与 RPC 超时查询） | **否**（遵守 `AGENTS.md` §3.1 与 `workbench.md`：重启后不跨 Boot 自动续跑旧未决命令；跨 Boot 仅允许只读审计留痕） | 同次 Boot 内按 `command_id` 查回执；跨 Boot 由柜台事实与 Plan B 重建基线。 |
+| 本机当日人工委托来源（`ManualOrderOrigins`） | 跨 Boot 保留（仅当日查询，清理 >31 天记录） | 是（仅作为当日人工来源证据，须关联柜台成交，不取代柜台持仓） | 按 `MachineGuid` 隔离的 LocalAppData SQLite 库读取并关联 `exchange_order_id`。 |
 | 账户历史缓存 | 长期可重建缓存 | 否，柜台历史是源事实 | 按请求范围增量同步、可重试。 |
 | 用户配置/账户目录 | 长期 | 是 | 原子更新、版本化迁移和备份。 |
 | View/Workbench 投影 | 可随时重建 | 否 | 从 Owner/持久状态重新生成。 |

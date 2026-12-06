@@ -138,18 +138,29 @@ class WorkbenchActivationServer(QObject):
         self._sockets.discard(socket)
 
 
+def _send_activation_once(*, connect_timeout_ms: int = 200, read_timeout_ms: int = 800) -> bool:
+    socket = QLocalSocket()
+    socket.connectToServer(_SERVER_NAME)
+    if socket.waitForConnected(connect_timeout_ms):
+        if socket.write(_SHOW) == len(_SHOW) and socket.waitForBytesWritten(300):
+            if socket.waitForReadyRead(read_timeout_ms) and bytes(socket.readAll()).startswith(_ACK):
+                socket.disconnectFromServer()
+                return True
+        socket.abort()
+    return False
+
+
+def try_activate_existing_workbench(connect_timeout_ms: int = 100) -> bool:
+    """Fast single-shot check to restore an already-listening Workbench without startup delay."""
+    return _send_activation_once(connect_timeout_ms=connect_timeout_ms, read_timeout_ms=500)
+
+
 def request_existing_workbench(timeout_ms=1500):
     """Ask the existing Workbench to restore itself and verify its GUI thread responds."""
     deadline = time.monotonic() + timeout_ms / 1000
     while time.monotonic() < deadline:
-        socket = QLocalSocket()
-        socket.connectToServer(_SERVER_NAME)
-        if socket.waitForConnected(200):
-            if socket.write(_SHOW) == len(_SHOW) and socket.waitForBytesWritten(300):
-                if socket.waitForReadyRead(800) and bytes(socket.readAll()).startswith(_ACK):
-                    socket.disconnectFromServer()
-                    return True
-            socket.abort()
+        if _send_activation_once(connect_timeout_ms=200, read_timeout_ms=800):
+            return True
         time.sleep(0.05)
     return False
 

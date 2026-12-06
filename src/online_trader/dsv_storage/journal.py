@@ -164,6 +164,14 @@ class Journal:
     def record_receipt(self, kind, identity, digest, value):
         self._db.execute('INSERT INTO receipts VALUES(?,?,?,?)', (kind, identity, digest, canonical_bytes(value)))
 
+    def update_runtime_command_receipt(self, identity, digest, value):
+        updated = self._db.execute(
+            "UPDATE receipts SET payload=? WHERE kind='RUNTIME_COMMAND' AND id=? AND digest=?",
+            (canonical_bytes(value), identity, digest),
+        )
+        if updated.rowcount != 1:
+            raise TraderError('E_DSV_DUPLICATE_CONFLICT', 'Runtime receipt identity or digest does not match')
+
     def command_receipt(self, identity):
         return self._read("SELECT payload FROM receipts WHERE kind='COMMAND' AND id=?", (identity,))
 

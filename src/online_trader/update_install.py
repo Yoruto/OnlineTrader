@@ -210,7 +210,7 @@ def pending_candidate(root, current, *, quarantine_corrupt: bool = False):
     return candidate
 
 
-def apply_pending(root, current):
+def apply_pending(root, current, *, rollback_backup=None):
     candidate = pending_candidate(root, current, quarantine_corrupt=True)
     if candidate is None:
         return current
@@ -253,6 +253,9 @@ def apply_pending(root, current):
                 publish_replace_bytes(candidate_defaults.read_bytes(), defaults_path)
                 defaults_replaced = True
             atomic_json(root / 'active.json', {'version': candidate.version, 'previous': current})
+            if defaults_replaced and isinstance(rollback_backup, dict):
+                rollback_backup['defaults_path'] = defaults_path
+                rollback_backup['defaults_before'] = defaults_before
         except (UpdateError, TraderError, OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile):
             if defaults_replaced:
                 try:
@@ -325,10 +328,23 @@ def startup_check_and_download(root, current, *, on_progress=None):
         return None
 
 
+def _try_activate_existing_workbench(*, wait: bool = False) -> bool:
+    try:
+        from online_trader.desktop.workbench_instance import (
+            request_existing_workbench,
+            try_activate_existing_workbench,
+        )
+        return bool(request_existing_workbench() if wait else try_activate_existing_workbench())
+    except (ImportError, OSError, RuntimeError):
+        return False
+
+
 def launch_managed(root, arguments, *, wait_for_previous=False, portable_version=None,
                    check_on_launch=False, startup_check_fn=None):
     if arguments not in ([], ['--autostart']):
         return 2
+    # Keep launcher_lock strictly bounded to version-selection and active.json transitions;
+    # downloads use UPDATE-DOWNLOAD lock and running children are protected by runtime_lease.
     with launcher_lock(root, wait=wait_for_previous):
         if portable_version is not None:
             if program_directory(root, portable_version) != root:
@@ -336,16 +352,21 @@ def launch_managed(root, arguments, *, wait_for_previous=False, portable_version
             if not (root / 'active.json').exists():
                 atomic_json(root / 'active.json', {'version': portable_version})
         current = active_version(root)
-        if (check_on_launch and (root / 'update-source.json').is_file()
-                and pending_candidate(root, current, quarantine_corrupt=True) is None):
-            if startup_check_fn is not None:
-                startup_check_fn(root, current)
-            else:
-                startup_check_and_download(root, current)
-        deferred = False
-        deferred_reason = ''
+
+    if (check_on_launch and (root / 'update-source.json').is_file()
+            and pending_candidate(root, current, quarantine_corrupt=True) is None):
+        if startup_check_fn is not None:
+            startup_check_fn(root, current)
+        else:
+            startup_check_and_download(root, current)
+
+    deferred = False
+    deferred_reason = ''
+    defaults_backup: dict = {}
+    with launcher_lock(root, wait=wait_for_previous):
+        current = active_version(root)
         try:
-            selected = apply_pending(root, current)
+            selected = apply_pending(root, current, rollback_backup=defaults_backup)
         except (UpdateError, TraderError, OSError, ValueError, KeyError, TypeError,
                 subprocess.SubprocessError, zipfile.BadZipFile) as error:
             selected = current
@@ -357,40 +378,47 @@ def launch_managed(root, arguments, *, wait_for_previous=False, portable_version
         state = json.loads((root / 'active.json').read_text(encoding='utf-8-sig'))
         previous = state.get('previous')
         executable = program_directory(root, selected) / 'OnlineTrader.exe'
-        # Only early startup failures before the workbench becomes usable trigger rollback.
-        with tempfile.TemporaryDirectory(dir=root, prefix='.launch-') as session:
-            ready = Path(session) / 'ready'
-            environment = dict(os.environ, ONLINETRADER_UPDATE_READY=str(ready))
-            if deferred:
-                environment['ONLINETRADER_UPDATE_DEFERRED'] = '1'
-                environment['ONLINETRADER_UPDATE_DEFERRED_REASON'] = deferred_reason
-            # A frozen bootstrap is a separate PyInstaller application.
-            environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
-            try:
-                with subprocess.Popen([str(executable), *arguments], cwd=executable.parent,
-                                      env=environment) as process:
-                    if previous:
-                        deadline = time.monotonic() + 120
-                        while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
-                            time.sleep(0.2)
-                        if ready.exists():
+
+    # Only early startup failures before the workbench becomes usable trigger rollback.
+    with tempfile.TemporaryDirectory(dir=root, prefix='.launch-') as session:
+        ready = Path(session) / 'ready'
+        environment = dict(os.environ, ONLINETRADER_UPDATE_READY=str(ready))
+        if deferred:
+            environment['ONLINETRADER_UPDATE_DEFERRED'] = '1'
+            environment['ONLINETRADER_UPDATE_DEFERRED_REASON'] = deferred_reason
+        # A frozen bootstrap is a separate PyInstaller application.
+        environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+        try:
+            with subprocess.Popen([str(executable), *arguments], cwd=executable.parent,
+                                  env=environment) as process:
+                if previous:
+                    deadline = time.monotonic() + 120
+                    while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.2)
+                    if ready.exists():
+                        with launcher_lock(root, wait=True):
                             atomic_json(root / 'active.json', {'version': selected})
-                            previous = None
-                        elif process.poll() is None:
-                            # This isolated workbench has not accepted user operations yet.
-                            process.terminate()
-                    result = process.wait()
-            except OSError:
-                result = 2
-            if not ready.exists() and previous:
-                version_key(previous)
-                with runtime_lease(root, exclusive=True):
-                    atomic_json(root / 'active.json', {'version': previous})
-                    (root / 'updates' / f'{selected}.failed').touch()
-                fallback = program_directory(root, previous) / 'OnlineTrader.exe'
-                return subprocess.call([str(fallback), *arguments], cwd=fallback.parent,
-                                       env=environment)
-            return result
+                        previous = None
+                    elif process.poll() is None:
+                        # This isolated workbench has not accepted user operations yet.
+                        process.terminate()
+                result = process.wait()
+        except OSError:
+            result = 2
+        if not ready.exists() and previous:
+            version_key(previous)
+            with launcher_lock(root, wait=True), runtime_lease(root, exclusive=True):
+                if 'defaults_path' in defaults_backup and 'defaults_before' in defaults_backup:
+                    publish_replace_bytes(
+                        defaults_backup['defaults_before'],
+                        defaults_backup['defaults_path'],
+                    )
+                atomic_json(root / 'active.json', {'version': previous})
+                (root / 'updates' / f'{selected}.failed').touch()
+            fallback = program_directory(root, previous) / 'OnlineTrader.exe'
+            return subprocess.call([str(fallback), *arguments], cwd=fallback.parent,
+                                   env=environment)
+        return result
 
 
 def managed_bootstrap(arguments, *, restarting=False):
@@ -399,11 +427,14 @@ def managed_bootstrap(arguments, *, restarting=False):
     if root is None or (not restarting and (directory.name != 'bootstrap'
                                             or not (root / 'update-source.json').is_file())):
         return 2
+    if not restarting and _try_activate_existing_workbench(wait=False):
+        return 0
     try:
         return launch_managed(root, arguments, wait_for_previous=restarting,
                               check_on_launch=not restarting)
     except TraderError as error:
         if error.code == 'E_INSTANCE_EXISTS':
+            _try_activate_existing_workbench(wait=True)
             return 0
         print(error)
         return 2

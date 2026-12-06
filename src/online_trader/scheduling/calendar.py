@@ -288,6 +288,88 @@ class TradingCalendar:
             "seconds_to_open": seconds_to_open,
         }
 
+    def session_phase_query(self, contract_id, at_utc):
+        """Resolve live market phase for open/close gating, supporting INFERRED intraday schedules.
+
+        Unlike ``query()`` / ``phase_query()``, this allows an incomplete (``complete=False``)
+        intraday schedule built from ``quote.trading_time`` to report the present physical phase
+        with ``schedule_source='INFERRED'`` while keeping ``complete=False`` so historical
+        trading-day proofs (``native_day``) can never mistake it for an authoritative calendar.
+        """
+        if self._complete:
+            return self.phase_query(contract_id, at_utc) | {"schedule_source": "AUTHORITATIVE"}
+        now = _utc(at_utc)
+        sessions = self._scope(contract_id) or ()
+        refs = self._references()
+        result = refs | {
+            "contract_id": contract_id,
+            "query_utc": at_utc,
+            "coverage_from_utc": self._coverage_from_utc,
+            "coverage_to_utc": self._coverage_to_utc,
+            "quality": "INFERRED",
+            "complete": False,
+            "schedule_source": "INFERRED",
+            "is_trading": None,
+            "trading_day": None,
+            "session": None,
+            "next_session": None,
+            "since_open_ms": None,
+            "until_close_ms": None,
+            "next_forced_close_utc": None,
+            "reasons": ["INFERRED_SCHEDULE"],
+            "market_phase": "UNKNOWN",
+            "continuous_matching": False,
+            "seconds_to_open": None,
+        }
+        if not sessions or not self._start <= now < self._end:
+            return result
+        current = next((session for session in sessions if session.start <= now < session.end), None)
+        upcoming = next((session for session in sessions if session.start > now), None)
+        result["is_trading"] = current is not None
+        if current is not None:
+            result.update(
+                session=current.record() | refs,
+                trading_day=current.trading_day,
+                since_open_ms=_microseconds(now - current.start) // 1000,
+                until_close_ms=_microseconds(current.end - now) // 1000,
+                market_phase="CONTINUOUS",
+                continuous_matching=True,
+                seconds_to_open=0,
+            )
+            forced = next(
+                (session for session in sessions if session.trading_day == current.trading_day
+                 and session.end > now and session.force_close_at_end),
+                None,
+            )
+            if forced is not None:
+                result["next_forced_close_utc"] = forced.close_utc
+        else:
+            prev_session = next((session for session in reversed(sessions) if session.end <= now), None)
+            if upcoming is None:
+                phase = "CLOSED"
+                seconds_to_open = None
+            else:
+                gap_seconds = (upcoming.start - now).total_seconds()
+                seconds_to_open = max(0, int(gap_seconds))
+                if upcoming.is_opening_session and 0 < gap_seconds <= 300:
+                    phase = "AUCTION_MATCH" if gap_seconds <= 60 else "AUCTION_ORDERING"
+                elif prev_session is None:
+                    phase = "PRE_OPEN"
+                elif prev_session.trading_day != upcoming.trading_day:
+                    phase = "CLOSED"
+                elif upcoming.is_opening_session:
+                    phase = "PRE_OPEN"
+                else:
+                    phase = "INTRADAY_BREAK"
+            result.update(
+                market_phase=phase,
+                continuous_matching=False,
+                seconds_to_open=seconds_to_open,
+            )
+        if upcoming is not None:
+            result["next_session"] = upcoming.record() | refs
+        return result
+
     def active_milliseconds(self, contract_id, from_utc, to_utc):
         """Sum covered session intersections; breaks contribute zero duration."""
         start, end = _utc(from_utc), _utc(to_utc)

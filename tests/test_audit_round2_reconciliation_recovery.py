@@ -1989,6 +1989,14 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
                 binding2 = StandaloneOwnerBinding(
                     'boot-cold-2', acct_key, 'OFFLINE', _ColdRuntimeLock(), _ColdAccountLock(acct_key),
                 )
+                if scenario == 'filled_on_broker':
+                    fill_bar_ns = int(clock.utc.timestamp()) // 60 * 60 * 10**9
+                    day_open_ns = int(datetime.fromisoformat(f'{DAY_1}T01:00:00+00:00').timestamp()) * 10**9
+                    api.klines[CONTRACT_A].iloc = [
+                        {'datetime': fill_bar_ns, 'open': 1025.0, 'high': 1030.0, 'low': 1020.0, 'close': 1028.0},
+                        {'datetime': day_open_ns, 'open': 1025.0, 'high': 1030.0, 'low': 1020.0, 'close': 1028.0},
+                        {'datetime': fill_bar_ns, 'open': 1025.0, 'high': 1030.0, 'low': 1020.0, 'close': 1028.0},
+                    ]
                 adapter2 = DsvSdkAdapter(
                     api,
                     SimpleNamespace(name='offline-acct'),

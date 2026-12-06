@@ -125,6 +125,7 @@ def evaluate_market_permissions(
 
     cal = calendar_phase or {}
     cal_complete = bool(cal.get('complete'))
+    cal_inferred = (not cal_complete) and cal.get('schedule_source') == 'INFERRED'
     cal_phase = cal.get('market_phase') or ('CONTINUOUS' if cal.get('is_trading') else 'UNKNOWN')
     if cal_phase not in MARKET_PHASES:
         cal_phase = 'UNKNOWN'
@@ -167,7 +168,7 @@ def evaluate_market_permissions(
         can_cancel = True
         can_open = bool(has_valid_quote) if require_live_quote else True
         can_close = bool(has_valid_quote) if require_live_quote else True
-    elif not cal_complete or cal_phase == 'UNKNOWN':
+    elif (not cal_complete and not cal_inferred) or cal_phase == 'UNKNOWN':
         evidence_state = 'UNKNOWN'
         status_source = 'NONE'
         market_phase = 'UNKNOWN'
@@ -177,7 +178,7 @@ def evaluate_market_permissions(
         can_cancel = False
     else:
         evidence_state = 'INFERRED'
-        status_source = 'CALENDAR_CLOCK_QUOTE'
+        status_source = 'QUOTE_TRADING_TIME_INFERRED' if cal_inferred else 'CALENDAR_CLOCK_QUOTE'
         market_phase = cal_phase
         if cal_phase == 'CONTINUOUS':
             continuous_matching = True

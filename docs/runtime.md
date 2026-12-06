@@ -62,7 +62,7 @@ OnlineTrader 现阶段坚持日内交易与简化跨日恢复合同：
 ## 4. 统一市场交易权限与集合竞价门禁
 
 Runtime 按合约独立计算市场阶段与权限（`market_phase`、`can_open`、`can_close`、`can_cancel`、`continuous_matching`、`status_source`）：
-- **权限来源**：优先使用可选实时交易状态（`TqApi.get_trading_status`，无商业权限或超时自动无错降级）；否则以完整交易日历 + 可信时钟 + 当前时段有效行情作为 `INFERRED` 路径，并结合柜台拒单回报修正。非配置合约仅在内存中构建临时时段覆盖，不因存在报价时间即视为连续交易。
+- **权限来源**：优先使用可选实时交易状态（`TqApi.get_trading_status`，无商业权限或超时自动无错降级）；否则通过 `TradingCalendar.session_phase_query()` 基于权威交易日历或合约 `quote.trading_time` 推断的当日盘段（`schedule_source='INFERRED'`）+ 可信时钟 + 当前时段有效行情裁决当下开平仓与撤单权限（实时开平仓不以历史多日交易日历完整为前提），并结合柜台拒单回报修正。非配置合约无 TQ 交易日历时仅构建 `complete=False` 推断时段，严禁通过星期回退伪造 `complete=True` 或用于历史 `native_day()` 归属证明。
 - **策略限制与减仓分离**：`participate_auction=False` 与 `no_open_after_open` 仅约束普通策略开仓；进入连续交易后（含开盘首分钟）立即允许收敛平仓、保护平仓与手动平仓等减仓操作。
 - **集合竞价与非连续阶段**：开盘前、撮合期（开盘前最后 1 分钟）、盘中休市、停牌及收盘后禁止主动开/平仓（撮合期禁止撤单）；集合竞价申报期禁止主动开/平仓及撤单追价，仅在允许时撤销多余开仓单。市场暂不可交易时保留目标差额，恢复连续交易后自动继续。
 - **拒单、退避与撤单恢复**：
@@ -114,4 +114,8 @@ Runtime 按合约独立计算市场阶段与权限（`market_phase`、`can_open`
 - **三档 Owner 异常分类**：`TRANSIENT_DISCONNECT`（瞬时断连，保留授权代际并重连）、`PERSISTENT_DISARM`（持久故障，解除开仓权限并置 `NEEDS_REVIEW` + `recovery_required`）、`FAIL_STOP`（存储或核心不变量破坏，安全停机）。`ControlServer` 遇未预期异常关闭客户端连接并 fail-closed。
 - **授权代际（`authority_generation`）**：自动 `arm=True` 绑定当前代际；人工 `STOP`/`PAUSE` 或 `PERSISTENT_DISARM` 立即作废代际防复活，瞬时断线重连保留代际。
 - **交易日与时钟**：`resolve_active_trading_day()` 仅在所有作用域日历 `complete=True` 且活跃合约交易日一致时推进，冲突则 fail-closed 报 `E_DSV_SCOPE`。Standalone 长时跨日运行超出原日历/窗口覆盖时，由 Owner 按当前合约行情与 SDK 交易日历自动续展下一交易日并同步更新连接作用域（保持 `resume_entries_on_day_change=False`，换日后维持 `DISARMED`；节假日前后未确认夜盘安排仍 fail-closed）。执行器使用应用内 NTP 校准的 UTC（单调时钟推进）；校时异常时暂停新开仓，同次启动内可凭原账户原账本 UTC 锚点（最长 15 分钟）继续维护既有持仓保护，超时或重启需重新授时。
+- **单轮有界调度、单一权威与进程生命周期**：
+  - `ControlServer.serve()` 按 `P0/P1/P2`（事实与时钟、风险保护、账户收敛与开仓）优先、随后有界入站命令受理（25 ms 预算）与 `P3` 低优控制面异步任务（如热新增合约非阻塞元数据探测 `probe_added_contract_quotes` / `advance_pending_control_tasks`）推进，防止控制面慢任务阻塞风控；
+  - `config_revision` 由 `DsvSession._state['config_revision']` 作为唯一领域权威；当前 boot 命令回执统一落盘于临时 `Journal`（不跨 boot 续跑未决交易命令），`execute_command()` 与 `WorkbenchEndpoint._receipt()` 覆盖 `COMMAND` 至 `RUNTIME_COMMAND` 的崩溃恢复窗口；
+  - `RuntimeLock` 仅负责 Owner 防双开，存活探测与退出等待收敛至 `runtime-instance.json`（含 `process_started_ns`/`boot_id`/`startup_phase`）+ 进程句柄 `WaitForSingleObject` 校验；`ClockActivity` ACL 收紧为 `OW+BA+SY`（剔除 `AU`）；Named Pipe 由单一 `_PipeHandleOwner` 状态机与在途引用计数管理句柄关闭。
 - **合并交易所平仓路由**：`DCE`、`CZCE`、`CFFEX`、`GFEX` 平仓路由显式启用 `historical_first_on_combined=True`，`SHFE` / `INE` 按今昨仓严格分桶路由（不静默回退错误仓位类型）。

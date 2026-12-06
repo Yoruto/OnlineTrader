@@ -204,7 +204,11 @@ class StandaloneDsvOwner:
     def __init__(self, session, adapter, connection, profile, binding, configuration_revision):
         self.session, self.adapter, self.connection = session, adapter, connection
         self.profile, self.binding = profile, binding
-        self.configuration_revision = str(configuration_revision)
+        seeder = getattr(session, 'seed_config_revision', None)
+        if callable(seeder):
+            seeder(str(configuration_revision))
+        elif hasattr(session, '_state') and isinstance(session._state, dict):
+            session._state.setdefault('config_revision', str(configuration_revision))
         # Persist hook: receives the validated candidate before it is applied and
         # returns a token that ``on_parameters_restore`` uses to undo the write.
         self.on_parameters_saved = None
@@ -217,7 +221,9 @@ class StandaloneDsvOwner:
         self.contexts = ContextRegistry(self.boot_id, self.account_key)
         self.control = self
         self._pending = []
+        self._pending_hot_add = None
         self._command_receipts = {}
+        self.metrics = {}
         self._latest_account_snapshot = None
         self._last_non_trading_account_capture = None
         self._account_capture_seq: int = 0
@@ -247,6 +253,22 @@ class StandaloneDsvOwner:
         self._track_commit_views = bool(enabled)
         if not self._track_commit_views:
             self._commit_views.clear()
+
+    @property
+    def configuration_revision(self) -> str:
+        """Read-only view of DsvSession's single authoritative config_revision."""
+        rev = getattr(self.session, 'config_revision', None)
+        if rev is not None:
+            return str(rev)
+        state = getattr(self.session, '_state', None)
+        if isinstance(state, dict) and state.get('config_revision') is not None:
+            return str(state['config_revision'])
+        return '1'
+
+    @configuration_revision.setter
+    def configuration_revision(self, value: str) -> None:
+        if hasattr(self.session, '_state') and isinstance(self.session._state, dict):
+            self.session._state['config_revision'] = str(value)
 
     @property
     def authority_generation(self):
@@ -578,7 +600,6 @@ class StandaloneDsvOwner:
             self._shutdown_after_flatten = True
         if command['action'] == 'SAVE_PARAMETERS' and _parameters_saved(receipt):
             self.profile = DsvProfile.from_record(command['profile'])
-            self.configuration_revision = str(int(self.configuration_revision) + 1)
         self._projection_seq += 1
         if self._track_commit_views:
             self._commit_views.append(self.snapshot())
@@ -590,21 +611,7 @@ class StandaloneDsvOwner:
             return self.adapter.command(self.session, command)
         return self.adapter.command(self.session, command, prepared_contracts=prepared)
 
-    def _save_parameters(self, command):
-        """Persist the user configuration first, then apply it in this owner turn.
-
-        A validation or file failure leaves the active profile, configuration
-        revision, ledger and trading engine unchanged.  If the engine refuses the
-        candidate after the file was written, the previous file is restored; an
-        unrestorable or partially applied save fails the owner closed.
-        """
-        candidate = self.session.check_parameter_save(command)
-        prepared = None
-        if (candidate is not None and command.get('added_contracts')
-                and callable(getattr(self.adapter, 'prepare_added_contracts', None))):
-            prepared = self.adapter.prepare_added_contracts(
-                self.session, command['added_contracts'], candidate,
-            )
+    def _persist_and_apply_parameters(self, command, candidate, prepared):
         if candidate is None or not callable(self.on_parameters_saved):
             return self._run_adapter_save(command, prepared)
         if callable(self.on_parameters_marker_write):
@@ -630,6 +637,159 @@ class StandaloneDsvOwner:
             return receipt
         self._clear_parameters_marker(strict=True)
         return receipt
+
+    def _save_parameters(self, command):
+        """Persist the user configuration first, then apply it in this owner turn.
+
+        A validation or file failure leaves the active profile, configuration
+        revision, ledger and trading engine unchanged.  If newly added contracts
+        need SDK quote metadata that has not arrived yet, defer preparation into
+        a bounded P3 background state machine instead of blocking the Owner loop.
+        """
+        if self._pending_hot_add is not None:
+            raise TraderError('E_NOT_READY', '上一条新增合约参数仍在准备行情资料，请稍候完成后再保存。')
+        candidate = self.session.check_parameter_save(command)
+        prepared = None
+        if candidate is not None and command.get('added_contracts'):
+            probe_fn = getattr(self.adapter, 'probe_added_contract_quotes', None)
+            finalize_fn = getattr(self.adapter, 'finalize_prepared_added_contracts', None)
+            if callable(probe_fn) and callable(finalize_fn):
+                status, quotes, multipliers, schedules = probe_fn(command['added_contracts'])
+                if status == 'PENDING':
+                    self._pending_hot_add = {
+                        'command': copy.deepcopy(command),
+                        'candidate': candidate,
+                        'added_contracts': tuple(command['added_contracts']),
+                        'quotes': quotes,
+                        'deadline_mono': time.monotonic() + 8.0,
+                        'command_body': None,
+                        'payload_hash': None,
+                    }
+                    return {
+                        'type': 'COMMAND',
+                        'input_id': command['id'],
+                        'state_after_digest': content_hash({'pending_hot_add': list(command['added_contracts'])}),
+                        'decisions': [{
+                            'reason': 'HOT_ADD_METADATA_PENDING',
+                            'added_contracts': list(command['added_contracts']),
+                            'rule_ids': ['D14'],
+                        }],
+                        'effects': [],
+                    }
+                prepared = finalize_fn(
+                    self.session, command['added_contracts'], candidate, quotes, multipliers, schedules,
+                )
+            elif callable(getattr(self.adapter, 'prepare_added_contracts', None)):
+                prepared = self.adapter.prepare_added_contracts(
+                    self.session, command['added_contracts'], candidate,
+                )
+        return self._persist_and_apply_parameters(command, candidate, prepared)
+
+    def advance_pending_control_tasks(self, *, budget_ms: float = 15.0) -> bool:
+        """Advance low-priority (P3) control-plane tasks without blocking P0 risk protection."""
+        self._check_owner()
+        job = self._pending_hot_add
+        if job is None:
+            return False
+        started_ns = time.monotonic_ns()
+        probe_fn = getattr(self.adapter, 'probe_added_contract_quotes', None)
+        finalize_fn = getattr(self.adapter, 'finalize_prepared_added_contracts', None)
+        if not callable(probe_fn) or not callable(finalize_fn):
+            self._finish_pending_hot_add(job, status='FAILED', error_code='E_NOT_READY',
+                                         reason='当前适配器不支持异步新增合约准备。')
+            return True
+        try:
+            status, quotes, multipliers, schedules = probe_fn(
+                job['added_contracts'], existing_quotes=job['quotes'],
+            )
+            job['quotes'] = quotes
+            if status == 'PENDING':
+                if time.monotonic() >= job['deadline_mono']:
+                    self._finish_pending_hot_add(
+                        job,
+                        status='FAILED',
+                        error_code='E_STARTUP_METADATA',
+                        reason='新增合约行情资料在 8 秒内未就绪，参数未生效，请检查行情连接后重试。',
+                    )
+                    return True
+                return False
+            prepared = finalize_fn(
+                self.session,
+                job['added_contracts'],
+                job['candidate'],
+                quotes,
+                multipliers,
+                schedules,
+            )
+            receipt = self._persist_and_apply_parameters(job['command'], job['candidate'], prepared)
+            if _parameters_saved(receipt):
+                self.profile = DsvProfile.from_record(job['command']['profile'])
+                self._finish_pending_hot_add(
+                    job,
+                    status='SUCCEEDED',
+                    error_code='NONE',
+                    reason='新合约参数已保存并生效，已开始同步行情。',
+                    evidence_id=str(receipt.get('state_after_digest') or '')[:32],
+                )
+            else:
+                self._finish_pending_hot_add(
+                    job,
+                    status='SUCCEEDED',
+                    error_code='NONE',
+                    reason='参数未发生变化。',
+                    evidence_id=str(receipt.get('state_after_digest') or '')[:32],
+                )
+            return True
+        except TraderError as error:
+            if error.code in {'E_DSV_STORE', 'E_DSV_OWNER', 'E_DSV_SDK_OWNER'}:
+                self._pending_hot_add = None
+                raise
+            self._finish_pending_hot_add(
+                job,
+                status='FAILED',
+                error_code=error.code,
+                reason=str(error),
+            )
+            return True
+        finally:
+            elapsed_ms = (time.monotonic_ns() - started_ns) / 1_000_000
+            self.metrics['p3_control_duration_ms'] = round(elapsed_ms, 3)
+
+    def _finish_pending_hot_add(
+        self,
+        job: dict,
+        *,
+        status: str,
+        error_code: str,
+        reason: str,
+        evidence_id: str | None = None,
+    ) -> None:
+        self._pending_hot_add = None
+        self._projection_seq += 1
+        if self._track_commit_views:
+            self._commit_views.append(self.snapshot())
+        command_body = job.get('command_body')
+        digest = job.get('payload_hash')
+        if command_body is None or digest is None:
+            return
+        state = self.snapshot()
+        seq = str(max(1, int(state.get('projection_seq') or state.get('sequence') or 0)))
+        command_id = command_body['command_id']
+        result = {
+            'command_id': command_id,
+            'payload_hash': digest,
+            'status': status,
+            'receipt_revision': '2',
+            'tx_id': 'target-' + content_hash(command_id)[:40],
+            'event_seq': seq,
+            'durable_seq': seq,
+            'state_revision': seq,
+            'error_code': error_code,
+            'reason': reason,
+            'evidence_ids': [evidence_id or content_hash(reason)[:32]],
+        }
+        self.session.record_runtime_command_receipt(command_body, result, allow_progress=True)
+        self._command_receipts[command_id] = copy.deepcopy(result)
 
     def _clear_parameters_marker(self, *, strict=True):
         if not callable(self.on_parameters_marker_clear):
@@ -849,6 +1009,35 @@ class StandaloneDsvOwner:
             if prior['payload_hash'] != digest:
                 raise TraderError('E_DUPLICATE_CONFLICT', 'Command identity changed content')
             return self._ready(copy.deepcopy(prior))
+        # Close the Tx1-Tx2 crash window: if the domain COMMAND already committed before a
+        # RUNTIME_COMMAND receipt was recorded, recover a deterministic COMMITTED receipt
+        # instead of re-executing the domain command.
+        prior_domain = self.session.command_receipt(command_id)
+        if isinstance(prior_domain, dict):
+            state = self.snapshot()
+            seq = str(max(1, int(state.get('projection_seq') or state.get('sequence') or 0)))
+            recovered_body = {key: body[key] for key in ('command_id', 'operation', 'scope', 'parameters')}
+            recovered_body['binding'] = {
+                'account_key': self.account_key,
+                'kernel_boot_id': self.boot_id,
+                'config_revision': self.configuration_revision,
+            }
+            recovered = {
+                'command_id': command_id,
+                'payload_hash': digest,
+                'status': 'COMMITTED',
+                'receipt_revision': '1',
+                'tx_id': 'target-' + content_hash(command_id)[:40],
+                'event_seq': seq,
+                'durable_seq': seq,
+                'state_revision': seq,
+                'error_code': 'NONE',
+                'reason': '领域命令已提交，正在补全运行回执（不重复执行）。',
+                'evidence_ids': [str(prior_domain.get('state_after_digest') or '')[:32]],
+            }
+            self.session.record_runtime_command_receipt(recovered_body, recovered)
+            self._command_receipts[command_id] = copy.deepcopy(recovered)
+            return self._ready(copy.deepcopy(recovered))
         scope = body['scope']
         ids, kind = scope['scope_ids'], scope['scope_type']
         scope_id = self.account_key if kind in {'ACCOUNT', 'OWNED_ORDERS'} else (
@@ -868,9 +1057,19 @@ class StandaloneDsvOwner:
             item.get('reason') == 'DSV_PARAMETERS_SAVED' and item.get('added_contracts')
             for item in decisions
         )
+        hot_add_pending = any(
+            item.get('reason') == 'HOT_ADD_METADATA_PENDING'
+            for item in decisions
+        )
         receipt_status = 'SUCCEEDED'
         receipt_error = 'NONE'
-        if body['operation'] == 'SAVE_DSV_PARAMETERS' and added_contracts:
+        if body['operation'] == 'SAVE_DSV_PARAMETERS' and hot_add_pending:
+            receipt_status = 'COMMITTED'
+            receipt_reason = '已受理新增合约参数，正在后台等待合约资料就绪（不影响风控保护）。'
+            if self._pending_hot_add is not None:
+                self._pending_hot_add['command_body'] = copy.deepcopy(command_body)
+                self._pending_hot_add['payload_hash'] = digest
+        elif body['operation'] == 'SAVE_DSV_PARAMETERS' and added_contracts:
             receipt_reason = '新合约参数已保存并生效，已开始同步行情。'
         elif body['operation'] == 'SAVE_DSV_PARAMETERS':
             receipt_reason = '参数已保存并生效，下一笔新鲜行情使用新参数。'

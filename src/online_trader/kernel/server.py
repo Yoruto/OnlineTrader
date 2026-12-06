@@ -418,10 +418,13 @@ class ControlServer:
             if not pending:return
             time.sleep(.005)
 
-    def _service_inbound(self,*,closing=False):
-        # Bounded batches keep a busy status reader from starving the owner.
+    def _service_inbound(self,*,closing=False,budget_ns=25_000_000):
+        # Bounded batch count and time budget keep control-plane bursts from starving P0 risk ticks.
         invariant_codes={"E_DSV_STORE","E_DSV_OWNER","E_DSV_SDK_OWNER","E_STORAGE","E_OWNER","E_CLOSED"}
-        for _ in range(32):
+        started_ns = time.monotonic_ns()
+        for index in range(32):
+            if index > 0 and budget_ns is not None and (time.monotonic_ns() - started_ns) >= budget_ns:
+                break
             try:peer,message,size=self._inbound.get_nowait()
             except queue.Empty:break
             with self._queue_lock:self._inbound_bytes-=size
@@ -502,10 +505,30 @@ class ControlServer:
             while not self._stop.is_set() and not (stop_event and stop_event.is_set()):
                 self.kernel.poll()
                 self._sync_streams()
-                self._service_inbound();self._flush_receipts()
+                # P0/P1/P2: run risk protection, convergence, and entries on schedule first.
+                if owner_tick is not None:
+                    tick_started_ns = time.monotonic_ns()
+                    owner_tick()
+                    metrics = getattr(self.kernel, 'metrics', None)
+                    if isinstance(metrics, dict):
+                        metrics['owner_round_duration_ms'] = round(
+                            (time.monotonic_ns() - tick_started_ns) / 1_000_000, 3,
+                        )
+                # Bounded control-plane inbound admission and receipt flushing.
+                inbound_started_ns = time.monotonic_ns()
+                self._service_inbound(budget_ns=25_000_000)
+                self._flush_receipts()
+                metrics = getattr(self.kernel, 'metrics', None)
+                if isinstance(metrics, dict):
+                    metrics['command_inbound_duration_ms'] = round(
+                        (time.monotonic_ns() - inbound_started_ns) / 1_000_000, 3,
+                    )
+                # P3: bounded asynchronous control-plane preparation (e.g. hot-add metadata).
+                advancer = getattr(self.kernel, 'advance_pending_control_tasks', None)
+                if callable(advancer) and not self._stop.is_set():
+                    advancer(budget_ms=15.0)
                 if publication is not None and not standalone:
                     self._publish_workbench(publication)
-                if owner_tick is not None:owner_tick()
                 if standalone:
                     now_ns = time.monotonic_ns()
                     if accounts is not None and now_ns >= next_account_publication_ns:
@@ -515,7 +538,10 @@ class ControlServer:
                         self._publish_workbench(publication, standalone=True, native_snapshot=native_snapshot)
                         next_workbench_publication_ns = now_ns + _STANDALONE_WORKBENCH_PUBLICATION_INTERVAL_NS
                 self._sync_streams()
-                self._service_inbound(closing=bool(self._stop.is_set() or (stop_event and stop_event.is_set())))
+                self._service_inbound(
+                    closing=bool(self._stop.is_set() or (stop_event and stop_event.is_set())),
+                    budget_ns=25_000_000,
+                )
                 self._flush_receipts()
                 for peer in self._peer_snapshot():
                     if peer.closed.is_set():

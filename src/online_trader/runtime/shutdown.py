@@ -14,69 +14,26 @@ from online_trader.errors import TraderError
 from online_trader.runtime.instance import runtime_owner_exists
 from online_trader.runtime.instance_registry import read_runtime_instance
 from online_trader.runtime.operator_api import RuntimeWorkbenchClient
+from online_trader.runtime.process_identity import (
+    PROCESS_QUERY_LIMITED_INFORMATION as _PROCESS_QUERY_LIMITED_INFORMATION,
+    STILL_ACTIVE as _STILL_ACTIVE,
+    SYNCHRONIZE as _SYNCHRONIZE,
+    WAIT_OBJECT_0 as _WAIT_OBJECT_0,
+    pid_alive as _pid_alive_impl,
+    process_creation_time as _process_creation_time_impl,
+    process_handle_creation_time as _process_handle_creation_time,
+)
 from online_trader.transport.runtime_view import RuntimeViewClient
-
-
-_WAIT_OBJECT_0 = 0x00000000
-_STILL_ACTIVE = 259
-_SYNCHRONIZE = 0x00100000
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-
-
-class _FileTime(ctypes.Structure):
-    _fields_ = [('dwLowDateTime', ctypes.c_uint32), ('dwHighDateTime', ctypes.c_uint32)]
 
 
 def _process_creation_time(pid: int | None) -> int | None:
     """Return the Windows process creation timestamp (100ns ticks) to guard against PID reuse."""
-    if sys.platform != 'win32' or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return None
-    kernel32 = ctypes.windll.kernel32
-    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if not handle:
-        return None
-    try:
-        created, exited, kernel_t, user_t = _FileTime(), _FileTime(), _FileTime(), _FileTime()
-        if kernel32.GetProcessTimes(
-            handle, ctypes.byref(created), ctypes.byref(exited),
-            ctypes.byref(kernel_t), ctypes.byref(user_t),
-        ):
-            return (created.dwHighDateTime << 32) | created.dwLowDateTime
-        return None
-    finally:
-        kernel32.CloseHandle(handle)
+    return _process_creation_time_impl(pid)
 
 
 def pid_alive(pid: int | None, *, expected_started_ns: int | None = None) -> bool:
     """Return True if the specified process ID is still active (and matches creation time if known)."""
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    if sys.platform == 'win32':
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle:
-            return False
-        try:
-            if expected_started_ns is not None:
-                created, exited, kernel_t, user_t = _FileTime(), _FileTime(), _FileTime(), _FileTime()
-                if kernel32.GetProcessTimes(
-                    handle, ctypes.byref(created), ctypes.byref(exited),
-                    ctypes.byref(kernel_t), ctypes.byref(user_t),
-                ):
-                    actual = (created.dwHighDateTime << 32) | created.dwLowDateTime
-                    if actual != expected_started_ns:
-                        return False
-            code = ctypes.c_ulong()
-            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return code.value == _STILL_ACTIVE
-            return kernel32.WaitForSingleObject(handle, 0) != _WAIT_OBJECT_0
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
+    return _pid_alive_impl(pid, expected_started_ns=expected_started_ns)
 
 
 def wait_pid_exit(
@@ -97,7 +54,7 @@ def wait_pid_exit(
             return not pid_alive(pid, expected_started_ns=expected_started_ns)
         try:
             if expected_started_ns is not None:
-                actual = _process_creation_time(pid)
+                actual = _process_handle_creation_time(handle)
                 if actual is not None and actual != expected_started_ns:
                     return True
             wait_ms = max(0, int(timeout * 1000))
@@ -133,8 +90,13 @@ def _probe_runtime_owner_lock() -> tuple[bool | None, str | None]:
         return None, f'无法确认后台交易服务运行锁状态（{code}：{error}）。'
 
 
-def _unverified_exit_state(pid: int | None, running_message: str) -> tuple[None, int | None, str | None]:
-    if pid is not None and pid_alive(pid):
+def _unverified_exit_state(
+    pid: int | None,
+    running_message: str,
+    *,
+    expected_started_ns: int | None = None,
+) -> tuple[None, int | None, str | None]:
+    if pid is not None and pid_alive(pid, expected_started_ns=expected_started_ns):
         return None, pid, running_message
     owner_locked, lock_error = _probe_runtime_owner_lock()
     if lock_error is not None:
@@ -148,34 +110,60 @@ def inspect_runtime_for_exit(pipe_name: str) -> tuple[dict | None, int | None, s
     """Inspect whether the Runtime attached to ``pipe_name`` is still alive and its state."""
     record = matching_runtime_instance(pipe_name)
     pid = record['pid'] if record is not None else None
-    if pid is not None and not pid_alive(pid):
+    started_ns = record.get('process_started_ns') if record is not None else None
+    if pid is not None and not pid_alive(pid, expected_started_ns=started_ns):
         pid = None
+        started_ns = None
     try:
         response = RuntimeViewClient(pipe_name).read()
     except (OSError, TraderError):
-        return _unverified_exit_state(pid, '无法读取后台交易服务状态，进程仍在运行。')
+        return _unverified_exit_state(
+            pid, '无法读取后台交易服务状态，进程仍在运行。', expected_started_ns=started_ns,
+        )
     kind = response.get('kind')
     if kind == 'UNAVAILABLE' or not isinstance(response.get('body'), dict):
-        return _unverified_exit_state(pid, '后台交易服务状态不可用，进程仍在运行。')
+        return _unverified_exit_state(
+            pid, '后台交易服务状态不可用，进程仍在运行。', expected_started_ns=started_ns,
+        )
     view = response['body'].get('view')
     if not isinstance(view, dict):
-        return _unverified_exit_state(pid, '后台交易服务返回了无效状态快照，进程仍在运行。')
+        return _unverified_exit_state(
+            pid, '后台交易服务返回了无效状态快照，进程仍在运行。', expected_started_ns=started_ns,
+        )
     return view, pid, None
 
 
-def _wait_runtime_exit(pipe_name: str, *, pid: int | None = None, timeout: float = 20.0) -> tuple[bool, str | None]:
+def _wait_runtime_exit(
+    pipe_name: str,
+    *,
+    pid: int | None = None,
+    expected_started_ns: int | None = None,
+    timeout: float = 20.0,
+) -> tuple[bool, str | None]:
     deadline = time.monotonic() + max(1.0, timeout)
+    if pid is not None and expected_started_ns is None:
+        live = matching_runtime_instance(pipe_name)
+        if live is not None and live.get('pid') == pid:
+            expected_started_ns = live.get('process_started_ns')
+        if expected_started_ns is None:
+            expected_started_ns = _process_creation_time(pid)
     if pid is not None:
         remaining = max(0.5, deadline - time.monotonic())
-        if not wait_pid_exit(pid, timeout=remaining):
+        if not wait_pid_exit(pid, timeout=remaining, expected_started_ns=expected_started_ns):
             return False, f'后台交易服务（PID {pid}）在 {int(timeout)} 秒内仍未退出（可能仍在等待平仓或撤单确认）。'
 
     while time.monotonic() < deadline:
         live = matching_runtime_instance(pipe_name)
         live_pid = live.get('pid') if live is not None else None
+        live_started = live.get('process_started_ns') if live is not None else None
+        if live_pid is not None and pid_alive(live_pid, expected_started_ns=live_started):
+            remaining = max(0.1, deadline - time.monotonic())
+            if wait_pid_exit(live_pid, timeout=remaining, expected_started_ns=live_started):
+                continue
+            return False, f'后台交易服务（PID {live_pid}）在 {int(timeout)} 秒内仍未退出（可能仍在等待平仓或撤单确认）。'
         owner_locked, lock_error = _probe_runtime_owner_lock()
         lock_clear = lock_error is None and owner_locked is False
-        if (live is None or not pid_alive(live_pid)) and lock_clear:
+        if lock_clear:
             return True, None
         try:
             response = RuntimeViewClient(pipe_name).read()
@@ -205,6 +193,11 @@ def shutdown_runtime_and_wait(
     record = matching_runtime_instance(pipe_name)
     if pid is None and record is not None:
         pid = record.get('pid')
+    expected_started_ns = (
+        record.get('process_started_ns')
+        if record is not None and pid is not None and record.get('pid') == pid
+        else None
+    )
     if view is None:
         view, detected_pid, error = inspect_runtime_for_exit(pipe_name)
         if pid is None:
@@ -216,6 +209,8 @@ def shutdown_runtime_and_wait(
                     return True, None
                 return False, lock_error or '后台交易服务运行锁仍被占用，暂无法确认已安全停机。'
             return False, error or f'后台交易服务（PID {pid}）仍在运行。'
+    if pid is not None and expected_started_ns is None:
+        expected_started_ns = _process_creation_time(pid)
 
     config = view.get('configuration') or {}
     policies = [row['policy_id'] for row in view.get('policies', ()) if row.get('policy_kind') == 'EXECUTION']
@@ -236,12 +231,14 @@ def shutdown_runtime_and_wait(
         })
     except (OSError, TraderError) as error:
         owner_locked, lock_error = _probe_runtime_owner_lock()
-        if (pid is None or not pid_alive(pid)) and lock_error is None and owner_locked is False:
+        if (pid is None or not pid_alive(pid, expected_started_ns=expected_started_ns)) and lock_error is None and owner_locked is False:
             return True, None
         code = getattr(error, 'code', 'E_RUNTIME_STOP')
         return False, f'安全停机请求被拒绝或超时：{error}（{code}）'
 
-    return _wait_runtime_exit(pipe_name, pid=pid, timeout=timeout)
+    return _wait_runtime_exit(
+        pipe_name, pid=pid, expected_started_ns=expected_started_ns, timeout=timeout,
+    )
 
 
 def _read_run_json(run_dir: str | None, filename: str) -> dict | None:
@@ -311,12 +308,16 @@ def _wait_maintenance_exit(
             return False, f'维护停机期间后台交易服务异常退出（{code}），未确认安全停机证明，已阻止继续切换或更新。'
         live = matching_runtime_instance(pipe_name)
         live_pid = live.get('pid') if live is not None else None
+        live_started = live.get('process_started_ns') if live is not None else None
         pid_done = pid is None or not pid_alive(pid, expected_started_ns=expected_started_ns)
-        live_done = live is None or not pid_alive(live_pid)
-        owner_locked, lock_error = _probe_runtime_owner_lock()
-        lock_clear = lock_error is None and owner_locked is False
-        if pid_done and live_done and lock_clear:
-            return True, None
+        live_done = live is None or not pid_alive(live_pid, expected_started_ns=live_started)
+        if pid_done and live_done:
+            owner_locked, lock_error = _probe_runtime_owner_lock()
+            lock_clear = lock_error is None and owner_locked is False
+            if lock_clear:
+                return True, None
+        else:
+            lock_clear = False
         try:
             response = RuntimeViewClient(pipe_name).read()
             body = response.get('body') if isinstance(response, dict) else None
@@ -376,7 +377,13 @@ def maintenance_stop_runtime_and_wait(
     run_dir = config.get('run_directory')
     expected_boot_id = view.get('kernel_boot_id')
     expected_account_key = view.get('account_key')
-    expected_started_ns = _process_creation_time(pid)
+    expected_started_ns = (
+        record.get('process_started_ns')
+        if record is not None and pid is not None and record.get('pid') == pid
+        else None
+    )
+    if expected_started_ns is None:
+        expected_started_ns = _process_creation_time(pid)
     command_id = 'maint-' + uuid4().hex
     binding = {
         'account_key': expected_account_key,

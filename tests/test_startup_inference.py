@@ -675,6 +675,73 @@ class StartupInferencePlanBTests(unittest.TestCase):
         self.assertFalse(res['day_stop'])
         self.assertEqual(res['target_long'], 0)
 
+    def test_prior_day_residual_not_blocked_by_missing_or_truncated_kline_or_force_close(self):
+        spec, trade = _spec_and_trade()
+        res = infer_startup_symbol_state(
+            contract_id=CONTRACT,
+            spec=spec,
+            trade_settings=trade,
+            trading_day=DAY,
+            market=_market(long_today=0, long_his=5, last='1062'),
+            today_trades=[],
+            minute_bars=[],
+            has_prior_day_force_close=False,
+            session_windows=_day_windows(),
+            evidence={
+                'snapshot_complete': True,
+                'calendar_complete': True,
+                'kline_serial_ready': False,
+                'kline_buffer_truncated': True,
+                'kline_read_error': 'RuntimeError',
+            },
+        )
+        self.assertEqual(res['verdict'], STARTUP_VERDICT_UNPROVED)
+        self.assertEqual(res['target_long'], 0)
+        self.assertEqual(res['reason'], 'UNPROVED_OVERNIGHT_POSITION')
+        self.assertEqual(res['pending_reasons'], [])
+
+    def test_inconsistent_position_buckets_stay_evidence_pending(self):
+        spec, trade = _spec_and_trade()
+        mkt = _market(long_today=0, long_his=0, last='1062') | {'long_qty': 5, 'position_known': True}
+        res = infer_startup_symbol_state(
+            contract_id=CONTRACT,
+            spec=spec,
+            trade_settings=trade,
+            trading_day=DAY,
+            market=mkt,
+            today_trades=[],
+            minute_bars=[],
+            session_windows=_day_windows(),
+        )
+        self.assertEqual(res['verdict'], STARTUP_VERDICT_EVIDENCE_PENDING)
+        self.assertIn('POSITION_BUCKETS_INCOMPLETE', res['pending_reasons'])
+        self.assertEqual(res['target_long'], 0)
+
+    def test_mixed_overnight_and_proved_today_position_retains_today_only(self):
+        spec, trade = _spec_and_trade()
+        bars = _bars([
+            (1025, 1030, 1020, 1028),
+            (1028, 1062, 1027, 1061),
+            (1061, 1065, 1059, 1063),
+        ])
+        trades = [{
+            'trade_id': 't1', 'order_id': 'o1', 'direction': 'BUY', 'offset': 'OPEN',
+            'quantity': 3, 'price': '1060', 'timestamp_utc': f'{DAY}T01:11:10Z',
+        }]
+        res = infer_startup_symbol_state(
+            contract_id=CONTRACT,
+            spec=spec,
+            trade_settings=trade,
+            trading_day=DAY,
+            market=_market(long_today=3, long_his=5, last='1063'),
+            today_trades=trades,
+            minute_bars=bars,
+            session_windows=_day_windows(),
+        )
+        self.assertEqual(res['verdict'], STARTUP_VERDICT_PROVED)
+        self.assertEqual(res['target_long'], 3)
+        self.assertEqual(res['reason'], 'PROVED_PARTIAL_RETAIN')
+
 
 if __name__ == '__main__':
     unittest.main()

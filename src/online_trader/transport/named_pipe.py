@@ -55,7 +55,9 @@ if _WINDOWS:
     _signature(_k, "LocalFree", w.HANDLE, w.HANDLE)
     _signature(_k, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
     _signature(_k, "CreateEventW", w.HANDLE, w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR)
+    _signature(_k, "SetEvent", w.BOOL, w.HANDLE)
     _signature(_k, "WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
+    _signature(_k, "WaitForMultipleObjects", w.DWORD, w.DWORD, ctypes.POINTER(w.HANDLE), w.BOOL, w.DWORD)
     _signature(_k, "GetOverlappedResult", w.BOOL, w.HANDLE, ctypes.POINTER(_OVERLAPPED), ctypes.POINTER(w.DWORD), w.BOOL)
     _signature(_k, "CancelIoEx", w.BOOL, w.HANDLE, ctypes.POINTER(_OVERLAPPED))
     _signature(_k, "CreateNamedPipeW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, ctypes.POINTER(_SECURITY_ATTRIBUTES))
@@ -149,22 +151,133 @@ def _peer(handle: int, server_side: bool) -> tuple[int, str]:
     return pid.value, process_sid(pid.value)
 
 
-def _await(handle: int, overlapped: _OVERLAPPED, deadline: float) -> int:
+class _PipeHandleOwner:
+    """Single lifecycle owner for one Win32 pipe HANDLE with refcounted in-flight I/O.
+
+    States advance monotonically: OPEN -> CLOSING -> DRAINING -> CLOSED.
+    The underlying HANDLE is guaranteed valid while any I/O holds a refcount and
+    is closed at most once after all in-flight OVERLAPPED operations have drained.
+    """
+
+    def __init__(self, handle: int) -> None:
+        self._lock = threading.Lock()
+        self._handle: int | None = handle
+        self._state = "OPEN"
+        self._inflight = 0
+        self._close_event: int | None = _k.CreateEventW(None, True, False, None)
+        if not self._close_event:
+            _k.CloseHandle(handle)
+            raise _error("E_PIPE", "Cannot create pipe lifecycle event")
+
+    @property
+    def closed(self) -> bool:
+        with self._lock:
+            return self._state != "OPEN"
+
+    @property
+    def state(self) -> str:
+        with self._lock:
+            return self._state
+
+    @property
+    def inflight(self) -> int:
+        with self._lock:
+            return self._inflight
+
+    def acquire_io(self) -> tuple[int, int]:
+        with self._lock:
+            if self._state != "OPEN" or self._handle is None or self._close_event is None:
+                raise TraderError("E_PIPE_CLOSED", "Pipe is closed")
+            self._inflight += 1
+            return self._handle, self._close_event
+
+    def release_io(self) -> None:
+        handle_to_close = None
+        event_to_close = None
+        with self._lock:
+            if self._inflight > 0:
+                self._inflight -= 1
+            if self._inflight == 0 and self._state in {"CLOSING", "DRAINING"}:
+                handle_to_close = self._handle
+                event_to_close = self._close_event
+                self._handle = None
+                self._close_event = None
+                self._state = "CLOSED"
+        if handle_to_close is not None:
+            _k.CloseHandle(handle_to_close)
+        if event_to_close is not None:
+            _k.CloseHandle(event_to_close)
+
+    def detach_handle(self) -> int | None:
+        """Atomically transfer HANDLE ownership out of this owner while caller holds 1 I/O ref."""
+        event_to_close = None
+        with self._lock:
+            if self._state != "OPEN" or self._handle is None:
+                return None
+            transferred = self._handle
+            self._handle = None
+            if self._inflight > 0:
+                self._inflight -= 1
+            if self._inflight == 0:
+                event_to_close = self._close_event
+                self._close_event = None
+                self._state = "CLOSED"
+            else:
+                self._state = "DRAINING"
+        if event_to_close is not None:
+            _k.CloseHandle(event_to_close)
+        return transferred
+
+    def close(self) -> None:
+        handle_to_close = None
+        event_to_close = None
+        with self._lock:
+            if self._state != "OPEN":
+                return
+            if self._inflight == 0:
+                handle_to_close = self._handle
+                event_to_close = self._close_event
+                self._handle = None
+                self._close_event = None
+                self._state = "CLOSED"
+            else:
+                self._state = "CLOSING"
+                if self._close_event is not None:
+                    _k.SetEvent(self._close_event)
+                if self._handle is not None:
+                    _k.CancelIoEx(self._handle, None)
+                self._state = "DRAINING"
+        if handle_to_close is not None:
+            _k.CloseHandle(handle_to_close)
+        if event_to_close is not None:
+            _k.CloseHandle(event_to_close)
+
+
+def _cancel_and_drain(handle: int, overlapped: _OVERLAPPED) -> None:
+    _k.CancelIoEx(handle, ctypes.byref(overlapped))
+    # OVERLAPPED and its buffer must remain alive until cancellation completes.
+    _k.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(w.DWORD()), True)
+
+
+def _await(handle: int, overlapped: _OVERLAPPED, deadline: float, *, close_event: int | None = None) -> int:
     try:
         milliseconds = _milliseconds(deadline)
     except TraderError:
-        _k.CancelIoEx(handle, ctypes.byref(overlapped))
-        _k.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(w.DWORD()), True)
+        _cancel_and_drain(handle, overlapped)
         raise
-    wait = _k.WaitForSingleObject(overlapped.hEvent, milliseconds)
+    if close_event is not None:
+        handles = (w.HANDLE * 2)(overlapped.hEvent, close_event)
+        wait = _k.WaitForMultipleObjects(2, handles, False, milliseconds)
+        if wait == 1:
+            _cancel_and_drain(handle, overlapped)
+            raise TraderError("E_PIPE_CLOSED", "Pipe is closed")
+    else:
+        wait = _k.WaitForSingleObject(overlapped.hEvent, milliseconds)
     if wait == _TIMEOUT:
-        _k.CancelIoEx(handle, ctypes.byref(overlapped))
-        # OVERLAPPED and its buffer must remain alive until cancellation completes.
-        _k.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(w.DWORD()), True)
+        _cancel_and_drain(handle, overlapped)
         raise TraderError("E_TIMEOUT", "Local pipe deadline expired")
     if wait != 0:
-        _k.CancelIoEx(handle, ctypes.byref(overlapped))
-        _k.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(w.DWORD()), True)
+        _cancel_and_drain(handle, overlapped)
         raise _error("E_PIPE_CLOSED", "Pipe wait failed")
     transferred = w.DWORD()
     if not _k.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(transferred), False):
@@ -172,7 +285,14 @@ def _await(handle: int, overlapped: _OVERLAPPED, deadline: float) -> int:
     return transferred.value
 
 
-def _operation(handle: int, operation: str, data: bytes | None, deadline: float) -> bytes | int:
+def _operation(
+    handle: int,
+    operation: str,
+    data: bytes | None,
+    deadline: float,
+    *,
+    close_event: int | None = None,
+) -> bytes | int:
     _milliseconds(deadline)
     event = _k.CreateEventW(None, True, False, None)
     if not event:
@@ -188,7 +308,7 @@ def _operation(handle: int, operation: str, data: bytes | None, deadline: float)
         if not success:
             if ctypes.get_last_error() != _IO_PENDING:
                 raise _error("E_PIPE_CLOSED", "Pipe peer disconnected")
-            transferred.value = _await(handle, overlap, deadline)
+            transferred.value = _await(handle, overlap, deadline, close_event=close_event)
         if operation == "read":
             if not transferred.value:
                 raise TraderError("E_PIPE_CLOSED", "Pipe peer disconnected")
@@ -201,17 +321,20 @@ def _operation(handle: int, operation: str, data: bytes | None, deadline: float)
 class PipeConnection:
     def __init__(self, handle: int, *, server_side: bool, allowed_sid: str,
                  expected_peer_pid: int | None = None, validator=validate_message) -> None:
+        self._owner = _PipeHandleOwner(handle)
         self._handle = handle
         self._server_side = server_side
-        self._closed = False
-        self._close_lock = threading.Lock()
         self._send_lock = threading.Lock()
         self._receive_lock = threading.Lock()
         self._decoder = FrameDecoder()
         self._ready: deque[dict] = deque()
         self._validator = validator
         try:
-            self.peer_pid, self.peer_sid = _peer(handle, server_side)
+            io_handle, _ = self._owner.acquire_io()
+            try:
+                self.peer_pid, self.peer_sid = _peer(io_handle, server_side)
+            finally:
+                self._owner.release_io()
             allowed = {allowed_sid}
             if self.peer_sid not in allowed or (expected_peer_pid is not None and self.peer_pid != expected_peer_pid):
                 raise TraderError("E_AUTH", "Pipe peer identity does not match the registered instance")
@@ -221,17 +344,21 @@ class PipeConnection:
 
     @property
     def closed(self) -> bool:
-        return self._closed
+        return self._owner.closed
 
     def _write_frame(self, frame: bytes, *, timeout: float) -> None:
         deadline = _deadline(timeout)
         with self._send_lock:
-            if self._closed:
-                raise TraderError("E_PIPE_CLOSED", "Pipe is closed")
             offset = 0
             try:
                 while offset < len(frame):
-                    count = _operation(self._handle, "write", frame[offset:], deadline)
+                    handle, close_event = self._owner.acquire_io()
+                    try:
+                        count = _operation(
+                            handle, "write", frame[offset:], deadline, close_event=close_event,
+                        )
+                    finally:
+                        self._owner.release_io()
                     if not count:
                         raise TraderError("E_PIPE_CLOSED", "Pipe write made no progress")
                     offset += count
@@ -250,11 +377,17 @@ class PipeConnection:
     def recv(self, *, timeout: float = 5.0) -> dict:
         deadline = _deadline(timeout)
         with self._receive_lock:
-            if self._closed:
+            if self._owner.closed:
                 raise TraderError("E_PIPE_CLOSED", "Pipe is closed")
             while not self._ready:
                 try:
-                    chunk = _operation(self._handle, "read", None, deadline)
+                    handle, close_event = self._owner.acquire_io()
+                    try:
+                        chunk = _operation(
+                            handle, "read", None, deadline, close_event=close_event,
+                        )
+                    finally:
+                        self._owner.release_io()
                     self._ready.extend(self._decoder.feed(chunk))
                 except TraderError as exc:
                     # An idle timeout can be polled; a partial frame must not survive its deadline.
@@ -270,11 +403,7 @@ class PipeConnection:
             return message
 
     def close(self) -> None:
-        with self._close_lock:
-            if not self._closed:
-                self._closed = True
-                _k.CancelIoEx(self._handle, None)
-                _k.CloseHandle(self._handle)
+        self._owner.close()
 
     def __enter__(self):
         return self
@@ -292,9 +421,10 @@ class PipeListener:
         self.owner_sid = current_sid()
         self.security_sddl = f"D:P(A;;GA;;;SY)(A;;GA;;;{self.owner_sid})"
         self._closed = False
+        self._state_lock = threading.Lock()
         self._accept_lock = threading.Lock()
         self._validator = validator
-        self._handle = self._create(first=True)
+        self._owner: _PipeHandleOwner | None = _PipeHandleOwner(self._create(first=True))
 
     def _create(self, *, first: bool) -> int:
         descriptor = w.LPVOID()
@@ -311,21 +441,40 @@ class PipeListener:
         finally:
             _k.LocalFree(descriptor)
 
+    def _install_reserved(self) -> None:
+        with self._state_lock:
+            if self._closed:
+                return
+        next_handle = self._create(first=False)
+        next_owner = _PipeHandleOwner(next_handle)
+        discard = False
+        with self._state_lock:
+            if self._closed:
+                discard = True
+            else:
+                self._owner = next_owner
+        if discard:
+            next_owner.close()
+
     def accept(self, *, timeout: float = 5.0) -> PipeConnection:
         deadline = _deadline(timeout)
         with self._accept_lock:
-            if self._closed:
-                raise TraderError("E_PIPE_CLOSED", "Listener is closed")
-            handle = self._handle
+            with self._state_lock:
+                if self._closed or self._owner is None:
+                    raise TraderError("E_PIPE_CLOSED", "Listener is closed")
+                owner = self._owner
+                handle, close_event = owner.acquire_io()
             event = _k.CreateEventW(None, True, False, None)
             if not event:
+                owner.release_io()
                 raise _error()
             overlap = _OVERLAPPED(hEvent=event)
+            io_held = True
             try:
                 while not _k.ConnectNamedPipe(handle, ctypes.byref(overlap)):
                     error = ctypes.get_last_error()
                     if error == _IO_PENDING:
-                        _await(handle, overlap, deadline)
+                        _await(handle, overlap, deadline, close_event=close_event)
                         break
                     if error == _PIPE_CONNECTED:
                         break
@@ -336,28 +485,51 @@ class PipeListener:
                     if not _k.DisconnectNamedPipe(handle):
                         raise _error("E_PIPE_CLOSED", "Cannot release the previous pipe client")
                     _milliseconds(deadline)
-                connection = PipeConnection(handle, server_side=True, allowed_sid=self.owner_sid,
-                                            validator=self._validator)
+                with self._state_lock:
+                    if self._closed or self._owner is not owner:
+                        raise TraderError("E_PIPE_CLOSED", "Listener is closed")
+                    transferred_handle = owner.detach_handle()
+                    if transferred_handle is None:
+                        raise TraderError("E_PIPE_CLOSED", "Listener is closed")
+                    self._owner = None
+                    io_held = False
                 try:
-                    self._handle = self._create(first=False)
+                    connection = PipeConnection(
+                        transferred_handle,
+                        server_side=True,
+                        allowed_sid=self.owner_sid,
+                        validator=self._validator,
+                    )
+                except Exception:
+                    # The rejected or disconnected handle has been closed by PipeConnection;
+                    # reserve a fresh server instance if the listener is still open.
+                    try:
+                        self._install_reserved()
+                    except Exception:
+                        self.close()
+                    raise
+                try:
+                    self._install_reserved()
                 except Exception:
                     connection.close()
-                    self._closed = True
+                    self.close()
                     raise
                 return connection
-            except TraderError as exc:
-                if exc.code == "E_AUTH":
-                    # A rejected connected instance has been closed; reserve another name instance.
-                    self._handle = self._create(first=False)
-                raise
             finally:
+                if io_held:
+                    owner.release_io()
                 _k.CloseHandle(event)
 
     def close(self) -> None:
-        if not self._closed:
+        owner = None
+        with self._state_lock:
+            if self._closed:
+                return
             self._closed = True
-            _k.CancelIoEx(self._handle, None)
-            _k.CloseHandle(self._handle)
+            owner = self._owner
+            self._owner = None
+        if owner is not None:
+            owner.close()
 
     def __enter__(self):
         return self

@@ -46,11 +46,18 @@ POSITION_FIELDS: dict[str, str] = {
     'short_today': 'pos_short_today',
     'short_historical': 'pos_short_his',
 }
+ZERO_POSITION_FIELDS: dict[str, int] = {field: 0 for field in POSITION_FIELDS}
 CLOSE_FROZEN_FIELDS: dict[str, str] = {
     f'{side}_frozen_{field}': f'volume_{side}_frozen{suffix}'
     for side in ('long', 'short')
     for field, suffix in (('qty', ''), ('today', '_today'), ('historical', '_his'))
 }
+_RAW_POSITION_ATTRS: tuple[str, ...] = (
+    *POSITION_FIELDS.values(),
+    *CLOSE_FROZEN_FIELDS.values(),
+    'open_price_long',
+    'open_price_short',
+)
 
 
 def close_freezes(position: Any) -> dict[str, int]:
@@ -61,11 +68,67 @@ def close_freezes(position: Any) -> dict[str, int]:
     }
 
 
+def position_raw_signature(position: Any) -> tuple[Any, ...]:
+    """Return a cheap hashable fingerprint of raw broker position fields for reuse checks."""
+    return tuple(getattr(position, attr, None) for attr in _RAW_POSITION_ATTRS)
+
+
+def normalize_position_entry(code: str, position: Any) -> tuple[dict[str, Any] | None, bool]:
+    """Normalize one broker position object and verify today + historical == total buckets."""
+    if position is None:
+        return None, False
+    if any(getattr(position, field, None) is None for field in ('pos_long', 'pos_short')):
+        return None, False
+    try:
+        values = {field: native_integer(getattr(position, attr, None)) for field, attr in POSITION_FIELDS.items()}
+        freezes = close_freezes(position)
+    except TraderError:
+        return None, False
+    buckets_consistent = (
+        values['long_qty'] == values['long_today'] + values['long_historical']
+        and values['short_qty'] == values['short_today'] + values['short_historical']
+    )
+    entry: dict[str, Any] = {
+        'contract_id': code,
+        **values,
+        **freezes,
+        'long_reference_price': number(getattr(position, 'open_price_long', None)),
+        'short_reference_price': number(getattr(position, 'open_price_short', None)),
+        'buckets_consistent': buckets_consistent,
+    }
+    return entry, buckets_consistent
+
+
 def phase_query(cal: Any, code: str, at_utc: datetime) -> Any:
     fn = getattr(cal, 'phase_query', None)
     if callable(fn):
         return fn(code, at_utc)
     return cal.query(code, at_utc)
+
+
+def session_phase_query(cal: Any, code: str, at_utc: datetime) -> Any:
+    """Resolve present-moment market phase, honoring INFERRED intraday schedules when available."""
+    fn = getattr(cal, 'session_phase_query', None)
+    if callable(fn):
+        return fn(code, at_utc)
+    return phase_query(cal, code, at_utc)
+
+
+def explicit_broker_trading_day(obj: Any) -> str | None:
+    """Return a validated YYYY-MM-DD trading day if the broker record carries one explicitly."""
+    raw = getattr(obj, 'trading_day', None)
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if len(text) == 8 and text.isdigit():
+        text = f'{text[:4]}-{text[4:6]}-{text[6:8]}'
+    if len(text) != 10 or text[4] != '-' or text[7] != '-':
+        return None
+    try:
+        datetime.strptime(text, '%Y-%m-%d')
+    except ValueError:
+        return None
+    return text
 
 
 def format_amount(value: Any, *, rounding: str | None = None) -> str | None:
@@ -337,14 +400,18 @@ def collect_order_facts(
         filled = binding['original_qty'] - native_integer(order.volume_left)
         rejected = getattr(order, 'is_error', None) is True
         if type(stamp) is int and stamp > 0:
+            explicit_day = explicit_broker_trading_day(order)
             cal_for_contract = calendar_for(binding['contract_id']) or default_calendar
-            try:
-                actual = native_day(cal_for_contract, binding['contract_id'], str(stamp))['trading_day']
-            except TraderError:
-                if owner_mode == 'STANDALONE' and binding['contract_id'] not in contracts:
-                    actual = binding['native_trading_day']
-                else:
-                    raise
+            if explicit_day is not None:
+                actual = explicit_day
+            else:
+                try:
+                    actual = native_day(cal_for_contract, binding['contract_id'], str(stamp))['trading_day']
+                except TraderError:
+                    if owner_mode == 'STANDALONE' and binding['contract_id'] not in contracts:
+                        actual = binding['native_trading_day']
+                    else:
+                        raise
             if actual != binding['native_trading_day']:
                 raise TraderError('E_DSV_SDK_FACT', 'SDK order belongs to a different cabinet day')
         elif not rejected:
@@ -498,14 +565,18 @@ def collect_trade_facts(
                 f'Native trade precedes its original order timestamp '
                 f'({binding["contract_id"]} {native_trade}: {stamp} < {ordered})',
             )
+        explicit_day = explicit_broker_trading_day(trade)
         cal_for_contract = calendar_for(binding['contract_id']) or default_calendar
-        try:
-            proof = native_day(cal_for_contract, binding['contract_id'], str(stamp))
-        except TraderError:
-            if owner_mode == 'STANDALONE' and binding['contract_id'] not in contracts:
-                proof = {'trading_day': day}
-            else:
-                raise
+        if explicit_day is not None:
+            proof = {'trading_day': explicit_day}
+        else:
+            try:
+                proof = native_day(cal_for_contract, binding['contract_id'], str(stamp))
+            except TraderError:
+                if owner_mode == 'STANDALONE' and binding['contract_id'] not in contracts:
+                    proof = {'trading_day': binding['native_trading_day']}
+                else:
+                    raise
         if proof['trading_day'] < binding['native_trading_day']:
             raise TraderError(
                 'E_DSV_SDK_FACT',

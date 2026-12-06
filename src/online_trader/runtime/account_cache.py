@@ -21,6 +21,8 @@ _LOG = logging.getLogger(__name__)
 SCHEMA = 'ONLINE_TRADER_BROKER_HISTORY/1'
 DAY_SCHEMA = 'ONLINE_TRADER_ACCOUNT_DAY_HISTORY/1'
 SECTIONS = ('coverage', 'funds', 'positions', 'orders', 'trades', 'owned-trades')
+HISTORY_SYNC_CATEGORIES = ('TRADES', 'POSITIONS', 'FUNDS')
+HISTORY_SYNC_STATES = frozenset({'RUNNING', 'COMPLETE', 'COMPLETE_EMPTY', 'FAILED', 'UNAVAILABLE'})
 _FILTERABLE = {'positions', 'orders', 'trades', 'owned-trades'}
 _SECTION_JSON_PATHS = {
     'funds': '$.funds',
@@ -88,7 +90,13 @@ def quarantine_corrupt_cache(path: Path | str) -> Path | None:
     return quarantined
 
 
-def _initialize_cache_once(target: Path, account_key: str, provider: str) -> Path:
+def _initialize_cache_once(
+    target: Path,
+    account_key: str,
+    provider: str,
+    *,
+    environment: str = 'ONLINE_SIM',
+) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     with closing(_open(target)) as db:
         db.execute('PRAGMA journal_mode=WAL')
@@ -123,9 +131,51 @@ def _initialize_cache_once(target: Path, account_key: str, provider: str) -> Pat
                 updated_at_utc TEXT NOT NULL,
                 PRIMARY KEY (trading_day, category)
             );
+            CREATE TABLE IF NOT EXISTS historical_trades(
+                trading_day TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                trade_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                observed_at_utc TEXT NOT NULL,
+                PRIMARY KEY (trading_day, source_name, trade_id)
+            );
+            CREATE TABLE IF NOT EXISTS historical_positions(
+                trading_day TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                contract_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                observed_at_utc TEXT NOT NULL,
+                PRIMARY KEY (trading_day, source_name, contract_id)
+            );
+            CREATE TABLE IF NOT EXISTS historical_funds(
+                trading_day TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                observed_at_utc TEXT NOT NULL,
+                PRIMARY KEY (trading_day, source_name)
+            );
+            CREATE TABLE IF NOT EXISTS observed_orders(
+                trading_day TEXT NOT NULL,
+                gateway_identity TEXT NOT NULL,
+                order_id TEXT NOT NULL,
+                state_hash TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                observed_at_utc TEXT NOT NULL,
+                PRIMARY KEY (trading_day, gateway_identity, order_id)
+            );
+            CREATE TABLE IF NOT EXISTS history_sync_status(
+                category TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                from_day TEXT,
+                to_day TEXT,
+                source_name TEXT,
+                record_count INTEGER NOT NULL DEFAULT 0,
+                reason TEXT,
+                updated_at_utc TEXT NOT NULL
+            );
         ''')
         scope = db.execute('SELECT schema_version,account_key,environment,provider FROM broker_history_scope').fetchall()
-        expected = (SCHEMA, account_key, 'ONLINE_SIM', provider)
+        expected = (SCHEMA, account_key, environment, provider)
         if not scope:
             db.execute('INSERT INTO broker_history_scope VALUES(1,?,?,?,?,?)', (*expected, _utc_now()))
         elif [tuple(scope[0])] != [expected]:
@@ -139,19 +189,20 @@ def initialize_cache(
     account_key: str,
     provider: str,
     *,
+    environment: str = 'ONLINE_SIM',
     rebuild_on_corrupt: bool = True,
     quarantine_record: list[Path] | None = None,
 ) -> Path:
     target = Path(path).resolve()
     try:
-        return _initialize_cache_once(target, account_key, provider)
+        return _initialize_cache_once(target, account_key, provider, environment=environment)
     except sqlite3.DatabaseError as error:
         if not rebuild_on_corrupt or not _is_sqlite_corruption(error):
             raise
         quarantined = quarantine_corrupt_cache(target)
         if quarantined is not None and quarantine_record is not None:
             quarantine_record.append(quarantined)
-        return _initialize_cache_once(target, account_key, provider)
+        return _initialize_cache_once(target, account_key, provider, environment=environment)
 
 
 def _validate_snapshot(snapshot, account_key):
@@ -215,6 +266,8 @@ class BrokerHistoryWriter:
         self._priority_item = None
         self._priority_overflow = deque(maxlen=4)
         self._regular_item = None
+        self._history_batches = deque(maxlen=64)
+        self._observed_order_hashes = {}
         self._stop_requested = False
         self._next_offer_seq = 0
         self._last_committed_seq = 0
@@ -360,13 +413,157 @@ class BrokerHistoryWriter:
             last_token = token_list[-1] if token_list else None
             self._last_priority_sync = {'token': last_token, 'status': status, 'error_code': error_code}
 
+    def submit_history_batch(
+        self,
+        category: str,
+        *,
+        source_name: str,
+        from_day: str | None,
+        to_day: str | None,
+        rows: list[dict],
+        final_status: str,
+        reason: str | None = None,
+    ) -> bool:
+        """Enqueue a historical backfill batch onto the sole account-history.db writer thread."""
+        if category not in HISTORY_SYNC_CATEGORIES or final_status not in HISTORY_SYNC_STATES:
+            raise TraderError('E_SCHEMA', 'Invalid historical sync category or state')
+        if self._closed.is_set():
+            return False
+        batch = {
+            'category': category,
+            'source_name': str(source_name or 'UNKNOWN'),
+            'from_day': from_day,
+            'to_day': to_day,
+            'rows': list(rows or ()),
+            'final_status': final_status,
+            'reason': reason,
+            'observed': _utc_now(),
+        }
+        with self._cond:
+            if self._closed.is_set() or self._stop_requested:
+                return False
+            self._history_batches.append(batch)
+            self._cond.notify_all()
+        return True
+
+    def _write_history_batch(self, batch: dict) -> None:
+        category = batch['category']
+        source_name = batch['source_name']
+        observed = batch['observed']
+        rows = batch['rows']
+        with closing(_open(self.path)) as db:
+            db.execute('PRAGMA synchronous=NORMAL')
+            if category == 'TRADES':
+                for row in rows:
+                    if type(row) is not dict:
+                        continue
+                    day = row.get('trading_day')
+                    tid = row.get('trade_id')
+                    if type(day) is not str or type(tid) is not str or not tid:
+                        continue
+                    db.execute(
+                        '''INSERT INTO historical_trades(trading_day, source_name, trade_id, payload_json, observed_at_utc)
+                           VALUES(?,?,?,?,?)
+                           ON CONFLICT(trading_day, source_name, trade_id) DO UPDATE SET
+                               payload_json=excluded.payload_json,
+                               observed_at_utc=excluded.observed_at_utc''',
+                        (day, source_name, tid, canonical_bytes(row).decode('utf-8'), observed),
+                    )
+            elif category == 'POSITIONS':
+                for row in rows:
+                    if type(row) is not dict:
+                        continue
+                    day = row.get('trading_day')
+                    cid = row.get('contract_id')
+                    if type(day) is not str or type(cid) is not str or not cid:
+                        continue
+                    db.execute(
+                        '''INSERT INTO historical_positions(trading_day, source_name, contract_id, payload_json, observed_at_utc)
+                           VALUES(?,?,?,?,?)
+                           ON CONFLICT(trading_day, source_name, contract_id) DO UPDATE SET
+                               payload_json=excluded.payload_json,
+                               observed_at_utc=excluded.observed_at_utc''',
+                        (day, source_name, cid, canonical_bytes(row).decode('utf-8'), observed),
+                    )
+            elif category == 'FUNDS':
+                for row in rows:
+                    if type(row) is not dict:
+                        continue
+                    day = row.get('trading_day')
+                    if type(day) is not str or not day:
+                        continue
+                    db.execute(
+                        '''INSERT INTO historical_funds(trading_day, source_name, payload_json, observed_at_utc)
+                           VALUES(?,?,?,?)
+                           ON CONFLICT(trading_day, source_name) DO UPDATE SET
+                               payload_json=excluded.payload_json,
+                               observed_at_utc=excluded.observed_at_utc''',
+                        (day, source_name, canonical_bytes(row).decode('utf-8'), observed),
+                    )
+            db.execute(
+                '''INSERT INTO history_sync_status
+                   (category, status, from_day, to_day, source_name, record_count, reason, updated_at_utc)
+                   VALUES(?,?,?,?,?,?,?,?)
+                   ON CONFLICT(category) DO UPDATE SET
+                       status=excluded.status,
+                       from_day=excluded.from_day,
+                       to_day=excluded.to_day,
+                       source_name=excluded.source_name,
+                       record_count=excluded.record_count,
+                       reason=excluded.reason,
+                       updated_at_utc=excluded.updated_at_utc''',
+                (
+                    category,
+                    batch['final_status'],
+                    batch['from_day'],
+                    batch['to_day'],
+                    source_name,
+                    len(rows),
+                    batch['reason'],
+                    observed,
+                ),
+            )
+            db.commit()
+
+    def _upsert_changed_observed_orders(self, db, snapshot: dict, observed: str) -> None:
+        """Passively record broker orders only when newly seen or key fields change."""
+        day = snapshot['trading_day']
+        gateway = snapshot['gateway_identity']
+        for order in snapshot.get('orders') or ():
+            if type(order) is not dict:
+                continue
+            oid = order.get('order_id')
+            if type(oid) is not str or not oid:
+                continue
+            key_fields = {field: order.get(field) for field in _FIELDS['orders']}
+            state_hash = content_hash(key_fields)
+            cache_key = (day, gateway, oid)
+            if self._observed_order_hashes.get(cache_key) == state_hash:
+                continue
+            db.execute(
+                '''INSERT INTO observed_orders
+                   (trading_day, gateway_identity, order_id, state_hash, payload_json, observed_at_utc)
+                   VALUES(?,?,?,?,?,?)
+                   ON CONFLICT(trading_day, gateway_identity, order_id) DO UPDATE SET
+                       state_hash=excluded.state_hash,
+                       payload_json=excluded.payload_json,
+                       observed_at_utc=excluded.observed_at_utc
+                   WHERE observed_orders.state_hash != excluded.state_hash''',
+                (day, gateway, oid, state_hash, canonical_bytes(key_fields).decode('utf-8'), observed),
+            )
+            self._observed_order_hashes[cache_key] = state_hash
+            if len(self._observed_order_hashes) > 4096:
+                self._observed_order_hashes.pop(next(iter(self._observed_order_hashes)))
+
     def _run(self):
         while True:
+            history_batch = None
             with self._cond:
                 while (
                     self._priority_item is None
                     and not self._priority_overflow
                     and self._regular_item is None
+                    and not self._history_batches
                     and not self._stop_requested
                 ):
                     self._cond.wait()
@@ -381,8 +578,22 @@ class BrokerHistoryWriter:
                     item = self._regular_item
                     self._regular_item = None
                     is_priority = False
+                elif self._history_batches:
+                    history_batch = self._history_batches.popleft()
+                    item = None
+                    is_priority = False
                 else:
                     return
+            if history_batch is not None:
+                try:
+                    self._write_history_batch(history_batch)
+                except Exception as error:
+                    if self.on_error is not None:
+                        try:
+                            self.on_error(error)
+                        except Exception as callback_error:
+                            log_suppressed(_LOG, 'account_cache.history_batch_error_callback', callback_error)
+                continue
             snapshot = item['snapshot']
             observed = item['observed']
             tokens = item['tokens']
@@ -431,6 +642,7 @@ class BrokerHistoryWriter:
                             updated_at_utc=excluded.updated_at_utc''', (
                         snapshot['trading_day'], 'ACCOUNT_SNAPSHOT', coverage,
                         snapshot['source_epoch'], observed))
+                    self._upsert_changed_observed_orders(db, snapshot, observed)
                     db.commit()
                 self._last_business_hash = business_hash
                 with self._cond:
@@ -533,6 +745,46 @@ def _material_row(day, row, section, identity, material):
             'status': 'OBSERVED', 'fact': fact}
 
 
+def _existing_tables(db) -> set[str]:
+    return {
+        row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+
+
+def _read_sync_status_map(db, tables: set[str]) -> dict[str, dict]:
+    if 'history_sync_status' not in tables:
+        return {}
+    result = {}
+    for row in db.execute(
+        'SELECT category, status, from_day, to_day, source_name, record_count, reason, updated_at_utc '
+        'FROM history_sync_status'
+    ):
+        result[row['category']] = {
+            'category': row['category'],
+            'status': row['status'],
+            'from_day': row['from_day'],
+            'to_day': row['to_day'],
+            'source_name': row['source_name'],
+            'record_count': int(row['record_count'] or 0),
+            'reason': row['reason'],
+            'updated_at_utc': row['updated_at_utc'],
+        }
+    return result
+
+
+def read_history_sync_status(path, account_key):
+    """Return the latest per-category (TRADES/POSITIONS/FUNDS) backfill sync statuses."""
+    target = Path(path).resolve()
+    if not target.is_file():
+        return {}
+    try:
+        with closing(_open_readonly(target)) as db:
+            _scope(db, account_key)
+            return _read_sync_status_map(db, _existing_tables(db))
+    except sqlite3.Error:
+        raise TraderError('E_STORAGE', 'Cannot read the broker history sync status') from None
+
+
 def read_account_days(path, account_key, *, from_day, to_day, section='coverage', contract=None, cursor=None, limit=50):
     first, last = _day(from_day), _day(to_day)
     if (not 0 <= (last - first).days < 366 or section not in SECTIONS
@@ -546,12 +798,15 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
     base = {'account_key': identifier(account_key), 'from_day': from_day, 'to_day': to_day,
             'section': section, 'contract': contract, 'schema_version': DAY_SCHEMA, 'environment': 'ONLINE_SIM'}
     if not target.is_file():
-        return base | {'read_at_event_seq': '0', 'coverage': [], 'records': [], 'next_cursor': None}
+        return base | {'read_at_event_seq': '0', 'coverage': [], 'records': [], 'next_cursor': None, 'sync_status': {}}
     by_day = {}
     records = []
+    sync_status = {}
     try:
         with closing(_open_readonly(target)) as db:
             scope = _scope(db, account_key)
+            tables = _existing_tables(db)
+            sync_status = _read_sync_status_map(db, tables)
             checkpoint = db.execute('SELECT coalesce(max(snapshot_seq),0) FROM broker_snapshots').fetchone()[0]
             offset, expected = 0, None
             if cursor is not None:
@@ -585,54 +840,134 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
                 }
                 if row['complete_seq'] is not None:
                     complete_seqs.append(row['complete_seq'])
-            if section != 'coverage' and section != 'owned-trades' and complete_seqs:
+            if section != 'coverage' and section != 'owned-trades':
                 selected = {}
-                if section == 'funds':
-                    placeholders = ','.join('?' for _ in complete_seqs)
-                    for row in db.execute(f'''SELECT snapshot_seq, trading_day, gateway_identity,
-                            source_epoch, observed_at_utc,
-                            json_extract(payload_json, '$.funds') AS section_json
-                        FROM broker_snapshots
-                        WHERE snapshot_seq IN ({placeholders})
-                        ORDER BY snapshot_seq''', complete_seqs):
-                        day = row['trading_day']
-                        funds = _loads_cached_section(row['section_json'], dict)
-                        selected[(day, 'FUNDS')] = _material_row(day, row, section, 'FUNDS', funds)
-                else:
-                    identity_key = 'order_id' if section == 'orders' else 'trade_id' if section == 'trades' else 'contract_id'
-                    json_path = _SECTION_JSON_PATHS[section]
-                    last_run_key = None
-                    last_row = None
+                if complete_seqs:
+                    if section == 'funds':
+                        placeholders = ','.join('?' for _ in complete_seqs)
+                        for row in db.execute(f'''SELECT snapshot_seq, trading_day, gateway_identity,
+                                source_epoch, observed_at_utc,
+                                json_extract(payload_json, '$.funds') AS section_json
+                            FROM broker_snapshots
+                            WHERE snapshot_seq IN ({placeholders})
+                            ORDER BY snapshot_seq''', complete_seqs):
+                            day = row['trading_day']
+                            funds = _loads_cached_section(row['section_json'], dict)
+                            selected[(day, 'FUNDS')] = _material_row(day, row, section, 'FUNDS', funds)
+                    else:
+                        identity_key = 'order_id' if section == 'orders' else 'trade_id' if section == 'trades' else 'contract_id'
+                        json_path = _SECTION_JSON_PATHS[section]
+                        last_run_key = None
+                        last_row = None
 
-                    def _flush_section_run(item_row):
-                        day = item_row['trading_day']
-                        gateway = item_row['gateway_identity']
-                        materials = _loads_cached_section(item_row['section_json'], list)
-                        for material in materials:
-                            if type(material) is not dict:
-                                continue
-                            identity = material.get(identity_key)
-                            if type(identity) is not str or not identity:
-                                continue
-                            if contract is not None and material.get('contract_id') != contract:
-                                continue
-                            selected[(day, gateway, identity)] = _material_row(
-                                day, item_row, section, identity, material)
+                        def _flush_section_run(item_row):
+                            day = item_row['trading_day']
+                            gateway = item_row['gateway_identity']
+                            materials = _loads_cached_section(item_row['section_json'], list)
+                            for material in materials:
+                                if type(material) is not dict:
+                                    continue
+                                identity = material.get(identity_key)
+                                if type(identity) is not str or not identity:
+                                    continue
+                                if contract is not None and material.get('contract_id') != contract:
+                                    continue
+                                selected[(day, gateway, identity)] = _material_row(
+                                    day, item_row, section, identity, material)
 
-                    for row in db.execute('''SELECT snapshot_seq, trading_day, gateway_identity,
-                            source_epoch, observed_at_utc,
-                            json_extract(payload_json, ?) AS section_json
-                        FROM broker_snapshots
-                        WHERE snapshot_seq <= ? AND trading_day BETWEEN ? AND ? AND complete != 0
-                        ORDER BY snapshot_seq''', (json_path, checkpoint, from_day, to_day)):
-                        run_key = (row['trading_day'], row['gateway_identity'], row['section_json'])
-                        if run_key != last_run_key:
-                            if last_row is not None:
-                                _flush_section_run(last_row)
-                            last_run_key = run_key
-                        last_row = row
-                    if last_row is not None:
-                        _flush_section_run(last_row)
+                        for row in db.execute('''SELECT snapshot_seq, trading_day, gateway_identity,
+                                source_epoch, observed_at_utc,
+                                json_extract(payload_json, ?) AS section_json
+                            FROM broker_snapshots
+                            WHERE snapshot_seq <= ? AND trading_day BETWEEN ? AND ? AND complete != 0
+                            ORDER BY snapshot_seq''', (json_path, checkpoint, from_day, to_day)):
+                            run_key = (row['trading_day'], row['gateway_identity'], row['section_json'])
+                            if run_key != last_run_key:
+                                if last_row is not None:
+                                    _flush_section_run(last_row)
+                                last_run_key = run_key
+                            last_row = row
+                        if last_row is not None:
+                            _flush_section_run(last_row)
+                # Merge historical backfill records without overwriting live broker_snapshots.
+                if section == 'funds' and 'historical_funds' in tables:
+                    for row in db.execute(
+                        'SELECT trading_day, source_name, payload_json, observed_at_utc '
+                        'FROM historical_funds WHERE trading_day BETWEEN ? AND ? ORDER BY trading_day',
+                        (from_day, to_day),
+                    ):
+                        key = (row['trading_day'], 'FUNDS')
+                        if key in selected:
+                            continue
+                        material = _loads_cached_section(row['payload_json'], dict)
+                        selected[key] = {
+                            'trading_day': row['trading_day'], 'gateway_identity': row['source_name'],
+                            'source_epoch': 0, 'trading_day_basis': 'BROKER_HISTORY_SYNC',
+                            'record_id': 'FUNDS', 'event_type': 'BROKER_HISTORY_SYNC',
+                            'event_seq': '0', 'first_event_seq': '0',
+                            'observed_at_utc': row['observed_at_utc'], 'status': 'SYNCED',
+                            'fact': {f: material.get(f) for f in _FIELDS['funds']},
+                        }
+                elif section == 'trades' and 'historical_trades' in tables:
+                    for row in db.execute(
+                        'SELECT trading_day, source_name, trade_id, payload_json, observed_at_utc '
+                        'FROM historical_trades WHERE trading_day BETWEEN ? AND ? ORDER BY trading_day, trade_id',
+                        (from_day, to_day),
+                    ):
+                        material = _loads_cached_section(row['payload_json'], dict)
+                        if contract is not None and material.get('contract_id') != contract:
+                            continue
+                        key = (row['trading_day'], row['source_name'], row['trade_id'])
+                        if key in selected:
+                            continue
+                        selected[key] = {
+                            'trading_day': row['trading_day'], 'gateway_identity': row['source_name'],
+                            'source_epoch': 0, 'trading_day_basis': 'BROKER_HISTORY_SYNC',
+                            'record_id': row['trade_id'], 'event_type': 'BROKER_HISTORY_SYNC',
+                            'event_seq': '0', 'first_event_seq': '0',
+                            'observed_at_utc': row['observed_at_utc'], 'status': 'SYNCED',
+                            'fact': {f: material.get(f) for f in _FIELDS['trades']},
+                        }
+                elif section == 'positions' and 'historical_positions' in tables:
+                    for row in db.execute(
+                        'SELECT trading_day, source_name, contract_id, payload_json, observed_at_utc '
+                        'FROM historical_positions WHERE trading_day BETWEEN ? AND ? ORDER BY trading_day, contract_id',
+                        (from_day, to_day),
+                    ):
+                        if contract is not None and row['contract_id'] != contract:
+                            continue
+                        material = _loads_cached_section(row['payload_json'], dict)
+                        key = (row['trading_day'], row['source_name'], row['contract_id'])
+                        if key in selected:
+                            continue
+                        selected[key] = {
+                            'trading_day': row['trading_day'], 'gateway_identity': row['source_name'],
+                            'source_epoch': 0, 'trading_day_basis': 'BROKER_HISTORY_SYNC',
+                            'record_id': row['contract_id'], 'event_type': 'BROKER_HISTORY_SYNC',
+                            'event_seq': '0', 'first_event_seq': '0',
+                            'observed_at_utc': row['observed_at_utc'], 'status': 'SYNCED',
+                            'fact': {f: material.get(f) for f in _FIELDS['positions']},
+                        }
+                elif section == 'orders' and 'observed_orders' in tables:
+                    for row in db.execute(
+                        'SELECT trading_day, gateway_identity, order_id, payload_json, observed_at_utc '
+                        'FROM observed_orders WHERE trading_day BETWEEN ? AND ? ORDER BY trading_day, order_id',
+                        (from_day, to_day),
+                    ):
+                        material = _loads_cached_section(row['payload_json'], dict)
+                        if contract is not None and material.get('contract_id') != contract:
+                            continue
+                        key = (row['trading_day'], row['gateway_identity'], row['order_id'])
+                        if key in selected:
+                            continue
+                        selected[key] = {
+                            'trading_day': row['trading_day'], 'gateway_identity': row['gateway_identity'],
+                            'source_epoch': 0, 'trading_day_basis': 'BROKER_OBSERVATION_DAY',
+                            'record_id': row['order_id'], 'event_type': 'OBSERVED_ORDER',
+                            'event_seq': '0', 'first_event_seq': '0',
+                            'observed_at_utc': row['observed_at_utc'], 'status': 'OBSERVED',
+                            'fact': {f: material.get(f) for f in _FIELDS['orders']},
+                        }
                 records = [selected[key] for key in sorted(selected)]
     except sqlite3.Error:
         raise TraderError('E_STORAGE', 'Cannot read the broker history cache') from None
@@ -657,7 +992,7 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
     page = records[offset:offset + limit]
     next_cursor = f'{checkpoint}.{offset + len(page)}.{digest}' if offset + len(page) < len(records) else None
     return base | {'read_at_event_seq': str(checkpoint), 'coverage': coverage,
-                   'records': page, 'next_cursor': next_cursor}
+                   'records': page, 'next_cursor': next_cursor, 'sync_status': sync_status}
 
 
 def broker_report(path, account_key):
@@ -719,8 +1054,29 @@ def broker_report(path, account_key):
                 last_row = row
             if last_row is not None:
                 _flush_trades_run(last_row)
+        tables = _existing_tables(db)
+        if 'historical_funds' in tables:
+            for row in db.execute(
+                'SELECT trading_day, payload_json, observed_at_utc FROM historical_funds ORDER BY trading_day'
+            ):
+                if row['trading_day'] not in daily:
+                    funds = _loads_cached_section(row['payload_json'], dict)
+                    daily[row['trading_day']] = {
+                        'trading_day': row['trading_day'], 'observed_at_utc': row['observed_at_utc'],
+                        **{key: funds.get(key) for key in ('balance', 'pre_balance', 'available', 'margin',
+                                                           'close_profit', 'position_profit', 'float_profit',
+                                                           'commission', 'deposit', 'withdraw')},
+                    }
+        if 'historical_trades' in tables:
+            for row in db.execute(
+                'SELECT trading_day, source_name, trade_id, payload_json FROM historical_trades '
+                'ORDER BY trading_day, trade_id'
+            ):
+                key = (row['trading_day'], row['source_name'], row['trade_id'])
+                if key not in trades:
+                    trades[key] = _loads_cached_section(row['payload_json'], dict)
     return {'schema_version': 'BROKER_ACCOUNT_REPORT/1', 'account_key': account_key,
             'read_at_snapshot_seq': str(checkpoint),
-            'coverage': 'OBSERVED_BROKER_SNAPSHOTS' if has_rows else 'NOT_SYNCHRONIZED',
+            'coverage': 'OBSERVED_BROKER_SNAPSHOTS' if (has_rows or daily or trades) else 'NOT_SYNCHRONIZED',
             'daily': [daily[key] for key in sorted(daily)],
             'trades': [trades[key] for key in sorted(trades)]}

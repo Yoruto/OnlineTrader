@@ -17,9 +17,10 @@ from online_trader.dsv_runtime.order_diagnostics import attach_order_blocking_lo
 from online_trader.dsv_runtime.standalone_owner import create_standalone_owner
 from online_trader.dsv_runtime.target_diagnostics import TargetMarketDiagnostics
 from online_trader.errors import TraderError, exception_record
-from online_trader.gateway.simnow import strategy_port
+from online_trader.gateway.simnow import SimNowDsvPort, strategy_port
 from online_trader.kernel.server import ControlServer
 from online_trader.runtime.account_cache import BrokerHistoryWriter
+from online_trader.runtime.history_sync import AccountHistorySyncWorker, SimNowCtpHistorySource
 from online_trader.runtime.identity import runtime_identity
 from online_trader.runtime.owner_tick import classify_owner_tick_error, execute_owner_tick
 from online_trader.runtime.startup_metadata import SDK_VERSION
@@ -47,6 +48,16 @@ def _config_recovery_notice(pending_state):
         'message': message,
         'apply_id': pending_state.get('apply_id'),
     }
+
+
+def _build_history_source(binding, *, connection, credentials, trading_days, contracts):
+    if binding.provider == 'TQ_SIMNOW' and credentials is not None and isinstance(connection, SimNowDsvPort):
+        return SimNowCtpHistorySource(
+            credential_source=credentials,
+            trading_days_calendar=trading_days,
+            known_contracts=contracts,
+        )
+    return None
 
 
 def _utc_now():
@@ -178,6 +189,7 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
     connection = None
     owner = None
     history_writer = None
+    history_sync_worker = None
     market_feed_manager = None
     market_feed_owned_by_owner = False
     status = output / 'target-owner-status.json'
@@ -399,8 +411,27 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             history_writer = BrokerHistoryWriter(
                 history_cache, binding.account_key, binding.provider,
                 on_error=history_error)
+            trading_days_cal = getattr(getattr(owner, 'adapter', None), 'trading_days', None)
+            history_source = _build_history_source(
+                binding,
+                connection=connection,
+                credentials=credentials,
+                trading_days=trading_days_cal,
+                contracts=tuple(grant.value.get('contracts', ())),
+            )
+            history_sync_worker = AccountHistorySyncWorker(
+                history_writer,
+                account_key=binding.account_key,
+                provider=binding.provider,
+                source=history_source,
+            )
+            history_sync_worker.request_startup_sync(
+                grant.value['trading_day'],
+                trading_days_cal,
+            )
         except (sqlite3.Error, OSError, TraderError) as error:
             history_writer = None
+            history_sync_worker = None
             history_error(error)
             if diagnostic_sink is not None:
                 code = getattr(error, 'code', 'E_HISTORY_CACHE_INIT')
@@ -607,6 +638,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                 log_suppressed(_LOG, 'target_owner_startup.publish_runtime_failure', publish_error)
         raise
     finally:
+        if history_sync_worker is not None:
+            history_sync_worker.close(timeout=1.5)
         if history_writer is not None:
             closed_cleanly = history_writer.close()
             if closed_cleanly is False and diagnostic_sink is not None:
