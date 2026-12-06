@@ -39,6 +39,9 @@ Start with [AGENTS.md](../../../AGENTS.md), [workbench.md](../../../docs/workben
    - Distinguish expected strategy/rule blocks and external uncontrollable states (limit-up/down, exchange halt, broker outage) from actionable software/config faults.
    - Any actionable fault shown in the UI (expired symbol, corrupted config/cache, save conflict, startup/reconnect failure) must explain the impact and provide a working in-UI recovery path or safe next step—never require users to edit JSON/SQLite, run CLI commands, or kill processes manually.
    - Recovery actions must honor trading safety boundaries (never clear `UNKNOWN` reservations, bypass `DISARMED`, or force-kill an Owner holding positions/working orders).
+8. **Continuous Tradability & Binary Attribution (`AGENTS.md` §3 #9–#10)**:
+   - UI grouping, actions, and status handling for orders, executions, and positions should align with the two-category model: **locally recorded manual operations** vs **non-manual operations (regardless of whether produced by local strategy)**.
+   - Do not introduce UI-side trading blocks for position-reconciliation or order-attribution uncertainties when account data, market data, and strategy are normal.
 
 ## Verification workflow
 

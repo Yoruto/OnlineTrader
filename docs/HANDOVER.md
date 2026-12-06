@@ -53,7 +53,7 @@
 | **Replacement candidate** | `dsv replacement-run`、`simnow replacement-run` | `DsvSession + ExplicitOrderController + Journal + DsvSdkAdapter` 对照路径。 |
 | **Isolated QA** | `offline-dsv`、`qa/dsv_parity/`、`qa/test_runner.py` | 离线 `FakeBroker` 与录盘回放，严禁接入生产在线模式。 |
 
-### 2.3 不可违背的 7 条交易安全红线
+### 2.3 核心交易原则与安全红线
 
 1. **单 Owner / 单 Sender / 单 SQLite 写者**：同一台 Windows 主机最多一个 Runtime；临时 Journal 退出即删除，严禁跨 boot 交接。唯一已批准例外是仅含 CTP `MdApi` 的独立只读行情子进程（严禁创建 `TraderApi`、访问控制管道或写执行库）。
 2. **柜台权威与 `DISARMED` 安全**：柜台是持仓、委托、成交、资金唯一权威；`DISARMED` 期间只同步事实、执行 Plan B 推算并预览，**零自动发单/撤单**。
@@ -62,6 +62,8 @@
 5. **预览与配置边界**：33 项模板、批量 `.xlsx`/`.csv` 导入、偏移计算器（`offset_calc`）仅生成预览，不直接授予交易权或覆盖保护计划。
 6. **可选模块零入侵与 Fail-Closed**：`optional/algo_execution/` 核心零静态导入、默认关闭、仅作用于 `ORDINARY_OPEN`（严禁介入平仓/止损/保护/收敛）；可选 CTP 辅源默认 `TQ_ONLY`，异常/崩溃绝不影响主交易链。
 7. **禁止导入原版资产**：严禁导入 V7、vnpy、DSV 原版程序及其凭据、数据库或运行环境（由 `scripts/static_gate.py` 强制守卫）。
+8. **交易持续可用原则（核心交易非阻塞）**：只要**账号数据正常、行情正常、策略正常**，就必须保持能够进行交易；无论出现什么核对或判断类问题（如无法核对持仓、无法判断委托等），都不能阻塞交易进行（与存量阻塞逻辑的差异详见 [AGENTS.md](../AGENTS.md) §3 与 [runtime.md](runtime.md)）。
+9. **委托/订单/持仓二元归属原则**：委托、订单与持仓在分类与处理上**只分为本机记录的人工操作、非人工操作（无论是否由本机策略进行）**两类，业务处理仅按这两类区分执行。
 
 ---
 
