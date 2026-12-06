@@ -104,7 +104,9 @@ class MaintenancePolicyTests(unittest.TestCase):
         self.assertEqual(summary['protected_lots'], {'DCE.p2701': 4})
         self.assertEqual(summary['conflict_contracts'], ['DCE.p2701'])
         self.assertFalse(summary['maintenance_allowed'])
-        self.assertIn('ALLOCATION_OR_OWNERSHIP_CONFLICT', summary['blockers'])
+        self.assertIn('UNRESOLVED_CHILDREN', summary['blockers'])
+        self.assertIn('ACTIVE_PROTECTED_POSITIONS', summary['blockers'])
+        self.assertNotIn('ALLOCATION_OR_OWNERSHIP_CONFLICT', summary['blockers'])
 
     def test_running_intent_unsynced_or_fault_blocks_maintenance(self):
         self.assertEqual(derive_runtime_mode('RUNNING', 'NONE'), 'TRADING')
@@ -132,12 +134,12 @@ class MaintenancePolicyTests(unittest.TestCase):
             'STRATEGY_RUNNING',
             'BROKER_FACTS_INCOMPLETE',
             'STORAGE_FAILED',
-            'CLOCK_FAULT',
             'OWNER_FAULT',
             'PENDING_COMMANDS',
             'MAINTENANCE_IN_FLIGHT',
         ):
             self.assertIn(blocker, summary['blockers'])
+        self.assertNotIn('CLOCK_FAULT', summary['blockers'])
 
 
 if __name__ == '__main__':

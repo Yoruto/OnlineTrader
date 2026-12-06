@@ -239,7 +239,7 @@ class RuntimeWriteIsolationTests(unittest.TestCase):
             self.assertEqual(tick_failed[0][1]['error_code'], 'E_DSV_NATIVE_FACT')
             self.assertIn('fact mismatch on close', tick_failed[0][1]['payload']['detail'])
             self.assertTrue(any(e[0] == 'RUNTIME_DIAGNOSTICS_WRITE_FAILED' for e in sink.events))
-            self.assertEqual(owner.disconnect_calls, [('PERSISTENT_OWNER_FACT_CONFLICT', True, 'E_DSV_NATIVE_FACT')])
+            self.assertEqual(owner.disconnect_calls, [('TRANSIENT_OWNER_TICK_ERROR', False, None)])
 
             # Sink raising alongside file write failure still must not escape execute_owner_tick.
             owner2 = _TickStubOwner([TraderError('E_DSV_NATIVE_FACT', 'fact mismatch 2')])
@@ -254,7 +254,7 @@ class RuntimeWriteIsolationTests(unittest.TestCase):
                     history_writer=None, status_path=status_path, diagnostics_path=diag_path,
                     loop_state=loop_state2, sleep_fn=lambda _s: None, diagnostic_sink=failing_sink,
                 )
-            self.assertEqual(owner2.disconnect_calls, [('PERSISTENT_OWNER_FACT_CONFLICT', True, 'E_DSV_NATIVE_FACT')])
+            self.assertEqual(owner2.disconnect_calls, [('TRANSIENT_OWNER_TICK_ERROR', False, None)])
 
     def test_reporter_collects_both_startup_and_runtime_failure_records(self):
         with tempfile.TemporaryDirectory() as tmp:

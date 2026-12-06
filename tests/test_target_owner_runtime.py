@@ -152,17 +152,18 @@ class TargetOwnerPureLogicTests(unittest.TestCase):
             classify_owner_tick_error(TraderError('E_DSV_SDK_SYNC', 'transient sync loss')),
             'TRANSIENT_DISCONNECT',
         )
+        # Non-blocking principle: fact/ownership/scope anomalies recover transiently instead of sticky PERSISTENT_DISARM.
         self.assertEqual(
             classify_owner_tick_error(TraderError('E_DSV_NATIVE_FACT', 'fact mismatch')),
-            'PERSISTENT_DISARM',
+            'TRANSIENT_DISCONNECT',
         )
         self.assertEqual(
             classify_owner_tick_error(TraderError('E_DSV_OWNERSHIP', 'ownership conflict')),
-            'PERSISTENT_DISARM',
+            'TRANSIENT_DISCONNECT',
         )
         self.assertEqual(
             classify_owner_tick_error(TraderError('E_DSV_SDK_SCOPE', 'unexpected day switch')),
-            'PERSISTENT_DISARM',
+            'TRANSIENT_DISCONNECT',
         )
         self.assertEqual(
             classify_owner_tick_error(TraderError('E_DSV_STORE', 'sqlite failure')),
@@ -230,7 +231,7 @@ class TargetOwnerPureLogicTests(unittest.TestCase):
             self.assertTrue(owner.state['running'])
             self.assertFalse(loop_state['initial_start_pending'])
 
-            # 2. Persistent disarm cancels initial_start_pending so subsequent sync does not arm.
+            # 2. Non-storage fact error recovers transiently without cancelling initial_start_pending.
             owner2 = StubOwner([
                 TraderError('E_DSV_NATIVE_FACT', 'fact conflict'),
                 {'synchronized': True},
@@ -247,8 +248,8 @@ class TargetOwnerPureLogicTests(unittest.TestCase):
                     diagnostics_path=root / 'diag2.json', loop_state=loop_state2,
                     sleep_fn=lambda _s: None,
                 )
-            self.assertEqual(owner2.start_confirmed_calls, 0)
-            self.assertFalse(owner2.state['running'])
+            self.assertEqual(owner2.start_confirmed_calls, 1)
+            self.assertTrue(owner2.state['running'])
             self.assertFalse(loop_state2['initial_start_pending'])
 
             # 3. User STOP/PAUSE during a transient outage before first sync revokes pending auto-arm.

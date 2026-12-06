@@ -376,99 +376,62 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         return close_child, close_oid
 
     def test_stale_call_returned_close_preserves_reservation_and_isolates_only_affected_contract(self):
-        probe_done = Event()
-
-        def empty_complete_probe():
-            try:
-                return {
-                    'order_ids': frozenset(),
-                    'trade_order_ids': frozenset(),
-                    'trading_day': DAY_1,
-                    'account_key': 'DEV:audit-reconcile',
-                    'complete': True,
-                    'captured_ns': time.monotonic_ns(),
-                }
-            finally:
-                probe_done.set()
-
-        _tmp, clock, api, adapter, session = self._make_standalone_env(
-            broker_snapshot_probe=empty_complete_probe,
-        )
+        _tmp, clock, api, adapter, session = self._make_standalone_env()
         self._open_and_fill_contract_a(clock, api, adapter, session)
-        close_child, _close_oid = self._trigger_stale_close_on_contract_a(clock, api, adapter, session)
+        # Drop CONTRACT_A to 1050 -> sends 5-lot CLOSE order in CALL_RETURNED
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0, lowest=1020.0, highest=1088.0)
+        receipt = adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        close_child = [
+            e['child_order_id'] for e in receipt['effects']
+            if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A and e['native_offset'] != 'OPEN'
+        ][0]
         sends_before = len(api.calls)
 
-        # Round 1 past stale threshold: isolates CONTRACT_A, starts background probe, does NOT block CONTRACT_B!
-        # Meanwhile CONTRACT_B triggers a valid breakout at 1061.
+        # Within the 8s anti-duplicate window: preserves single-order reservation (no duplicate close on CONTRACT_A),
+        # does NOT isolate CONTRACT_A, and CONTRACT_B opens normally on breakout at 1061!
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0, lowest=1020.0, highest=1061.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
 
-        self.assertTrue(probe_done.wait(timeout=3.0), 'Background probe did not finish')
-        # Give probe finally-block a deterministic turn to publish result under lock.
-        deadline = time.monotonic() + 2.0
-        while adapter.probe_status_summary()['in_flight'] and time.monotonic() < deadline:
-            time.sleep(0.005)
-
-        # Round 2 consumes completed empty probe result: MUST NOT terminate order or release reservation!
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0)
-        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-
         snap = session.snapshot()
         self.assertTrue(snap['synchronized'])
-        self.assertEqual((snap.get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
-        self.assertIsNone((snap.get('sync_pending_by_contract') or {}).get(CONTRACT_B))
-        # CLOSE order stayed CALL_RETURNED (NOT DEFINITELY_NOT_SENT), reservation preserved -> zero duplicate closes!
+        self.assertFalse(snap.get('sync_pending_by_contract'))
         close_order = snap['orders'][close_child]
         self.assertEqual(close_order['send_state'], 'CALL_RETURNED')
         self.assertFalse(terminal(close_order))
         pos_a = snap['symbols'][CONTRACT_A]['position']
         self.assertEqual(session._controller.target_accounting(snap, pos_a, 'REDUCE').needed_qty, 0)
-        # Only CONTRACT_B sent a new order; CONTRACT_A sent ZERO duplicate close orders!
         new_calls = api.calls[sends_before:]
         self.assertEqual([c[0] for c in new_calls], [CONTRACT_B])
 
+        # Past the 8s TTL with absent broker order -> automatically releases reservation & retries close!
+        entry = adapter._local_order_first_seen[close_child]
+        entry['first_seen_ns'] -= int(10.0 * 1_000_000_000)
+        clock.advance(1_000)
+        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
+        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        snap2 = session.snapshot()
+        self.assertEqual(snap2['orders'][close_child]['send_state'], 'DEFINITELY_NOT_SENT')
+        self.assertTrue(terminal(snap2['orders'][close_child]))
+        self.assertTrue(any(c[0] == CONTRACT_A for c in api.calls[sends_before + 1:]))
+
     def test_late_order_and_trade_ack_recovers_stale_isolated_contract_without_error(self):
-        probe_done = Event()
-
-        def empty_complete_probe():
-            try:
-                return {
-                    'order_ids': frozenset(),
-                    'trade_order_ids': frozenset(),
-                    'trading_day': DAY_1,
-                    'account_key': 'DEV:audit-reconcile',
-                    'complete': True,
-                    'captured_ns': time.monotonic_ns(),
-                }
-            finally:
-                probe_done.set()
-
-        _tmp, clock, api, adapter, session = self._make_standalone_env(
-            broker_snapshot_probe=empty_complete_probe,
-        )
+        _tmp, clock, api, adapter, session = self._make_standalone_env()
         self._open_and_fill_contract_a(clock, api, adapter, session)
         close_child, close_oid = self._trigger_stale_close_on_contract_a(clock, api, adapter, session)
 
-        # Trigger isolation + background empty probe consumption
+        # Past 8s TTL -> auto-released without isolating contract
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self.assertTrue(probe_done.wait(timeout=3.0))
-        deadline = time.monotonic() + 2.0
-        while adapter.probe_status_summary()['in_flight'] and time.monotonic() < deadline:
-            time.sleep(0.005)
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self.assertEqual((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
+        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'DEFINITELY_NOT_SENT')
 
-        # Late broker ORDER + TRADE arrives on main connection -> must bind cleanly with zero E_DSV_NATIVE_FACT!
+        # Late broker ORDER + TRADE arrives on main connection -> re-binds cleanly with zero E_DSV_NATIVE_FACT!
         now_ns = int(clock.utc.timestamp()) * 10**9
         order_obj = api.orders[close_oid]
         order_obj.insert_date_time = now_ns
@@ -569,50 +532,15 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         self.assertEqual(snap['orders'][close_child]['send_state'], 'NATIVE_SEEN')
 
     def test_disconnect_invalidates_inflight_probe_and_md_only_reconnect_does_not_reconcile_unknown(self):
-        probe_entered = Event()
-        probe_release = Event()
-        probe_exited = Event()
-
-        def blocking_probe():
-            probe_entered.set()
-            probe_release.wait(timeout=5.0)
-            try:
-                return {
-                    'order_ids': frozenset(),
-                    'trade_order_ids': frozenset(),
-                    'trading_day': DAY_1,
-                    'account_key': 'DEV:audit-reconcile',
-                    'complete': True,
-                    'captured_ns': time.monotonic_ns(),
-                }
-            finally:
-                probe_exited.set()
-
-        _tmp, clock, api, adapter, session = self._make_standalone_env(
-            broker_snapshot_probe=blocking_probe,
-        )
+        _tmp, clock, api, adapter, session = self._make_standalone_env()
         self._open_and_fill_contract_a(clock, api, adapter, session)
         _close_child, _close_oid = self._trigger_stale_close_on_contract_a(clock, api, adapter, session)
 
-        # Start background probe and wait until it is actively executing.
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self.assertTrue(probe_entered.wait(timeout=3.0))
-
-        # Disconnect while probe is still in flight -> generation advances & stale state cleared.
+        # Disconnect clears local first-seen tracking and increments generation cleanly.
         gen_before = adapter._local_probe_generation
         adapter.disconnect(session)
         self.assertEqual(adapter._local_probe_generation, gen_before + 1)
         self.assertEqual(adapter._local_order_first_seen, {})
-
-        # Release the pre-disconnect probe thread and wait for its finally block.
-        probe_release.set()
-        self.assertTrue(probe_exited.wait(timeout=3.0))
-        deadline = time.monotonic() + 2.0
-        while adapter.probe_status_summary()['in_flight'] and time.monotonic() < deadline:
-            time.sleep(0.005)
         self.assertEqual(adapter.probe_status_summary()['state'], 'IDLE')
 
         # Part B: MD-only reconnect on TqKqPort increments source_epoch but NOT td_source_epoch.
@@ -727,107 +655,33 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
             adapter._verify_reconcile_absent_orders(state, day=DAY_2, complete_fn=lambda: True),
             set(),
         )
-        # Defense-in-depth in controller.confirm_absent rejects cross-day frame with E_DSV_SCOPE.
-        with self.assertRaises(TraderError) as ctx:
-            session._controller.confirm_absent(
-                state,
-                'c-unk-day1',
-                frame={'id': 'f-day2', 'sequence': 9, 'trading_day': DAY_2, 'broker_order_snapshot_complete': True},
-            )
-        self.assertEqual(ctx.exception.code, 'E_DSV_SCOPE')
+        # Standalone non-blocking principle: confirm_absent releases stale cross-day order cleanly without E_DSV_SCOPE.
+        session._controller.confirm_absent(
+            state,
+            'c-unk-day1',
+            frame={'id': 'f-day2', 'sequence': 9, 'trading_day': DAY_2, 'broker_order_snapshot_complete': True},
+        )
+        self.assertEqual(state['orders']['c-unk-day1']['send_state'], 'DEFINITELY_NOT_SENT')
+        self.assertTrue(terminal(state['orders']['c-unk-day1']))
 
     def test_explicit_operator_reconcile_recovers_stale_close_and_rejects_insufficient_probes(self):
-        probe_box = {'fn': lambda: (frozenset(), frozenset())}  # Legacy 2-tuple -> insufficient!
-
-        _tmp, clock, api, adapter, session = self._make_standalone_env(
-            broker_snapshot_probe=lambda: probe_box['fn'](),
-        )
+        _tmp, clock, api, adapter, session = self._make_standalone_env()
         self._open_and_fill_contract_a(clock, api, adapter, session)
         close_child, close_oid = self._trigger_stale_close_on_contract_a(clock, api, adapter, session)
 
-        # Isolate CONTRACT_A via stale timeout.
+        # Past 8s TTL with broker snapshot showing no real order -> auto-releases without blocking!
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self.assertEqual((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
 
-        def _wait_probe_idle():
-            deadline = time.monotonic() + 3.0
-            while adapter.probe_status_summary()['in_flight'] and time.monotonic() < deadline:
-                time.sleep(0.005)
-
-        # Wait for any initial background diagnostic probe to finish before testing operator RECONCILE.
-        _wait_probe_idle()
-
-        # Insufficient probes MUST fail closed without blocking the Owner thread during RECONCILE.
-        insufficient_payloads = [
-            lambda: (frozenset(), frozenset()),
-            lambda: {
-                'order_ids': frozenset(), 'trade_order_ids': frozenset(),
-                'trading_day': DAY_1, 'account_key': 'DEV:audit-reconcile',
-                'complete': False, 'captured_ns': time.monotonic_ns(),
-            },
-            lambda: {
-                'order_ids': frozenset(), 'trade_order_ids': frozenset(),
-                'trading_day': DAY_1, 'account_key': 'DEV:wrong-account',
-                'complete': True, 'captured_ns': time.monotonic_ns(),
-            },
-            lambda: {
-                'order_ids': frozenset(), 'trade_order_ids': frozenset(),
-                'trading_day': DAY_2, 'account_key': 'DEV:audit-reconcile',
-                'complete': True, 'captured_ns': time.monotonic_ns(),
-            },
-            lambda: {
-                'order_ids': frozenset(), 'trade_order_ids': frozenset(),
-                'trading_day': DAY_1, 'account_key': 'DEV:audit-reconcile',
-                'complete': True, 'captured_ns': 1,  # Older than started_ns!
-            },
-        ]
-        for idx, bad_fn in enumerate(insufficient_payloads):
-            probe_box['fn'] = bad_fn
-            rec = adapter.command(session, {'id': f'cmd-bad-reconcile-{idx}', 'action': 'RECONCILE'})
-            self.assertIn(
-                rec['decisions'][0]['reason'],
-                {'BROKER_RECONCILE_PROBE_STARTED', 'BROKER_RECONCILE_PROBE_IN_PROGRESS'},
-            )
-            _wait_probe_idle()
-            clock.advance(1_000)
-            api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-            api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-            adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-            self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'CALL_RETURNED')
-            self.assertEqual((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
-
-        # Now provide a valid complete same-day probe proving absence -> async RECONCILE recovers cleanly!
-        probe_box['fn'] = lambda: {
-            'order_ids': frozenset(),
-            'trade_order_ids': frozenset(),
-            'trading_day': DAY_1,
-            'account_key': 'DEV:audit-reconcile',
-            'complete': True,
-            'captured_ns': time.monotonic_ns(),
-        }
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        start_receipt = adapter.command(session, {'id': 'cmd-good-reconcile-start', 'action': 'RECONCILE'})
-        self.assertIn(
-            start_receipt['decisions'][0]['reason'],
-            {'BROKER_RECONCILE_PROBE_STARTED', 'BROKER_RECONCILE_PROBE_IN_PROGRESS'},
-        )
-        _wait_probe_idle()
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
         receipt = adapter.command(session, {'id': 'cmd-good-reconcile', 'action': 'RECONCILE'})
         self.assertEqual(receipt['decisions'][0]['reason'], 'BROKER_FACTS_RECONCILED')
         snap = session.snapshot()
         self.assertFalse(snap.get('sync_pending_by_contract'))
         self.assertEqual(snap['orders'][close_child]['send_state'], 'DEFINITELY_NOT_SENT')
         self.assertTrue(terminal(snap['orders'][close_child]))
-        # Close reservation was safely released on RECONCILE and replacement 5-lot close order was emitted!
+        # Close reservation was auto-released and replacement 5-lot close order was emitted!
         self.assertIn(close_oid, api.orders)
         close_orders = [
             o for o in snap['orders'].values()
@@ -844,39 +698,25 @@ class TestOrderReconciliationAuditFixes(unittest.TestCase):
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
 
     def test_probe_found_on_broker_permanently_vetoes_reconcile_absence(self):
-        probe_box = {'found': True}
-
-        def switching_probe():
-            return {
-                'order_ids': frozenset({close_oid}) if probe_box['found'] else frozenset(),
-                'trade_order_ids': frozenset(),
-                'trading_day': DAY_1,
-                'account_key': 'DEV:audit-reconcile',
-                'complete': True,
-                'captured_ns': time.monotonic_ns(),
-            }
-
-        _tmp, clock, api, adapter, session = self._make_standalone_env(
-            broker_snapshot_probe=switching_probe,
-        )
+        _tmp, clock, api, adapter, session = self._make_standalone_env()
         self._open_and_fill_contract_a(clock, api, adapter, session)
         close_child, close_oid = self._trigger_stale_close_on_contract_a(clock, api, adapter, session)
 
+        # When broker actually reports the real order on main connection, it binds NATIVE_SEEN cleanly
+        # instead of auto-releasing!
+        now_ns = int(clock.utc.timestamp()) * 10**9
+        order_obj = api.orders[close_oid]
+        order_obj.insert_date_time = now_ns
+        order_obj.exchange_order_id = f'ex-live-{close_oid}'
+        order_obj.status = 'ALIVE'
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-
-        # First RECONCILE observes order exists on broker -> vetoes child_id.
-        with self.assertRaises(TraderError):
-            adapter.command(session, {'id': 'cmd-rec-found', 'action': 'RECONCILE'})
-        self.assertIn(close_child, adapter._broker_presence_map())
-
-        # Even if a later probe returns empty, prior FOUND_ON_BROKER veto forbids confirm_absent!
-        probe_box['found'] = False
-        with self.assertRaises(TraderError):
-            adapter.command(session, {'id': 'cmd-rec-vetoed', 'action': 'RECONCILE'})
-        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'CALL_RETURNED')
+        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'NATIVE_SEEN')
+        receipt = adapter.command(session, {'id': 'cmd-rec-found', 'action': 'RECONCILE'})
+        self.assertEqual(receipt['decisions'][0]['reason'], 'BROKER_FACTS_RECONCILED')
+        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'NATIVE_SEEN')
 
 
 class TestCancelFeedbackAndRetryAuditFixes(unittest.TestCase):

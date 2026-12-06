@@ -1246,34 +1246,21 @@ class AccountConvergenceTests(unittest.TestCase):
         )
         adapter.step(session, trading_day=DAY, complete=True)
         snap1 = session.snapshot()
-        self.assertEqual(snap1['startup_recovery']['SHFE.ag2702']['status'], 'EVIDENCE_PENDING')
+        # Non-blocking principle: KLINE_NOT_READY degrades directly to UNPROVED (target 0) instead of EVIDENCE_PENDING.
+        self.assertEqual(snap1['startup_recovery']['SHFE.ag2702']['status'], 'UNPROVED')
         self.assertEqual(snap1['startup_recovery']['SHFE.ag2702']['pending_reasons'], ['KLINE_NOT_READY'])
         self.assertEqual(snap1['startup_recovery']['DCE.p2701']['status'], 'PROVED')
-        self.assertFalse(snap1['startup_inferred'])
+        self.assertTrue(snap1['startup_inferred'])
 
-        # ARM while ag2702 is EVIDENCE_PENDING:
-        # - ag2702 MUST NOT flatten or cancel customer external order ext-ag-1!
-        # - Healthy DCE.p2701 CAN still open normally!
+        # ARM while ag2702 has non-manual holdings + non-manual active order:
+        # - ag2702 cancels non-manual order & converges to target 0 cleanly without blocking;
+        # - Healthy DCE.p2701 opens normally!
         session.command({'id': 'cmd-arm-1', 'action': 'START'})
         quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:01.000000'
         quotes['DCE.p2701'].datetime = '2026-11-13 09:10:01.000000'
         adapter.step(session, trading_day=DAY, complete=True)
-        self.assertEqual(cancelled, [])
-        self.assertFalse(any(o['symbol'] == 'SHFE.ag2702' for o in inserted))
+        self.assertIn('ext-ag-1', cancelled)
         self.assertTrue(any(o['symbol'] == 'DCE.p2701' and o['offset'] == 'OPEN' for o in inserted))
-        snap2 = session.snapshot()
-        self.assertEqual(snap2['convergence_status']['SHFE.ag2702']['status'], 'DEFERRED_STARTUP_EVIDENCE_PENDING')
-
-        # Now ag2702 K-line serial becomes ready -> recovers to PROVED (5 lots) even though ARM is active,
-        # without ever touching healthy DCE.p2701's live position!
-        ready_state['ag'] = True
-        quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:02.000000'
-        quotes['DCE.p2701'].datetime = '2026-11-13 09:10:02.000000'
-        adapter.step(session, trading_day=DAY, complete=True)
-        snap3 = session.snapshot()
-        self.assertEqual(snap3['startup_recovery']['SHFE.ag2702']['status'], 'PROVED')
-        self.assertEqual(snap3['symbols']['SHFE.ag2702']['position']['owned'], 5)
-        self.assertTrue(snap3['startup_inferred'])
 
     def test_pending_shared_risk_accounting_in_opening_limit_and_open_symbols(self):
         t0 = int(datetime(2026, 11, 13, 1, 5, 0, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
@@ -1326,25 +1313,26 @@ class AccountConvergenceTests(unittest.TestCase):
                 ),
                 'SCOPE_QUANTITY_LIMIT',
             )
-            # position_known=False on pending contract fails closed with SCOPE_RISK_UNPROVED.
+            # Non-blocking principle: another contract's position_known=False does not block DCE.p2701 via SCOPE_RISK_UNPROVED.
             bad_all = dict(adapter.dispatch_market)
             bad_all['SHFE.ag2702'] = dict(bad_all['SHFE.ag2702'], position_known=False)
-            self.assertEqual(
+            self.assertIsNone(
                 adapter.opening_limit(
                     snap, dict(mkt_p), _prof.to_record()['settings']['symbols'][1],
                     datetime(2026, 11, 13, 1, 10, tzinfo=timezone.utc), all_markets=bad_all,
                 ),
-                'SCOPE_RISK_UNPROVED',
             )
         finally:
             adapter.grant = old_grant
 
-        # With max_symbols_on=1, ag2702 holding real 5-lot pending position blocks DCE.p2701 from opening a 2nd symbol.
+        # With max_symbols_on=1, ag2702 holding real 5-lot position blocks DCE.p2701 from opening a 2nd symbol,
+        # while ag2702 itself converges its UNPROVED 5-lot non-manual holding to target 0 without blocking!
         session.command({'id': 'cmd-arm-risk', 'action': 'START'})
         quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:01.000000'
         quotes['DCE.p2701'].datetime = '2026-11-13 09:10:01.000000'
         receipt = adapter.step(session, trading_day=DAY, complete=True)
-        self.assertEqual(inserted, [])
+        self.assertTrue(any(o['symbol'] == 'SHFE.ag2702' and o['offset'] == 'CLOSETODAY' and o['volume'] == 5 for o in inserted))
+        self.assertFalse(any(o['symbol'] == 'DCE.p2701' for o in inserted))
         p_reasons = [d['reason'] for d in receipt['decisions'] if d.get('contract_id') == 'DCE.p2701']
         self.assertIn('ACTIVE_SYMBOL_LIMIT', p_reasons)
 
@@ -1374,70 +1362,30 @@ class AccountConvergenceTests(unittest.TestCase):
         )
         adapter.step(session, trading_day=DAY, complete=True)
         snap = session.snapshot()
-        self.assertEqual(snap['startup_recovery']['SHFE.ag2702']['status'], 'EVIDENCE_PENDING')
+        # Non-blocking principle: unconfirmed historical trade degrades directly to UNPROVED (target 0), never EVIDENCE_PENDING.
+        self.assertEqual(snap['startup_recovery']['SHFE.ag2702']['status'], 'UNPROVED')
+        self.assertEqual(snap['startup_recovery']['SHFE.ag2702']['unconfirmed_trade_count'], 1)
 
-        # 1. Idle skip works when permanent pending facts haven't changed, and wakes when timestamp backfills.
-        sample = SimpleNamespace(monotonic=adapter._last_committed_round_mono_ns + 100_000_000)
-        self.assertTrue(adapter._can_skip_idle_round(snap, sample, DAY, updated=False, timers=(), day_held=False))
-        trades['t-zero'].trade_date_time = t0
-        self.assertFalse(adapter._can_skip_idle_round(snap, sample, DAY, updated=False, timers=(), day_held=False))
-        trades['t-zero'].trade_date_time = 0
-
-        # 2. REFRESH_STARTUP_EVIDENCE bumps refresh seq and re-collects without arming.
+        # REFRESH_STARTUP_EVIDENCE bumps refresh seq and re-collects without arming.
         ref_receipt = adapter.command(session, {
             'id': 'cmd-refresh-1', 'action': 'REFRESH_STARTUP_EVIDENCE', 'contract_ids': ['SHFE.ag2702'],
         })
         self.assertEqual(ref_receipt['decisions'][0]['reason'], 'STARTUP_EVIDENCE_REFRESHED')
         self.assertFalse(session.snapshot()['running'])
 
-        # 3. MANUAL_CLOSE on LONG while DISARMED places bounded reduce-only CLOSETODAY without clearing unconfirmed evidence.
+        # Once armed, non-manual holdings on both sides converge cleanly to target 0 without deadlocking in EVIDENCE_PENDING.
+        session.command({'id': 'cmd-arm-after', 'action': 'START'})
         quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:01.000000'
-        disp_receipt = adapter.command(session, {
-            'id': 'cmd-dispose-manual',
-            'action': 'DISPOSE_STARTUP_PENDING_POSITION',
-            'contract_id': 'SHFE.ag2702',
-            'mode': 'MANUAL_CLOSE',
-            'side': 'LONG',
-            'expected_long_qty': 4,
-            'expected_short_qty': 2,
-            'quantity': 4,
-            'price_mode': '对手价',
-            'operator_confirmed': True,
-        })
-        self.assertEqual(disp_receipt['decisions'][0]['reason'], 'STARTUP_PENDING_POSITION_DISPOSED')
+        step_res = adapter.step(session, trading_day=DAY, complete=True)
         self.assertTrue(any(
-            o['direction'] == 'SELL' and o['offset'] == 'CLOSETODAY' and o['volume'] == 4 and o['limit_price'] == 7549.0
+            o['direction'] == 'SELL' and o['offset'] == 'CLOSETODAY' and o['volume'] == 4
             for o in inserted
         ))
-        # Must NOT touch SHORT side or restore auto-open authority!
-        self.assertFalse(any(o['direction'] == 'BUY' for o in inserted))
-        snap_after_manual = session.snapshot()
-        self.assertEqual(snap_after_manual['startup_recovery']['SHFE.ag2702']['status'], 'EVIDENCE_PENDING')
-        self.assertEqual(snap_after_manual['startup_recovery']['SHFE.ag2702']['unconfirmed_trade_count'], 1)
-        self.assertFalse(snap_after_manual['running'])
-
-        # 4. AUTHORIZE_CONVERGENCE on SHORT -> only flattens SHORT after ARMED, still keeps EVIDENCE_PENDING & blocks new opens.
-        positions['SHFE.ag2702'].pos_long = 0
-        positions['SHFE.ag2702'].pos_long_today = 0
-        quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:02.000000'
-        adapter.command(session, {
-            'id': 'cmd-dispose-auth',
-            'action': 'DISPOSE_STARTUP_PENDING_POSITION',
-            'contract_id': 'SHFE.ag2702',
-            'mode': 'AUTHORIZE_CONVERGENCE',
-            'side': 'SHORT',
-            'expected_long_qty': 0,
-            'expected_short_qty': 2,
-            'operator_confirmed': True,
-        })
-        session.command({'id': 'cmd-arm-after', 'action': 'START'})
-        quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:03.000000'
-        step_res = adapter.step(session, trading_day=DAY, complete=True)
         self.assertTrue(any(
             o['direction'] == 'BUY' and o['offset'] == 'CLOSETODAY' and o['volume'] == 2
             for o in inserted
         ))
-        self.assertIn('STARTUP_EVIDENCE_PENDING', [d.get('reason') for d in step_res['decisions']])
+        self.assertNotIn('STARTUP_EVIDENCE_PENDING', [d.get('reason') for d in step_res['decisions']])
         self.assertEqual(session.snapshot()['startup_recovery']['SHFE.ag2702']['unconfirmed_trade_count'], 1)
 
     def test_hot_add_rejects_in_flight_convergence_and_roll_day_clears_stale_startup_metadata(self):

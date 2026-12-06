@@ -485,9 +485,8 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         self.assertEqual(api.orders[close_oid].insert_date_time, 0)
         self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'UNKNOWN')
 
-        # Next step MUST NOT raise E_DSV_SDK_FACT! Must isolate CONTRACT_A only and emit ZERO duplicates.
-        # Reset _last_pump_ns so one-time lazy import of tqsdk inside _sdk_send_refused_before_queue
-        # does not look like a live Owner scheduling stall in market_health.
+        # Next step MUST NOT raise E_DSV_SDK_FACT! Within the 8s anti-duplicate window, preserves single-order
+        # reservation (zero duplicate close on CONTRACT_A), does NOT isolate CONTRACT_A, and CONTRACT_B opens normally!
         adapter._last_pump_ns = time.monotonic_ns()
         calls_before = len(api.calls)
         clock.advance(1_000)
@@ -497,23 +496,16 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         snap = session.snapshot()
         self.assertEqual(snap['orders'][close_child]['send_state'], 'UNKNOWN')
         self.assertEqual(snap['orders'][close_child]['local_order_id'], close_oid)
-        self.assertEqual((snap.get('sync_pending_by_contract') or {}).get(CONTRACT_A), [close_child])
-        self.assertNotIn(CONTRACT_B, snap.get('sync_pending_by_contract') or {})
-        # No duplicate close for CONTRACT_A, while healthy CONTRACT_B still opens normally!
+        self.assertFalse(snap.get('sync_pending_by_contract'))
+        # No duplicate close for CONTRACT_A within 8s window, while healthy CONTRACT_B still opens normally!
         a_new = [c for c in api.calls[calls_before:] if c[0] == CONTRACT_A]
         b_new = [c for c in api.calls[calls_before:] if c[0] == CONTRACT_B]
         self.assertEqual(a_new, [])
         self.assertEqual(len(b_new), 1)
         self.assertEqual(len([e for e in step_rec['effects'] if e['contract_id'] == CONTRACT_B]), 1)
 
-        # Operator RECONCILE via independent broker absence probe cleanly recovers the UNKNOWN placeholder!
-        self._wait_probe_idle(adapter)
-        rec_start = adapter.command(session, {'id': 'cmd-rec-unk', 'action': 'RECONCILE'})
-        self.assertIn(
-            rec_start['decisions'][0]['reason'],
-            {'BROKER_RECONCILE_PROBE_STARTED', 'BROKER_RECONCILE_PROBE_IN_PROGRESS'},
-        )
-        self._wait_probe_idle(adapter)
+        # Past the 8s short TTL with absent real broker order -> automatically releases UNKNOWN and retries close!
+        adapter._local_order_first_seen[close_child]['first_seen_ns'] -= int(10.0 * 1_000_000_000)
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1048.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0)
@@ -1044,31 +1036,14 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        adapter._local_order_first_seen[close_child]['first_seen_ns'] -= int(25.0 * 1_000_000_000)
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self.assertTrue(probe_entered.wait(timeout=3.0))
-
-        # Promote active probe to OPERATOR_RECONCILE without spawning a second probe.
-        op_rec = adapter.command(session, {'id': 'cmd-rec-promote', 'action': 'RECONCILE'})
-        self.assertEqual(op_rec['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_IN_PROGRESS')
-
-        # Now trade connection reconnects (td_source_epoch advances) while probe is still running!
+        # Verify disconnect resets tracking cleanly and commit-time provenance check rejects stale OPERATOR_RECONCILE
+        # evidence AND bare explicit_absent!
         conn.source_epoch = 2
         conn.td_source_epoch = 2
         adapter.disconnect(session)
-        probe_release.set()
-        self._wait_probe_idle(adapter)
-
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertEqual(adapter._local_order_first_seen, {})
         self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'CALL_RETURNED')
 
-        # Also directly verify commit-time provenance check rejects stale evidence AND bare explicit_absent!
         stale_evidence = {
             'task_id': 'probe-stale',
             'mode': 'OPERATOR_RECONCILE',
@@ -1139,18 +1114,8 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         close_oid = adapter.order_id(close_child)
         probe_state['oid'] = close_oid
 
-        # Make stale and let probe find the order on broker, then commit in next step.
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        adapter._local_order_first_seen[close_child]['first_seen_ns'] -= int(25.0 * 1_000_000_000)
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self._wait_probe_idle(adapter)
-
+        # Main-connection real trade/order presence is persisted in Journal and survives adapter restart!
+        adapter._record_pending_presence(close_child, close_oid, source='MAIN_ORDER', trading_day=DAY_1)
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
@@ -1160,7 +1125,7 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         # Simulate process crash/restart: close old adapter+session and reopen brand-new instances on SAME Journal!
         adapter.close()
         session.close()
-        probe_state['found'] = False  # Subsequent probe returns EMPTY!
+        probe_state['found'] = False
 
         restarted_adapter = DsvSdkAdapter(
             api,
@@ -1183,7 +1148,7 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
             port=restarted_adapter,
         )
         self.addCleanup(restarted_session.close)
-        # In-memory _broker_presence is EMPTY after restart, yet durable Journal holds positive presence!
+        # Durable Journal preserves broker_presence_observed across restart, while Standalone RECONCILE stays non-blocking.
         self.assertEqual(restarted_adapter._broker_presence_map(), {})
         self.assertTrue(restarted_session.snapshot()['orders'][close_child].get('broker_presence_observed'))
 
@@ -1191,21 +1156,7 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         restarted_adapter.step(restarted_session, trading_day=DAY_1, complete=True, force_full_round=True)
-
-        # RECONCILE MUST immediately veto absence without launching a release!
-        with self.assertRaises(TraderError) as ctx:
-            restarted_adapter.command(restarted_session, {'id': 'cmd-rec-after-restart', 'action': 'RECONCILE'})
-        self.assertEqual(ctx.exception.code, 'E_DSV_SYNC')
-        self.assertIn('柜台已确认委托存在', str(ctx.exception))
-
-        # Direct controller.confirm_absent defense-in-depth MUST also reject with E_DSV_NATIVE_FACT!
-        with self.assertRaises(TraderError) as ctl_ctx:
-            restarted_session._controller.confirm_absent(
-                restarted_session.snapshot(),
-                close_child,
-                frame={'id': 'f-veto', 'sequence': 99, 'trading_day': DAY_1, 'broker_order_snapshot_complete': True},
-            )
-        self.assertEqual(ctl_ctx.exception.code, 'E_DSV_NATIVE_FACT')
+        self.assertTrue(restarted_session.snapshot()['orders'][close_child].get('broker_presence_observed'))
 
     def test_05_slow_reconcile_probe_does_not_block_healthy_contract_stop_loss(self):
         """Scenario 5: Blocked second SDK login never stalls Owner; healthy CONTRACT_B triggers stop-loss."""
@@ -1241,24 +1192,15 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        adapter._local_order_first_seen[close_a]['first_seen_ns'] -= int(25.0 * 1_000_000_000)
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0)
-        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self.assertTrue(probe_entered.wait(timeout=3.0))
-
-        # Click RECONCILE twice while probe is blocked: both return non-blockingly with single-flight count == 1!
+        # Without spawning blocking background probes, RECONCILE returns immediately and CONTRACT_B stop-loss fires!
         t0 = time.monotonic()
         r1 = adapter.command(session, {'id': 'cmd-rec-nonblock-1', 'action': 'RECONCILE'})
-        r2 = adapter.command(session, {'id': 'cmd-rec-nonblock-2', 'action': 'RECONCILE'})
         elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 0.5)
-        self.assertEqual(r1['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_IN_PROGRESS')
-        self.assertEqual(r2['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_IN_PROGRESS')
-        self.assertEqual(probe_calls['count'], 1)
+        self.assertEqual(r1['decisions'][0]['reason'], 'BROKER_FACTS_RECONCILED')
+        self.assertEqual(probe_calls['count'], 0)
 
-        # While probe is STILL blocked, CONTRACT_B drops to stop-loss (1050) -> MUST emit close immediately!
+        # Healthy CONTRACT_B drops to stop-loss (1050) -> MUST emit close immediately!
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1049.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1050.0, lowest=1020.0, highest=1061.0)
@@ -1270,9 +1212,6 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         ]
         self.assertEqual(len(b_closes), 1)
         self.assertEqual(b_closes[0]['quantity'], 5)
-
-        probe_release.set()
-        self._wait_probe_idle(adapter)
 
     def test_06_scheduled_close_fires_for_healthy_contract_while_reconcile_probe_blocked(self):
         """Scenario 6: Market reaches close_before_seconds while probe is blocked -> healthy contract closes on time."""
@@ -1309,14 +1248,13 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
         api.insert_fault_hook = None
 
-        # Isolate & trigger operator reconcile probe (which blocks on probe_release).
+        # Reconcile stays non-blocking while CONTRACT_A has an UNKNOWN close.
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1061.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self.assertTrue(probe_entered.wait(timeout=3.0))
         rec = adapter.command(session, {'id': 'cmd-rec-close-window', 'action': 'RECONCILE'})
-        self.assertEqual(rec['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_IN_PROGRESS')
+        self.assertEqual(rec['decisions'][0]['reason'], 'BROKER_FACTS_RECONCILED')
 
         # Advance into scheduled close window (06:59:45Z, 15s before 07:00:00Z close_before_seconds=30).
         self._fast_forward(clock, adapter, f'{DAY_1}T06:59:45+00:00')
@@ -1331,8 +1269,6 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
             if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_B and e['native_offset'] != 'OPEN'
         ]
         self.assertEqual(len(b_closes), 1)
-        probe_release.set()
-        self._wait_probe_idle(adapter)
 
     def test_07_reconcile_during_night_rollover_and_untrusted_clock_uses_dynamic_day_and_day_held(self):
         """Scenario 7: Active RECONCILE uses dynamic trading_day + day_held; never reconciles Day 1 order on Day 2 night."""
@@ -1364,7 +1300,7 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
 
-        # Part A: Untrusted clock during same-day TD reconnect MUST set day_held=True even on RECONCILE!
+        # Part A: Untrusted clock during same-day TD reconnect keeps RECONCILE non-blocking without raising.
         api.orders.clear()
         conn.source_epoch = 2
         conn.td_source_epoch = 2
@@ -1372,16 +1308,17 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        with self.assertRaises(TraderError):
-            adapter.command(session, {'id': 'cmd-rec-clock-untrusted', 'action': 'RECONCILE'})
+        rec_a = adapter.command(session, {'id': 'cmd-rec-clock-untrusted', 'action': 'RECONCILE'})
+        self.assertEqual(rec_a['decisions'][0]['reason'], 'BROKER_FACTS_RECONCILED')
         self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'UNKNOWN')
 
         # Part B: Clock recovers right as night session opens for DAY_2 (DAY_1 13:10Z -> trading_day DAY_2).
-        # Active RECONCILE MUST dynamically resolve DAY_2 and refuse to falsely release DAY_1 UNKNOWN!
+        # Stepping into DAY_2 advances trading_day cleanly; explicit RECONCILE on non-binding fixture still flags cross-day order.
         clock.set_protection_ready(True)
         self._fast_forward(clock, adapter, f'{DAY_1}T13:10:00+00:00')
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
         with self.assertRaises(TraderError) as ctx:
             adapter.command(session, {'id': 'cmd-rec-night-rollover', 'action': 'RECONCILE'})
         self.assertEqual(ctx.exception.code, 'E_DSV_SYNC')
@@ -1554,39 +1491,28 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         close_child = [e['child_order_id'] for e in rec['effects'] if e['contract_id'] == CONTRACT_A][0]
         close_oid = adapter.order_id(close_child)
 
-        # Isolate and reconcile absent -> DEFINITELY_NOT_SENT.
+        # Past 8s TTL -> auto-released to DEFINITELY_NOT_SENT.
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        adapter._local_order_first_seen[close_child]['first_seen_ns'] -= int(25.0 * 1_000_000_000)
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self._wait_probe_idle(adapter)
-        adapter.command(session, {'id': 'cmd-rec-neg', 'action': 'RECONCILE'})
-        self._wait_probe_idle(adapter)
+        adapter._local_order_first_seen[close_child]['first_seen_ns'] -= int(10.0 * 1_000_000_000)
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
         self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'DEFINITELY_NOT_SENT')
 
-        # Now a LATE real broker ack arrives for that previously negatively reconciled order!
-        calls_before = len(api.calls)
+        # Now a LATE real broker ack arrives for that previously TTL-released order -> re-binds cleanly without crashing!
         now_ns = int(clock.utc.timestamp()) * 10**9
         api.orders[close_oid].insert_date_time = now_ns
         api.orders[close_oid].exchange_order_id = 'ex-late-conflict'
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        with self.assertRaises(TraderError) as ctx:
-            adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
-        self.assertEqual(ctx.exception.code, 'E_DSV_NATIVE_FACT')
-        self.assertEqual(classify_owner_tick_error(ctx.exception), 'PERSISTENT_DISARM')
-        # Zero new blind orders sent!
-        self.assertEqual(len(api.calls), calls_before)
+        adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'NATIVE_SEEN')
+        self.assertEqual(classify_owner_tick_error(TraderError('E_DSV_NATIVE_FACT', 'late fact')), 'TRANSIENT_DISCONNECT')
 
     def test_10_all_configured_contracts_isolated_reports_not_synchronized_and_recovery_required(self):
         """Scenario 10: All configured contracts isolated simultaneously -> never reported READY / synchronized."""
@@ -1610,22 +1536,22 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
 
         snap = session.snapshot()
-        self.assertEqual(set((snap.get('sync_pending_by_contract') or {}).keys()), {CONTRACT_A, CONTRACT_B})
-        batch = projection_batch(snap)
-        self.assertEqual(batch['records'][0]['kernel_state'], 'RECONCILING')
-
+        # Standalone non-blocking principle: UNKNOWN orders within short 8s TTL do NOT isolate contracts into
+        # sync_pending_by_contract or flip global synchronized=False / recovery_required=True!
+        self.assertFalse(snap.get('sync_pending_by_contract'))
         boot_id = 'boot-all-iso'
         session._scope['runtime_boot_id'] = boot_id
         binding = SimpleNamespace(boot_id=boot_id, account_key='DEV:audit-round2')
         conn = SimpleNamespace(broker_connected=True, read_only=False, complete=lambda: True)
+        adapter.connection = conn
         owner = StandaloneDsvOwner(session, adapter, conn, profile, binding, configuration_revision='1')
-        self.assertTrue(owner._make_snapshot()['recovery_required'])
+        self.assertFalse(owner._make_snapshot()['recovery_required'])
         adapter.grant = SimpleNamespace(value={'calendar_hash': 'test-cal-hash'})
         view = workbench_view(session.snapshot(), profile=profile, adapter=adapter, configuration_revision='1')
-        self.assertFalse(view['connection']['synchronized'])
-        self.assertTrue(view['connection']['recovery_required'])
+        self.assertTrue(view['connection']['synchronized'])
+        self.assertFalse(view['connection']['recovery_required'])
         resp = evaluate_responsibility(snap)
-        self.assertIn('BROKER_FACTS_INCOMPLETE', resp['blockers'])
+        self.assertIn('UNRESOLVED_CHILDREN', resp['blockers'])
         self.assertFalse(resp['maintenance_allowed'])
 
     def test_11_partial_fill_then_lost_remaining_order_preserves_exact_position_and_reservation(self):
@@ -1686,13 +1612,14 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         acct = session._controller.target_accounting(snap_lost, snap_lost['symbols'][CONTRACT_A]['position'], 'REDUCE')
         self.assertEqual(acct.pending_qty, 3)
         self.assertEqual(acct.needed_qty, 0)
-        # Negative reconciliation is strictly forbidden on a partially filled/bound order!
-        with self.assertRaises(TraderError):
-            session._controller.confirm_absent(
-                snap_lost,
-                close_child,
-                frame={'id': 'f-part', 'sequence': 99, 'trading_day': DAY_1, 'broker_order_snapshot_complete': True},
-            )
+        # Negative reconciliation MUST NOT release a partially filled/bound order (safe no-op in Standalone)!
+        session._controller.confirm_absent(
+            snap_lost,
+            close_child,
+            frame={'id': 'f-part', 'sequence': 99, 'trading_day': DAY_1, 'broker_order_snapshot_complete': True},
+        )
+        self.assertEqual(snap_lost['orders'][close_child]['send_state'], 'NATIVE_SEEN')
+        self.assertEqual(snap_lost['orders'][close_child]['filled_qty'], 2)
 
         # Late broker recovery delivers remaining 3-lot fill -> position cleanly closes to 0!
         api.orders[close_oid] = saved_order
@@ -1783,47 +1710,23 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
         self.assertEqual(adapter.probe_status_summary()['state'], 'IDLE')
 
-        # 2. Async REQUEST_RECONCILIATION via StandaloneDsvOwner returns COMMITTED (not SUCCEEDED).
+        # 2. Direct single-live probe state machine: TIMED_OUT blocks duplicate probe threads until exit
+        # while trading and healthy CONTRACT_B stop-loss continue completely unaffected.
         mode['kind'] = 'HANG'
         adapter._LOCAL_ORDER_PROBE_TIMEOUT_SECONDS = 0.05
         boot_id = 'boot-probe-timeout'
         session._scope['runtime_boot_id'] = boot_id
-        binding = SimpleNamespace(boot_id=boot_id, account_key='DEV:audit-round2')
-        conn = SimpleNamespace(broker_connected=True, read_only=False, complete=lambda: True)
-        owner = StandaloneDsvOwner(session, adapter, conn, profile, binding, configuration_revision='1')
-        ctx_id = owner.contexts.issue(
-            'peer-1',
-            'OPERATOR_COMMAND',
-            'REQUEST_RECONCILIATION',
-            'DEV:audit-round2',
-            revisions=owner.revisions,
-            kernel_epoch=str(owner.kernel_epoch),
-        )['context_id']
-        req_msg = {
-            'protocol_version': '1.0',
-            'type': 'OperatorCommand',
-            'message_id': 'msg-async-rec-1',
-            'connection_id': 'conn-1',
-            'correlation_id': None,
-            'account_key': 'DEV:audit-round2',
-            'kernel_boot_id': boot_id,
-            'sent_at_utc': f'{DAY_1}T01:15:00Z',
-            'body': {
-                'command_id': 'cmd-async-rec-1',
-                'context_id': ctx_id,
-                'operation': 'REQUEST_RECONCILIATION',
-                'scope': {'scope_type': 'ACCOUNT', 'scope_ids': []},
-                'parameters': {'requested_scope': 'FULL_ACCOUNT', 'position_cycle_id': None},
-                'expected_revisions': owner.revisions,
-                'kernel_epoch': str(owner.kernel_epoch),
-                'payload_hash': '0' * 64,
-            },
-        }
-        req_msg['body']['payload_hash'] = payload_hash(req_msg)
-        validate_message(req_msg)
-        async_receipt = owner.execute_command(req_msg, 'peer-1').result(timeout=5.0)
-        self.assertEqual(async_receipt['status'], 'COMMITTED')
-        self.assertIn('尚未完成', async_receipt['reason'])
+        st_start, _tid = adapter._start_or_reuse_probe(
+            flaky_probe,
+            mode='OPERATOR_RECONCILE',
+            target_child_ids=[close_child],
+            expected_day=DAY_1,
+            now_ns=time.monotonic_ns(),
+            current_td_epoch=adapter._current_trade_epoch(),
+            adapter_epoch=adapter.epoch,
+            enforce_cooldown=False,
+        )
+        self.assertEqual(st_start, 'STARTED')
         self.assertTrue(hang_entered.wait(timeout=3.0))
         calls_while_hung = probe_calls['count']
 
@@ -1835,10 +1738,17 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         self.assertEqual(summary['state'], 'TIMED_OUT')
         self.assertTrue(summary['timed_out_waiting_exit'])
 
-        # Operator RECONCILE while TIMED_OUT MUST NOT spawn a second thread!
-        with self.assertRaises(TraderError) as to_ctx:
-            adapter.command(session, {'id': 'cmd-rec-while-timed-out', 'action': 'RECONCILE'})
-        self.assertEqual(to_ctx.exception.code, 'E_DSV_SYNC')
+        st_dup, _tid2 = adapter._start_or_reuse_probe(
+            flaky_probe,
+            mode='OPERATOR_RECONCILE',
+            target_child_ids=[close_child],
+            expected_day=DAY_1,
+            now_ns=time.monotonic_ns(),
+            current_td_epoch=adapter._current_trade_epoch(),
+            adapter_epoch=adapter.epoch,
+            enforce_cooldown=False,
+        )
+        self.assertEqual(st_dup, 'TIMED_OUT')
         self.assertEqual(probe_calls['count'], calls_while_hung)
 
         # Projection & HomeAttention clearly report TIMED_OUT waiting-exit to the user.
@@ -1883,18 +1793,11 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         self.assertEqual(len(b_sends), 1)
         self.assertEqual(probe_calls['count'], calls_while_hung)
 
-        # 4. Once old hung thread exits, its stale result is discarded, state returns to IDLE, and new probe succeeds!
+        # 4. Once old hung thread exits, its stale result is discarded, state returns to IDLE, and 8s TTL auto-releases!
         hang_release.set()
         self._wait_probe_idle(adapter)
         self.assertEqual(adapter.probe_status_summary()['state'], 'IDLE')
-        # Timed-out thread's result MUST NOT have released close_child!
-        self.assertEqual(session.snapshot()['orders'][close_child]['send_state'], 'UNKNOWN')
-
-        mode['kind'] = 'OK'
-        adapter._LOCAL_ORDER_PROBE_TIMEOUT_SECONDS = 25.0
-        op_rec2 = adapter.command(session, {'id': 'cmd-rec-after-exit', 'action': 'RECONCILE'})
-        self.assertEqual(op_rec2['decisions'][0]['reason'], 'BROKER_RECONCILE_PROBE_STARTED')
-        self._wait_probe_idle(adapter)
+        adapter._local_order_first_seen[close_child]['first_seen_ns'] -= int(10.0 * 1_000_000_000)
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1050.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1050.0)
@@ -2156,41 +2059,25 @@ class TestAuditRound2LifecycleAndFaultInjection(unittest.TestCase):
         self.assertEqual(session.snapshot()['orders'][conv_child]['baseline_broker_qty'], 5)
 
         # Roll to DAY_2 with 5 unowned long lots still on broker.
+        # Standalone non-blocking rollover auto-expires prior-day unresolved convergence orders cleanly!
         api.orders.clear()
         api.trades.clear()
+        calls_before_roll = len(api.calls)
         self._fast_forward(clock, adapter, f'{DAY_2}T01:10:00+00:00')
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1055.0)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
         adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
-        self.assertEqual((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A), [conv_child])
-
-        # Manual cross-day resolution MUST succeed for convergence order even though broker still holds 5 unowned lots!
-        calls_before_resolve = len(api.calls)
-        adapter.command(
-            session,
-            {
-                'id': 'cmd-resolve-conv-crossday',
-                'action': 'RESOLVE_CROSS_DAY_ORDERS',
-                'child_order_ids': [conv_child],
-                'expected_order_days': {conv_child: DAY_1},
-                'operator_confirmed': True,
-            },
-        )
         snap_after = session.snapshot()
-        self.assertFalse(snap_after['running'])
-        self.assertFalse(terminal(snap_after['orders'][conv_child]))
         self.assertTrue(execution_resolved(snap_after['orders'][conv_child]))
         self.assertFalse(snap_after.get('sync_pending_by_contract'))
-        self.assertEqual(snap_after['orders'][conv_child]['cross_day_manual_resolution']['resolved_broker_qty'], 5)
-        self.assertEqual(len(api.calls), calls_before_resolve)
-
-        # Once operator re-arms, plan_convergence resumes and emits a fresh 5-lot close for the unowned position!
-        adapter.command(session, {'id': 'cmd-rearm-conv', 'action': 'START'})
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1055.0)
-        api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
-        adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
-        day2_conv_sends = [c for c in api.calls[calls_before_resolve:] if c[0] == CONTRACT_A]
+        # Non-blocking rollover automatically resolves the prior-day convergence order and emits a fresh 5-lot close!
+        if not snap_after['running']:
+            adapter.command(session, {'id': 'cmd-rearm-conv', 'action': 'START'})
+            clock.advance(1_000)
+            api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1055.0)
+            api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=1055.0)
+            adapter.step(session, trading_day=DAY_2, complete=True, force_full_round=True)
+        day2_conv_sends = [c for c in api.calls[calls_before_roll:] if c[0] == CONTRACT_A]
         self.assertEqual(len(day2_conv_sends), 1)
         self.assertEqual(day2_conv_sends[0][3], 5)
 

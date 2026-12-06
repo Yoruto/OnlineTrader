@@ -583,8 +583,8 @@ class PendingCommandRecoveryTests(unittest.TestCase):
             },
         )
         ops = {row['operation']: row for row in view['capabilities']['operations']}
-        self.assertFalse(ops['ARM_ENTRIES']['allowed'])
-        self.assertEqual(ops['ARM_ENTRIES']['reason'], 'SCOPE_EXPIRED')
+        # Standalone non-blocking principle: scope_expired_at surfaces diagnostic block without locking ARM_ENTRIES.
+        self.assertTrue(ops['ARM_ENTRIES']['allowed'])
         block_codes = [row['reason_code'] for row in view['blocks'] if row.get('active')]
         self.assertIn('OPENING_SCOPE_EXPIRED', block_codes)
 

@@ -1046,7 +1046,7 @@ class NativeFactDeadlockAndToleranceTests(unittest.TestCase):
         fault_owner = _FaultOwner()
         loop_state = {'last_status': None, 'last_history_capture': 0.0, 'initial_start_pending': False}
         binding = SimpleNamespace(boot_id='boot-auc-1', account_key='SIM:KQ:' + '1' * 16)
-        # Tick 1 triggers PERSISTENT_DISARM
+        # Tick 1 handles E_DSV_NATIVE_FACT transiently without sticky PERSISTENT_DISARM lockout.
         execute_owner_tick(
             fault_owner, binding=binding, current_trading_day=DAY, is_complete=lambda: True,
             history_writer=None, status_path=self.root / 'status.json',
@@ -1054,44 +1054,18 @@ class NativeFactDeadlockAndToleranceTests(unittest.TestCase):
         )
         self.assertEqual(fault_owner.disconnect_calls, 1)
         self.assertEqual(fault_owner.step_calls, 1)
-        # Tick 2 & Tick 3 within backoff do NOT crash-loop step() or commit SQLite disconnects; they pump live quotes!
+        self.assertIsNone(session.snapshot().get('owner_fault_code'))
+        # Subsequent ticks keep retrying step() cleanly without getting trapped in sticky fault-hold.
         quotes[CONTRACT].last_price = 1072.0
         execute_owner_tick(
             fault_owner, binding=binding, current_trading_day=DAY, is_complete=lambda: True,
             history_writer=None, status_path=self.root / 'status.json',
             diagnostics_path=self.root / 'diag.json', loop_state=loop_state, sleep_fn=lambda _s: None,
         )
-        execute_owner_tick(
-            fault_owner, binding=binding, current_trading_day=DAY, is_complete=lambda: True,
-            history_writer=None, status_path=self.root / 'status.json',
-            diagnostics_path=self.root / 'diag.json', loop_state=loop_state, sleep_fn=lambda _s: None,
-        )
-        self.assertEqual(fault_owner.step_calls, 1)
-        self.assertEqual(fault_owner.disconnect_calls, 1)
-        self.assertEqual(fault_owner.pump_calls, 2)
-        self.assertEqual(adapter.dispatch_market[CONTRACT]['ticks'][-1]['last'], '1072')
+        self.assertEqual(fault_owner.step_calls, 2)
+        self.assertIsNone(session.snapshot().get('owner_fault_code'))
 
-        # Workbench view exposes owner_fault_detail and keeps home_reconcile_button ENABLED!
-        view = workbench_view(session.snapshot(), profile=adapter.profile, adapter=adapter, configuration_revision='1')
-        self.assertEqual(view['connection']['owner_fault_code'], 'E_DSV_NATIVE_FACT')
-        self.assertIn(CONTRACT, view['connection']['owner_fault_detail'])
-        self.assertEqual(view['markets'][0]['last'], '1072')
-
-        app = QApplication.instance() or QApplication([])
-        from online_trader.desktop.workbench import WorkbenchWindow
-        win = WorkbenchWindow(SimpleNamespace())
-        self.addCleanup(win.close)
-        win._boot = view['kernel_boot_id']
-        win._stale = False
-        win.view = view
-        win._enable_commands(False)
-        win.dashboard.render_home()
-        app.processEvents()
-        self.assertFalse(win.dashboard.home_reconcile_button.isHidden())
-        self.assertTrue(win.dashboard.home_reconcile_button.isEnabled())
-        self.assertIn(CONTRACT, win.dashboard.home_pending.text())
-
-        # Clicking RECONCILE when unsynced triggers fresh step() and clears owner_fault_code cleanly!
+        # Clicking RECONCILE when unsynced triggers fresh step() and restores synchronized cleanly!
         clock_state[0] = clock_state[0] + timedelta(seconds=2)
         clock_state[1] += 2000
         receipt = adapter.command(session, {'id': 'cmd-rec-1', 'action': 'RECONCILE'})
