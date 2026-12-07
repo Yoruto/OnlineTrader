@@ -35,7 +35,7 @@ from online_trader.dsv_runtime.order_risk import order_risk, terminal
 from online_trader.dsv_storage.journal import Journal
 from online_trader.errors import TraderError
 from online_trader.runtime.startup_metadata import read_metadata
-from online_trader.transport.runtime_view import RuntimeViewClient
+from online_trader.transport.workbench_snapshot import read_workbench_publication
 from qa.e2e.assembler import FrameAssembler
 from qa.e2e.clock import VirtualClock
 from qa.e2e.desktop_driver import DesktopWorkbenchDriver
@@ -506,20 +506,19 @@ class Dev51Fake30MinFullMarketUiE2ETests(unittest.TestCase):
                 assembler = FrameAssembler(market=market, broker=broker, clock=clock, trading_day=DAY)
                 oracle = ReferenceOracle()
                 oracle.set_boot_expectation(host.boot_id)
-                view_client = RuntimeViewClient(host.pipe)
                 cursor = 0
                 expected_seq = 1
 
                 def read_view(min_seq: int = 0) -> dict[str, object]:
                     deadline = time.monotonic() + 5.0
                     while True:
-                        msg = view_client.read()
-                        if msg.get('kind') == 'BASELINE':
-                            view = msg['body']['view']
+                        pub = read_workbench_publication(host.pipe, None)
+                        if pub is not None:
+                            view = pub['view']
                             if int(view.get('checkpoint_event_seq', 0)) >= min_seq:
                                 return view
                         if time.monotonic() >= deadline:
-                            raise TimeoutError(f'Timed out waiting for RuntimeView baseline (min_seq={min_seq})')
+                            raise TimeoutError(f'Timed out waiting for WorkbenchPublication (min_seq={min_seq})')
                         time.sleep(0.05)
 
                 def step_round(wall_time: str, last: str, *, candle_id: str = 'bar-0930', drop_tick: bool = False) -> list[dict[str, object]]:

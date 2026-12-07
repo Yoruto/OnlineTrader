@@ -44,7 +44,6 @@ from online_trader.runtime.instance_registry import (
     RuntimeInstanceRegistration,
     read_runtime_instance,
 )
-from online_trader.runtime.operator_api import WorkbenchEndpoint
 from online_trader.runtime.portable_config import PlaintextCredentialProvider
 from online_trader.scheduling.calendar import TradingCalendar
 from online_trader.transport.named_pipe import PipeListener, connect as pipe_connect
@@ -322,10 +321,12 @@ class Stage5AuthorityAndAsyncHotAddTests(unittest.TestCase):
                     }),),
                 )
                 session._journal._db.commit()
-                endpoint = WorkbenchEndpoint(r'\\.\pipe\stage5', tmp, db_path, 'DEV:stage5')
-                found = endpoint._receipt('cmd-tx1-only')
-                self.assertIsNotNone(found)
-                _cmd, receipt = found
+                # PR-4: Owner queries its own in-process Journal for Tx1-only domain receipts.
+                from types import SimpleNamespace
+                from online_trader.dsv_runtime.standalone_owner import StandaloneDsvOwner
+
+                fake_owner = SimpleNamespace(session=session, account_key='DEV:stage5')
+                receipt = StandaloneDsvOwner.query_workbench_receipt(fake_owner, 'cmd-tx1-only')
                 self.assertEqual(receipt['status'], 'COMMITTED')
                 self.assertEqual(receipt['command_id'], 'cmd-tx1-only')
             finally:

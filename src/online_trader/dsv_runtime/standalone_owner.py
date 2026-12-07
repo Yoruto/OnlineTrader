@@ -1278,16 +1278,30 @@ class StandaloneDsvOwner:
             revisions=self.revisions,
             issued_event_seq=boundary,
         )
+        if context['related_revisions']['config_revision'] != binding['config_revision']:
+            raise TraderError('E_REVISION_CONFLICT', 'The draft was prepared for a different strategy configuration')
+        wire_parameters = dict(body['parameters'])
+        if body['operation'] == 'MANUAL_CLOSE' and 'expected_target_revision' in wire_parameters:
+            target_rev = wire_parameters.pop('expected_target_revision')
+            if wire_parameters.get('external_takeover_id') is None and target_rev is not None:
+                wire_parameters['external_takeover_id'] = f'target-rev-{target_rev}'
+        elif body['operation'] == 'MANUAL_CLOSE_ALL' and 'expected_target_revisions' in wire_parameters:
+            rev_map = wire_parameters.pop('expected_target_revisions')
+            positions = wire_parameters.get('positions')
+            if isinstance(rev_map, dict) and isinstance(positions, dict):
+                wire_parameters['positions'] = {
+                    (f'{pid}:rev:{rev_map[pid]}' if pid in rev_map and ':rev:' not in str(pid) else pid): qty
+                    for pid, qty in positions.items()
+                }
         msg_body = {
             'command_id': command_id,
-            'request_context_id': context['request_context_id'],
+            'context_id': context['context_id'],
+            'kernel_epoch': context['kernel_epoch'],
+            'expected_revisions': context['related_revisions'],
             'operation': body['operation'],
             'scope': scope,
-            'parameters': body['parameters'],
-            'expected_revisions': {
-                'config_revision': binding['config_revision'],
-                'state_revision': context['state_revision'],
-            },
+            'parameters': wire_parameters,
+            'payload_hash': '0' * 64,
         }
         message = {
             'protocol_version': '1.0',

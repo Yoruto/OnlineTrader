@@ -243,7 +243,7 @@ class RuntimeSubscriptionWorker(QThread):
                 return
             if pub is None:
                 self._last_probe_ns = 0
-                verdict = self._probe_lifecycle(pipe_connected=False)
+                verdict = self._probe_lifecycle(pipe_connected=connected_once)
                 if verdict['state'] == 'OWNER_REPLACED':
                     self._emit_lifecycle(verdict, force=True)
                     return

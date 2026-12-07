@@ -1,26 +1,21 @@
-"""Manual-only Runtime Workbench command contract tests."""
+"""Direct Owner Workbench command contract & TrustedClientGuard tests (PR-4)."""
 
-from pathlib import Path
-import tempfile
+import os
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from online_trader.dsv_runtime.standalone_owner import StandaloneDsvOwner
 from online_trader.errors import TraderError
 from online_trader.runtime.operator_api import (
     WORKBENCH_OPERATIONS,
     WORKBENCH_PROTOCOL,
-    WorkbenchEndpoint,
     validate_workbench_wire,
 )
+from online_trader.runtime.processes import TrustedClientGuard, process_creation_time
 
 
 class RuntimeOperatorContractTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.endpoint = WorkbenchEndpoint('Runtime.Workbench.Test', self.root,
-                                           self.root / 'ledger.db', 'TQKQ:configured-user')
-
     def request(self, operation='submit', body=None):
         return {'protocol': WORKBENCH_PROTOCOL, 'request_id': 'request-workbench',
                 'operation': operation, 'body': {} if body is None else body}
@@ -47,14 +42,27 @@ class RuntimeOperatorContractTests(unittest.TestCase):
             'SAVE_DSV_PARAMETERS', 'SET_ENTRY_POLICY', 'STOP_DSV_STRATEGY',
         }))
 
-    def test_scheduler_capability_is_rejected_before_ledger_access(self):
+    def test_scheduler_capability_is_rejected_on_owner_directly(self):
+        fake_owner = SimpleNamespace(account_key='TQKQ:configured-user', boot_id='boot-1', configuration_revision='1')
         command = {'command_id': 'schedule-denied', 'operation': 'SCHEDULE_STRATEGY',
                    'scope': {'scope_type': 'ACCOUNT', 'scope_ids': ['TQKQ:configured-user']},
-                   'parameters': {}}
+                   'parameters': {},
+                   'binding': {'account_key': 'TQKQ:configured-user', 'kernel_boot_id': 'boot-1', 'config_revision': '1'}}
         with self.assertRaises(TraderError) as caught:
-            self.endpoint.handle(self.request('submit', command))
+            StandaloneDsvOwner.submit_workbench_command(fake_owner, command, allowed_operations=WORKBENCH_OPERATIONS)
         self.assertEqual(caught.exception.code, 'E_AUTH')
-        self.assertFalse((self.root / 'ledger.db').exists())
+
+    def test_trusted_client_guard_enforces_pid_and_detects_pid_reuse(self):
+        my_pid = os.getpid()
+        self.assertIsNotNone(process_creation_time(my_pid))
+        guard = TrustedClientGuard(my_pid)
+        self.assertTrue(guard.allows(my_pid))
+        # Different PID (not a child of my_pid) is rejected.
+        with patch('online_trader.runtime.processes.parent_pid', return_value=1):
+            self.assertFalse(guard.allows(my_pid + 99999))
+        # Simulated PID reuse (creation time changed) is rejected even for the same PID.
+        with patch('online_trader.runtime.processes.process_creation_time', return_value=123456789):
+            self.assertFalse(guard.allows(my_pid))
 
 
 if __name__ == '__main__':

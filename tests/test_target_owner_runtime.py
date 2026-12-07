@@ -1486,7 +1486,7 @@ class TargetOwnerWorkbenchProjectionTests(unittest.TestCase):
             captured_clients = []
 
             class _FakeControlServer:
-                def __init__(self, owner, pipe, *, trusted_client_pid=None, diagnostic_sink=None):
+                def __init__(self, owner, pipe, *, trusted_client_pid=None, diagnostic_sink=None, **_kw):
                     captured_clients.append((owner, pipe, trusted_client_pid))
 
                 def serve(self, **_kwargs):
