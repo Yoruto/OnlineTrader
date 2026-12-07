@@ -23,7 +23,14 @@ from online_trader.runtime.process_identity import (
     process_creation_time as _process_creation_time_impl,
     process_handle_creation_time as _process_handle_creation_time,
 )
-from online_trader.transport.runtime_view import RuntimeViewClient
+from online_trader.transport.workbench_snapshot import read_workbench_publication
+
+
+def _read_owner_view(pipe_name: str) -> dict:
+    pub = read_workbench_publication(pipe_name, None)
+    if pub is None:
+        return {'kind': 'UNAVAILABLE'}
+    return {'kind': 'BASELINE', 'body': {'base': pub['base'], 'view': pub['view'], 'metadata': pub['metadata']}}
 
 
 def _process_creation_time(pid: int | None) -> int | None:
@@ -115,7 +122,7 @@ def inspect_runtime_for_exit(pipe_name: str) -> tuple[dict | None, int | None, s
         pid = None
         started_ns = None
     try:
-        response = RuntimeViewClient(pipe_name).read()
+        response = _read_owner_view(pipe_name)
     except (OSError, TraderError):
         return _unverified_exit_state(
             pid, '无法读取后台交易服务状态，进程仍在运行。', expected_started_ns=started_ns,
@@ -166,7 +173,7 @@ def _wait_runtime_exit(
         if lock_clear:
             return True, None
         try:
-            response = RuntimeViewClient(pipe_name).read()
+            response = _read_owner_view(pipe_name)
             if response.get('kind') == 'UNAVAILABLE' and lock_clear:
                 return True, None
         except (OSError, TraderError):
@@ -319,7 +326,7 @@ def _wait_maintenance_exit(
         else:
             lock_clear = False
         try:
-            response = RuntimeViewClient(pipe_name).read()
+            response = _read_owner_view(pipe_name)
             body = response.get('body') if isinstance(response, dict) else None
             view = body.get('view') if isinstance(body, dict) else None
             if isinstance(view, dict):

@@ -85,15 +85,29 @@ def run_cli(args):
         print(json.dumps(read_contract_catalog(store, selected['account_id']), ensure_ascii=False))
         return 0
     if args.runtime_action in ('status', 'watch'):
-        from online_trader.transport.runtime_view import RuntimeViewClient
-        client = RuntimeViewClient(pipe)
+        import time as _time
+        from online_trader.transport.workbench_snapshot import read_workbench_publication
+
         if args.runtime_action == 'status':
-            value = client.read()
+            pub = read_workbench_publication(pipe, selected['account_key'])
+            value = (
+                {'kind': 'UNAVAILABLE'}
+                if pub is None
+                else {'kind': 'BASELINE', 'published_ns': str(pub['published_ns']), 'body': {'base': pub['base'], 'view': pub['view'], 'metadata': pub['metadata']}}
+            )
             print(json.dumps(value, ensure_ascii=False))
             return 2 if value['kind'] == 'UNAVAILABLE' else 0
         try:
-            for message in client.subscribe():
-                print(json.dumps(message, ensure_ascii=False), flush=True)
+            known_ns = None
+            while True:
+                pub = read_workbench_publication(pipe, selected['account_key'], known_published_ns=known_ns)
+                if pub is None:
+                    print(json.dumps({'kind': 'UNAVAILABLE'}, ensure_ascii=False), flush=True)
+                    known_ns = None
+                elif not pub.get('unchanged'):
+                    known_ns = int(pub['published_ns'])
+                    print(json.dumps({'kind': 'BASELINE', 'published_ns': str(known_ns), 'body': {'base': pub['base'], 'view': pub['view'], 'metadata': pub['metadata']}}, ensure_ascii=False), flush=True)
+                _time.sleep(0.5)
         except KeyboardInterrupt:
             pass
         return 0
@@ -116,6 +130,7 @@ def run_cli(args):
         store, selected, request,
         use_profile_file=args.use_profile_file,
         workbench_expected=bool(getattr(args, 'desktop_bootstrap', False)),
+        trusted_control_pid=getattr(args, 'trusted_workbench_pid', None),
     )
 
 
@@ -131,7 +146,7 @@ def _history(args, ledger, account_key):
                              limit=50 if args.limit is None else args.limit)
 
 
-def run_session(store, selected, request, *, use_profile_file=False, workbench_expected=False):
+def run_session(store, selected, request, *, use_profile_file=False, workbench_expected=False, trusted_control_pid=None):
     pipe = store.pipe_name(selected)
     directory = store.directory / 'desktop-starts' / request['request_id']
     request_path = publish_new_bytes(canonical_bytes(request), directory / 'request.json')
@@ -141,7 +156,6 @@ def run_session(store, selected, request, *, use_profile_file=False, workbench_e
     from online_trader.runtime.instance import RuntimeLock
     from online_trader.runtime.instance_registry import RuntimeInstanceRegistration
     from online_trader.runtime.session_storage import RuntimeSessionStorage
-    from online_trader.runtime.view_process import ViewProcess
     result = 2
     runtime_boot_id = None
     runtime_process_instance_id = None
@@ -176,19 +190,16 @@ def run_session(store, selected, request, *, use_profile_file=False, workbench_e
                 clean_shutdown=False,
                 runtime_process_instance_id=runtime_process_instance_id,
                 trigger_key=trigger_key,
-                runtime_view_expected=True,
+                runtime_view_expected=False,
                 workbench_expected=workbench_expected,
             )
-        process = None
         try:
             with RuntimeInstanceRegistration(
                 store, selected, pipe, boot_id=session.boot_id, startup_phase='STARTING',
             ) as registration:
-                process = ViewProcess(pipe, selected['account_key'], store.directory, session.ledger,
-                                      store.history_path(selected))
                 registration.update_phase('RUNNING')
                 result = run_confirmed_start(request_path, output, configured_store=store,
-                                             trusted_control_pid=process.trusted_pid,
+                                             trusted_control_pid=trusted_control_pid,
                                              use_portable_profile_file=use_profile_file,
                                              execution_ledger=session.ledger,
                                              history_cache=store.history_path(selected),
@@ -198,8 +209,6 @@ def run_session(store, selected, request, *, use_profile_file=False, workbench_e
                                              diagnostic_sink=diagnostics,
                                              diagnostic_report_request=request_market_close_report)
         finally:
-            if process is not None:
-                process.close()
             report_reason = 'CONTROLLED_EXIT' if result == 0 else 'STARTUP_OR_RUNTIME_FAILURE'
             try:
                 result_code = result if type(result) is int and result >= 0 else 2

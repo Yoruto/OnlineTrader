@@ -67,13 +67,6 @@ def main(argv=None):
         if name == 'quotes':
             command.add_argument('--symbol', action='append', help='合约代码，可重复指定，默认使用策略配置品种')
 
-    runtime_view = commands.add_parser('runtime-view-process', help=argparse.SUPPRESS)
-    runtime_view.add_argument('--pipe', required=True)
-    runtime_view.add_argument('--account-key', required=True)
-    runtime_view.add_argument('--root', type=Path, required=True)
-    runtime_view.add_argument('--ledger', type=Path, required=True)
-    runtime_view.add_argument('--history', type=Path, required=True)
-
     data = commands.add_parser('data', help='离线行情与偏移计算辅助')
     data_actions = data.add_subparsers(dest='data_action', required=True)
     offset_inputs = data_actions.add_parser('offset-inputs', help='只读取得当前合约的 DSV 偏移计算行情输入')
@@ -98,10 +91,6 @@ def main(argv=None):
             from online_trader.runtime.standalone import run_cli
 
             return run_cli(args)
-        if args.action == 'runtime-view-process':
-            from online_trader.runtime.view_process import serve
-
-            return serve(args.pipe, args.account_key, args.root, args.ledger, args.history)
         if args.action == 'data' and args.data_action == 'offset-inputs':
             from online_trader.accounts import AccountStore
             from online_trader.configuration.files import load_profile, publish_new_bytes
