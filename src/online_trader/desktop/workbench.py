@@ -841,6 +841,9 @@ class WorkbenchWindow(QMainWindow):
     def resolve_runtime_root(self) -> Path | None:
         return self._resolve_runtime_root()
 
+    def resolve_history_sync_context(self) -> dict | None:
+        return self._session_tools.resolve_history_sync_context()
+
     def runtime_operation_allowed(self, operation: str) -> bool:
         if self._runtime_command_bus is None:
             return True

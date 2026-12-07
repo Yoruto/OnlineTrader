@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from datetime import date
+import json
+from pathlib import Path
 import threading
 from typing import Any, Protocol
 
@@ -184,6 +186,50 @@ class SimNowCtpHistorySource:
                 ),
             }
         return per_day
+
+
+def load_authoritative_trading_days(run_directory: str | Path | None) -> tuple[str, ...]:
+    """Read authoritative trading days from ``calendar.json`` inside a run directory.
+
+    Returns an empty tuple when the file is missing, unreadable, or incomplete — never
+    fabricates Mon-Fri dates.
+    """
+    if not run_directory:
+        return ()
+    cal_path = Path(run_directory) / 'calendar.json'
+    if not cal_path.is_file():
+        return ()
+    try:
+        data = json.loads(cal_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return ()
+    if not isinstance(data, dict) or data.get('complete') is False:
+        return ()
+    days: set[str] = set()
+    contracts = data.get('contracts')
+    if isinstance(contracts, dict):
+        for periods in contracts.values():
+            if not isinstance(periods, list):
+                continue
+            for period in periods:
+                if isinstance(period, dict):
+                    td = period.get('trading_day')
+                    if isinstance(td, str) and td:
+                        days.add(td)
+    elif isinstance(contracts, list):
+        for item in contracts:
+            if isinstance(item, dict):
+                for period in (item.get('sessions') or item.get('periods') or ()):
+                    if isinstance(period, dict):
+                        td = period.get('trading_day')
+                        if isinstance(td, str) and td:
+                            days.add(td)
+    raw_days = data.get('trading_days')
+    if isinstance(raw_days, list):
+        for td in raw_days:
+            if isinstance(td, str) and td:
+                days.add(td)
+    return tuple(sorted(days))
 
 
 def resolve_ended_trading_days(

@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -27,6 +27,12 @@ from online_trader.errors import TraderError
 ACCOUNT_ORDER_HEADERS = ('交易日',) + ORDER_HEADERS + ('来源状态',)
 ACCOUNT_TRADE_HEADERS = ('交易日',) + TRADE_HEADERS + ('来源状态',)
 HistoryBinding = tuple[str, str, str | None]
+
+
+class _HistorySyncSignals(QObject):
+    """Thread-safe signal bridge from background history sync worker to GUI thread."""
+
+    completed = Signal(object)
 
 
 def sorted_account_history(records: Iterable[ProjectionRecord]) -> list[ProjectionRecord]:
@@ -123,6 +129,7 @@ class AccountHistoryPanel:
         notify: Callable[[str], None],
         on_updated: Callable[[], None],
         run_export: Callable[..., bool] | None = None,
+        get_sync_context: Callable[[], dict[str, object] | None] | None = None,
     ) -> None:
         self._parent = parent
         self.settings = settings
@@ -135,6 +142,13 @@ class AccountHistoryPanel:
         self._notify = notify
         self._on_updated = on_updated
         self._run_export = run_export
+        self._get_sync_context = get_sync_context
+        self._sync_signals = _HistorySyncSignals(parent)
+        self._sync_signals.completed.connect(self._on_official_sync_complete, Qt.QueuedConnection)
+        self._sync_writer = None
+        self._sync_worker = None
+        self._sync_worker_key: tuple[str, str, str] | None = None
+        self._startup_sync_triggered: set[HistoryBinding] = set()
         self.equity_history_status = QLabel('账号历史尚未读取。')
         self.equity_history_status.setWordWrap(True)
         self.account_history_binding: HistoryBinding | None = None
@@ -169,9 +183,81 @@ class AccountHistoryPanel:
     def stop(self) -> None:
         self.sync_schedule_timer.stop()
         self._cancel_deferred()
+        self._close_sync_worker()
+
+    def _close_sync_worker(self) -> None:
+        worker, self._sync_worker = self._sync_worker, None
+        writer, self._sync_writer = self._sync_writer, None
+        self._sync_worker_key = None
+        if worker is not None:
+            worker.close(timeout=1.5)
+        if writer is not None:
+            writer.close(timeout=2.0)
+
+    def _ensure_sync_worker(self, current_day: str | None):
+        if self._get_sync_context is None:
+            return None, None, '当前运行模式未提供本地历史缓存上下文。'
+        ctx = self._get_sync_context()
+        if not isinstance(ctx, dict):
+            return None, None, '尚未解析到当前账号的历史缓存路径。'
+        history_path = ctx.get('history_path')
+        account_key = str(ctx.get('account_key') or '')
+        provider = str(ctx.get('provider') or '')
+        trading_days = tuple(ctx.get('trading_days') or ())
+        if not history_path or not account_key:
+            return None, None, '历史缓存配置不完整。'
+        worker_key = (str(history_path), account_key, provider)
+        if self._sync_worker is not None and self._sync_worker_key == worker_key:
+            self._sync_worker.update_calendar(
+                current_trading_day=current_day,
+                trading_days_calendar=trading_days if trading_days else None,
+            )
+            return self._sync_worker, ctx, None
+        self._close_sync_worker()
+        from online_trader.runtime.account_cache import BrokerHistoryWriter
+        from online_trader.runtime.history_sync import (
+            AccountChannelUnavailableSource,
+            AccountHistorySyncWorker,
+            SimNowCtpHistorySource,
+        )
+
+        writer = BrokerHistoryWriter(history_path, account_key, provider)
+        credentials = ctx.get('credentials')
+        if provider == 'TQ_SIMNOW' and credentials is not None:
+            source = SimNowCtpHistorySource(
+                credential_source=credentials,
+                trading_days_calendar=trading_days,
+                known_contracts=tuple(ctx.get('known_contracts') or ()),
+            )
+        else:
+            source = AccountChannelUnavailableSource(provider=provider or 'UNKNOWN')
+        worker = AccountHistorySyncWorker(
+            writer,
+            account_key=account_key,
+            provider=provider,
+            source=source,
+            trading_days_calendar=trading_days,
+            current_trading_day=current_day,
+            on_complete=self._emit_sync_completed,
+        )
+        self._sync_writer = writer
+        self._sync_worker = worker
+        self._sync_worker_key = worker_key
+        return worker, ctx, None
+
+    def _emit_sync_completed(self, results: dict) -> None:
+        if not self._is_closing():
+            self._sync_signals.completed.emit(results)
+
+    def _on_official_sync_complete(self, _results: object) -> None:
+        if self._is_closing():
+            return
+        self.request_account_history(force=True)
 
     def reset(self) -> None:
         self._cancel_deferred()
+        self._close_sync_worker()
+        self._startup_sync_triggered.clear()
         self.account_history_range = (None, None)
         self.account_history_binding = None
         self.account_history_generation += 1
@@ -280,7 +366,8 @@ class AccountHistoryPanel:
                 self.account_trade_from,
                 QLabel('止'),
                 self.account_trade_to,
-                button('立即同步当日成交', self.sync_account_trades_now),
+                button('同步历史结算单', lambda: self.sync_official_history(full=False)),
+                button('全量同步', lambda: self.sync_official_history(full=True)),
                 button('刷新账号历史', lambda: self.request_account_history(force=True)),
                 button(
                     '导出成交历史',
@@ -323,20 +410,60 @@ class AccountHistoryPanel:
         if slot in self._triggered_sync_slots:
             return
         self._triggered_sync_slots.add(slot)
-        self.sync_account_trades_now()
+        self.sync_official_history(full=False)
 
     def sync_account_trades_now(self):
+        self.sync_official_history(full=False)
+
+    def sync_official_history(self, *, full: bool = False) -> bool:
         if not self._is_runtime() or self._get_view() is None:
-            self._set_account_history_status('尚未连接到 Runtime，无法同步当日柜台成交。')
-            return
-        self._set_account_history_status('正在同步当日柜台成交（保留本地已有记录）…')
+            self._set_account_history_status('尚未连接到 Runtime，无法同步官方历史结算单。')
+            return False
         binding = self._view_binding()
-        try:
-            self._reconcile()
-        except TraderError as error:
-            self._notify(f'柜台核对请求失败 · {error.code}')
-        self._deferred_sync_binding = binding
-        self._sync_refresh_timer.start()
+        current_day = binding[2] if binding is not None else None
+        if current_day is None:
+            self._set_account_history_status('等待 Runtime 确认柜台交易日后再同步历史结算单。')
+            return False
+        worker, ctx, err = self._ensure_sync_worker(current_day)
+        if worker is None or ctx is None:
+            self._set_account_history_status(err or '无法初始化历史结算单同步任务。')
+            return False
+        trading_days = tuple(ctx.get('trading_days') or ())
+        if full:
+            started, reason = worker.request_full_sync(
+                current_trading_day=current_day,
+                trading_days_calendar=trading_days,
+            )
+            label = '全量历史结算单'
+        else:
+            start = self.account_trade_from.currentText() if getattr(self, 'account_trade_from', None) else '全部'
+            end = self.account_trade_to.currentText() if getattr(self, 'account_trade_to', None) else '全部'
+            if start != '全部' or end != '全部':
+                from_day = start if start != '全部' else (self.account_history_range[0] or end)
+                to_day = end if end != '全部' else current_day
+                try:
+                    started, reason = worker.request_range_sync(
+                        from_day,
+                        to_day,
+                        current_trading_day=current_day,
+                        trading_days_calendar=trading_days,
+                    )
+                except TraderError as error:
+                    self._set_account_history_status(f'历史同步区间无效：{error}')
+                    return False
+                label = f'{from_day} 至 {to_day} 历史结算单'
+            else:
+                started, reason = worker.request_startup_sync(
+                    current_day,
+                    trading_days,
+                    count=5,
+                )
+                label = '最近 5 个已结束交易日官方结算单'
+        if not started:
+            self._set_account_history_status(reason or '未能启动历史结算单同步。')
+            return False
+        self._set_account_history_status(f'正在后台同步{label}（当日由实时柜台视图展示）…')
+        return True
 
     def ensure_account_history(self) -> None:
         self.request_account_history(force=False)
@@ -375,7 +502,12 @@ class AccountHistoryPanel:
             self.account_history_sync_status = {}
         first = last - timedelta(days=365)
         self.account_history_range = (first.isoformat(), last.isoformat())
-        self._set_account_history_status('正在从 Runtime 原账本读取账号历史…')
+        self._set_account_history_status('正在读取官方历史结算缓存…')
+        if binding not in self._startup_sync_triggered and self._get_sync_context is not None:
+            self._startup_sync_triggered.add(binding)
+            worker, ctx, _err = self._ensure_sync_worker(day)
+            if worker is not None and ctx is not None:
+                worker.request_startup_sync(day, tuple(ctx.get('trading_days') or ()), count=5)
         for section in ('coverage', 'funds', 'orders', 'trades'):
             self._enqueue_account_history(section, None)
 
@@ -455,14 +587,13 @@ class AccountHistoryPanel:
 
     def _render_account_history(self):
         coverage = self.account_history_coverage
-        observed = sum(item.get('status') in {'OBSERVED_PARTIAL', 'OBSERVED_INCOMPLETE'} for item in coverage)
-        incomplete = sum(item.get('status') == 'OBSERVED_INCOMPLETE' for item in coverage)
-        facts_only = sum(item.get('status') == 'LEDGER_FACTS_ONLY' for item in coverage)
+        complete = sum(item.get('status') in {'COMPLETE', 'OBSERVED_PARTIAL'} for item in coverage)
+        partial = sum(item.get('status') in {'PARTIAL', 'OBSERVED_INCOMPLETE'} for item in coverage)
+        failed = sum(item.get('status') == 'FAILED' for item in coverage)
         missing = sum(item.get('status') == 'NOT_OBSERVED' for item in coverage)
         status = (
-            f'账号原账本覆盖：已观察 {observed} 日（不完整 {incomplete} 日），'
-            f'仅有自有事实 {facts_only} 日，未观察 {missing} 日。'
-            '未观察不代表零成交；旧日缺口需经核实的结算来源补齐。'
+            f'官方历史结算覆盖：完整 {complete} 日，部分/失败 {partial + failed} 日，未同步 {missing} 日。'
+            '当日资金/持仓/委托/成交仅由实时柜台视图展示。'
         )
         sync_summary = self._format_sync_status_summary()
         if sync_summary:
@@ -500,6 +631,7 @@ class AccountHistoryPanel:
             'RUNNING': '同步中',
             'COMPLETE': '已完成',
             'COMPLETE_EMPTY': '无记录',
+            'PARTIAL': '部分完成',
             'FAILED': '失败',
             'UNAVAILABLE': '暂不可用',
         }
@@ -508,10 +640,14 @@ class AccountHistoryPanel:
             item = sync_map.get(key)
             if not isinstance(item, dict):
                 continue
-            state_label = states.get(str(item.get('status') or ''), str(item.get('status') or '未知'))
+            state = str(item.get('status') or '')
+            state_label = states.get(state, state or '未知')
             count = item.get('record_count')
-            if item.get('status') == 'COMPLETE' and isinstance(count, int):
+            failed_days = item.get('failed_days') or []
+            if state == 'COMPLETE' and isinstance(count, int):
                 parts.append(f'{labels[key]}={state_label}({count}条)')
+            elif state in {'PARTIAL', 'FAILED'} and failed_days:
+                parts.append(f'{labels[key]}={state_label}(失败:{",".join(str(d) for d in failed_days)})')
             else:
                 parts.append(f'{labels[key]}={state_label}')
         return ('历史回溯：' + '、'.join(parts) + '。') if parts else ''
@@ -693,7 +829,7 @@ class AccountHistoryPanel:
         for record in self.account_history_records['funds'].values():
             day, fact = record.get('trading_day'), record.get('fact')
             if (
-                record.get('status') != 'OBSERVED'
+                record.get('status') not in {'SYNCED', 'OBSERVED'}
                 or not isinstance(fact, dict)
                 or not day
                 or (first and day < first)
@@ -704,7 +840,7 @@ class AccountHistoryPanel:
                 'trading_day': day,
                 'observed_at_utc': record.get('observed_at_utc'),
                 'complete': True,
-                'source': 'ACCOUNT_OBSERVATION',
+                'source': 'OFFICIAL_SETTLEMENT',
             }
         for record in (self._get_view() or {}).get('equity_history', []):
             merged[record['trading_day']] = record
