@@ -25,7 +25,10 @@ where = ["src"]
 include = ["online_trader*"]
 
 [tool.setuptools.package-data]
-online_trader = ["resources/*.sql", "resources/*.json"]
+online_trader = ["resources/*.json"]
+
+[tool.setuptools.exclude-package-data]
+online_trader = ["resources/*.sql"]
 
 [tool.ruff]
 target-version = "py313"
