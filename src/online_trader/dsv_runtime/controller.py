@@ -147,7 +147,8 @@ class ExplicitOrderController(
         order = OrderState(child_id, position['id'] + '-' + effect.lower(), child_id, effect, qty, price,
                            parent_child_order_id=parent, ordinal=len(chain) + 1,
                            native_offset=offset, native_trading_day=state['trading_day']).to_dict()
-        order.update(contract_id=contract, direction=side, position_id=position['id'], native_id=None, cancel_reason=None)
+        order.update(contract_id=contract, direction=side, position_id=position['id'], native_id=None,
+                     cancel_reason=None, target_revision=int(position.get('target_revision', 1)))
         if price_intent is not None:
             order['price_intent'] = price_intent
         if not opening:
@@ -281,6 +282,11 @@ class ExplicitOrderController(
             fills.insert(0, {'contract_id': contract, 'direction': position['direction'],
                              'trade_key': ('legacy-checkpoint', position['id']), 'trading_day': position['open_day'],
                              'effect': 'OPEN', 'quantity': position['legacy_owned'], 'event_seq': 0})
+        if position.get('legacy_historical_owned'):
+            fills.insert(0, {'contract_id': contract, 'direction': position['direction'],
+                             'trade_key': ('legacy-historical', position['id']), 'trading_day': position['open_day'],
+                             'effect': 'ADOPTED_HISTORICAL', 'quantity': position['legacy_historical_owned'],
+                             'event_seq': -1})
         # Backfilled prior-day fills keep their original acquisition bucket.
         ordered = sorted(fills, key=lambda fill: (fill['trading_day'], fill['event_seq']))
         return [fill | {'event_seq': index} for index, fill in enumerate(ordered)]
@@ -933,6 +939,11 @@ class ExplicitOrderController(
                 allowed_retry = old['cancel_reason'] in {'REPRICE', 'TARGET_REDUCED'}
                 rolled_exit = not opening and old['native_trading_day'] != state['trading_day']
                 newer_target = not opening and position.get('exit_revision', 0) > old.get('exit_revision', 0)
+                newer_open_top_up = (
+                    opening
+                    and position.get('target_reason') == 'ENTRY_POINT_TOP_UP'
+                    and int(position.get('target_revision', 1)) > int(old.get('target_revision', 0))
+                )
                 local_retry = self._retry_unsent_open(old, market) if opening else self._retry_unsent_exit(old, market, newer_target)
                 local_reason = (old.get('local_send_rejection') or {}).get('rejection_reason')
                 if (opening and not local_retry and old['send_state'] == 'DEFINITELY_NOT_SENT'
@@ -947,7 +958,8 @@ class ExplicitOrderController(
                 rejected_retry = not opening and self._retry_broker_exit_failure(
                     position, old, market, newer_target, wall_time=wall_time)
                 if (
-                    not rejected_retry
+                    not newer_open_top_up
+                    and not rejected_retry
                     and not local_retry
                     and (
                         old['broker_state'] != 'CANCELLED'

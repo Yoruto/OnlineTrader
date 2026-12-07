@@ -385,7 +385,8 @@ class TargetOwnerRuntimeTests(unittest.TestCase):
 
     def test_external_broker_position_is_flattened_only_after_arm_not_claimed(self):
         self.synchronize()
-        self.runtime.submit(frame(2, owned=2))
+        # Use an off-entry-point quote (1048 < 1050 < 1060) so convergence flattens unproved lots after ARM.
+        self.runtime.submit(frame(2, owned=2, price=1050))
         disarmed_view = self.wait_view(
             lambda value: (value.get('connection') or {}).get('account_positions') == [{
                 'contract_id': CONTRACT,
@@ -409,7 +410,7 @@ class TargetOwnerRuntimeTests(unittest.TestCase):
             {'authority_policy_id': 'target-authority-current-boot',
              'rule_set_id': 'DSV_TARGET_EXECUTION', 'config_revision': '1'},
             expected_config_revision='1')
-        self.runtime.submit(frame(3, owned=2))
+        self.runtime.submit(frame(3, owned=2, price=1050))
         armed_view = self.wait_view(
             lambda value: len(value['orders']) == 1
             and value['markets'][0]['entry_reasons'] == ['CONVERGENCE_FLATTEN_PENDING'])

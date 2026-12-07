@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from online_trader.configuration.dsv import DsvProfile
 from online_trader.contracts.codec import canonical_bytes, content_hash
-from online_trader.domain.values import decimal_value, identifier, quantity
+from online_trader.domain.values import decimal_text, decimal_value, identifier, quantity
 from online_trader.dsv_core.entry_rules import trigger_prices
 from online_trader.dsv_core.month_stop import observe_month_stop
 from online_trader.dsv_core.transition import continuation_entry, ordinary_entry, price_value, protect
@@ -1163,7 +1163,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 except (ArithmeticError, ValueError, TypeError):
                     lines = {}
             high_priority_reasons = {
-                'NORMAL_ENTRY', 'CONTINUATION_ENTRY', 'DAY_STOP', 'DAILY_TARGET_LIMIT',
+                'NORMAL_ENTRY', 'CONTINUATION_ENTRY', 'ENTRY_POINT_TOP_UP', 'DAY_STOP', 'DAILY_TARGET_LIMIT',
                 'FIRST_MINUTE_JUMP_DAY_STOP', 'ENTRY_CONFIRM_TIMEOUT', 'ADVERSE_SLIPPAGE',
                 'DATA_GAP_EXIT', 'STOP_LOSS', 'TAKE_PROFIT', 'TRAILING_STOP',
                 'PROTECTED_FLOOR', 'SCHEDULED_CLOSE',
@@ -1269,91 +1269,50 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         now = _utc(market.get('wall_reads', {}).get('session', frame['wall_time']))
         return _utc(market['session_open']) <= now < _utc(market['session_close'])
 
-    def _evaluate_symbol(self, state, row, market, frame, spec, *, timing=None, all_markets=None):
-        position, tick = row['position'], market['tick']
-        if position is not None:
-            if position.get('awaiting_start_arm') and not state['running']:
-                return [{'reason': 'STARTUP_PROVED_AWAITING_START', 'rule_ids': ['D14']}]
-            pos_trade, pos_spec = self._trade, spec
-            if (timing and tick is not None and position['owned'] and (row.get('last_stop') or {}).get('until') is not None
-                    and (position.get('rollback_exit') or {}).get('reason') == 'STOP_LOSS'
-                    and self._in_session(frame, market)
-                    and self._controller.proves_position(state, position, market)):
-                # Recheck the stop while the original exit is still working, even on a cached quote.
-                # Only the cooldown is renewed. The exit target and its synchronization timer are separate.
-                _, triggers = protect(position | {'exit_target': None}, tick, pos_trade, pos_spec)
-                if any(trigger['reason'] == 'STOP_LOSS' for trigger in triggers):
-                    self._record_stop_cooldown(row, position, market, frame, timing)
-            if 'close_request_at' in position:
-                wait = self._synchronize_protection_exit(
-                    state, position, market, frame, pos_spec, timing=timing, trade=pos_trade)
-                if wait is not None:
-                    return [wait]
-            return self._maintain_position(
-                row, position, market, frame, pos_spec,
-                timing=timing, trade=pos_trade, trading_day=state['trading_day'],
-            )
-        if any(order['contract_id'] == market['contract_id'] and not execution_resolved(order)
-               and not order.get('convergence_order') for order in state['orders'].values()):
-            return [{'reason': 'UNRESOLVED_PRIOR_CHILD', 'rule_ids': ['I02']}]
-        ttl_until_raw = row.get('unconfirmed_open_ttl_cooldown_until_mono_ns')
-        if isinstance(ttl_until_raw, str) and ttl_until_raw.isdecimal():
-            if time.monotonic_ns() < int(ttl_until_raw):
-                return [{'reason': 'UNRESOLVED_PRIOR_CHILD', 'rule_ids': ['I02']}]
-            row.pop('unconfirmed_open_ttl_cooldown_until_mono_ns', None)
-            row.pop('unconfirmed_open_ttl_child_id', None)
-        if not state['running']:
-            return [{'reason': 'USER_STOPPED', 'rule_ids': ['D14']}]
-        if market.get('standalone_external_model'):
-            has_conv_pending = any(
-                o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not execution_resolved(o)
-                for o in state['orders'].values()
-            )
-            if (market.get('external_active_orders') or has_conv_pending
-                    or market['long_qty'] > market.get('manual_long', 0)
-                    or market['short_qty'] > market.get('manual_short', 0) or market.get('manual_force_close')):
-                return [{'reason': 'CONVERGENCE_FLATTEN_PENDING', 'rule_ids': ['I01', 'I02']}]
+    def _evaluate_entry_signal(self, state, eval_row, market, frame, spec, *, timing=None, all_markets=None):
+        """Evaluate entry gates and strategy entry signal without creating a position."""
+        tick = market['tick']
         perm = market.get('market_permission') or {}
         if tick is None:
             phase = perm.get('market_phase')
             if phase in {'AUCTION_ORDERING', 'AUCTION_MATCH'} and not self._trade.get('participate_auction', False):
-                return [{'reason': 'AUCTION_DISABLED', 'rule_ids': ['D06']}]
+                return None, None, [{'reason': 'AUCTION_DISABLED', 'rule_ids': ['D06']}]
             if phase == 'HALTED':
-                return [{'reason': 'MARKET_HALTED', 'rule_ids': ['D06']}]
+                return None, None, [{'reason': 'MARKET_HALTED', 'rule_ids': ['D06']}]
             if phase in {'PRE_OPEN', 'INTRADAY_BREAK', 'CLOSED'}:
-                return [{'reason': 'OUTSIDE_SESSION', 'rule_ids': ['D06']}]
-            return [{'reason': 'QUOTE_UNAVAILABLE', 'rule_ids': ['D01']}]
+                return None, None, [{'reason': 'OUTSIDE_SESSION', 'rule_ids': ['D06']}]
+            return None, None, [{'reason': 'QUOTE_UNAVAILABLE', 'rule_ids': ['D01']}]
         if perm and not perm.get('can_open', True):
             phase = perm.get('market_phase')
             if phase in {'AUCTION_ORDERING', 'AUCTION_MATCH'} and not self._trade.get('participate_auction', False):
-                return [{'reason': 'AUCTION_DISABLED', 'rule_ids': ['D06']}]
+                return None, None, [{'reason': 'AUCTION_DISABLED', 'rule_ids': ['D06']}]
             if phase == 'HALTED':
-                return [{'reason': 'MARKET_HALTED', 'rule_ids': ['D06']}]
+                return None, None, [{'reason': 'MARKET_HALTED', 'rule_ids': ['D06']}]
             if phase in {'PRE_OPEN', 'INTRADAY_BREAK', 'CLOSED'}:
-                return [{'reason': 'OUTSIDE_SESSION', 'rule_ids': ['D06']}]
+                return None, None, [{'reason': 'OUTSIDE_SESSION', 'rule_ids': ['D06']}]
         if timing:
             if not self._in_session(frame, market):
-                return [{'reason': 'OUTSIDE_SESSION', 'rule_ids': ['D06']}]
+                return None, None, [{'reason': 'OUTSIDE_SESSION', 'rule_ids': ['D06']}]
             age_limit = Decimal(self._trade['max_quote_age_seconds']) * NS_PER_SECOND
             source = _utc(tick['native_time']).replace(microsecond=0)
             if (age_limit > 0 and delta_ns(timing.sample.utc, source) > age_limit) or (
                     market.get('quote_fresh_for_open') is False and market.get('quote_fresh_reason') == 'QUOTE_AGE'):
-                return [{'reason': 'QUOTE_AGE', 'rule_ids': ['D01']}]
-            throttle = timing.elapsed(row, 'entry_throttle')
-            cooldown = timing.elapsed(row, 'stop_cooldown')
-            stop = row.get('last_stop') or {}
-            stop_timer = timing.get(row, 'stop_cooldown')
+                return None, None, [{'reason': 'QUOTE_AGE', 'rule_ids': ['D01']}]
+            throttle = timing.elapsed(eval_row, 'entry_throttle')
+            cooldown = timing.elapsed(eval_row, 'stop_cooldown')
+            stop = eval_row.get('last_stop') or {}
+            stop_timer = timing.get(eval_row, 'stop_cooldown')
             market.update(entry_throttle_active=throttle is not None and throttle < NS_PER_SECOND,
                           stop_cooldown_active=(stop.get('until') is not None and (
                               cooldown < int(stop_timer['duration_ns']) if cooldown is not None else True)))
         if frame.get('feed_entry_blocked'):
-            return [{'reason': 'FEED_HEALTH_BLOCK', 'rule_ids': ['D01', 'I02']}]
+            return None, None, [{'reason': 'FEED_HEALTH_BLOCK', 'rule_ids': ['D01', 'I02']}]
         if not market.get('standalone_external_model') and (market['long_qty'] or market['short_qty'] or market.get('external_orders')):
-            return [{'reason': 'UNOWNED_POSITION', 'rule_ids': ['I01', 'I02']}]
+            return None, None, [{'reason': 'UNOWNED_POSITION', 'rule_ids': ['I01', 'I02']}]
         if 'quote_age_seconds' in market:
             age_limit = float(self._trade['max_quote_age_seconds'])
             if age_limit > 0 and market['quote_age_seconds'] > age_limit:
-                return [{'reason': 'QUOTE_AGE', 'rule_ids': ['D01']}]
+                return None, None, [{'reason': 'QUOTE_AGE', 'rule_ids': ['D01']}]
         if self._sdk_port is not None:
             opener = self._sdk_port.opening_limit
             auth_time = _utc(frame.get('authorization_time', frame['wall_time']))
@@ -1369,9 +1328,9 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 if accepts_all else opener(state, market, spec, auth_time)
             )
             if reason:
-                return [{'reason': reason, 'rule_ids': ['I02']}]
+                return None, None, [{'reason': reason, 'rule_ids': ['I02']}]
         if market.get('position_known') is False:
-            return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
+            return None, None, [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
         rows = tuple(state['symbols'].values())
         active = sum(not candidate['day_stop'] for candidate in rows)
         opened = sum(bool(candidate['position'] and candidate['position']['owned']) for candidate in rows)
@@ -1388,24 +1347,219 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             )
             opened = len(occupied - {market['contract_id']})
         sizes = {'active_symbols': max(1, active), 'open_symbols': opened}
-        decision = continuation_entry(row, frame, market, spec, self._trade, **sizes)
+        decision = continuation_entry(eval_row, frame, market, spec, self._trade, **sizes)
         if decision is not None:
-            row['continuation_attempted'] = True
-            rules = ['D05', 'D07']
-        else:
-            if tick['candle_id'] is None:
-                return [{'reason': 'MINUTE_BAR_UNAVAILABLE', 'rule_ids': ['D03']}]
-            allow_algo_split = False
-            if self._algo_supervisor is not None and self._algo_supervisor.active:
-                resolved_algo = self._algo_supervisor.config.resolve_for_contract(market['contract_id'])
-                allow_algo_split = bool(
-                    resolved_algo.enabled
-                    and (resolved_algo.algorithm == 'TWAP' or resolved_algo.max_child_qty is not None)
-                )
-            decision = ordinary_entry(
-                row, frame, market, spec, self._trade, allow_algo_split=allow_algo_split, **sizes,
+            return decision, ['D05', 'D07'], None
+        if tick['candle_id'] is None:
+            return None, None, [{'reason': 'MINUTE_BAR_UNAVAILABLE', 'rule_ids': ['D03']}]
+        allow_algo_split = False
+        if self._algo_supervisor is not None and self._algo_supervisor.active:
+            resolved_algo = self._algo_supervisor.config.resolve_for_contract(market['contract_id'])
+            allow_algo_split = bool(
+                resolved_algo.enabled
+                and (resolved_algo.algorithm == 'TWAP' or resolved_algo.max_child_qty is not None)
             )
-            rules = ['D01', 'D02', 'D04', 'D05', 'D06']
+        decision = ordinary_entry(
+            eval_row, frame, market, spec, self._trade, allow_algo_split=allow_algo_split, **sizes,
+        )
+        return decision, ['D01', 'D02', 'D04', 'D05', 'D06'], None
+
+    def _maybe_top_up_position(self, state, row, market, frame, spec, *, timing=None, all_markets=None):
+        """Top up an existing same-direction position when price is at a valid entry point."""
+        position = row.get('position')
+        if (
+            position is None
+            or not state.get('running')
+            or not (market.get('standalone_external_model') or getattr(self, '_standalone_convergence', False))
+        ):
+            return None
+        owned = int(position.get('owned') or 0)
+        if owned <= 0 or not position.get('entry_stopped'):
+            return None
+        if position.get('exit_target') is not None and int(position['exit_target']) < owned:
+            return None
+        if (
+            position.get('rollback_exit')
+            or position.get('calendar_exit')
+            or position.get('gap_exit')
+            or position.get('entry_slip_aborted')
+            or position.get('protected')
+            or int(position.get('half_stage') or 0) > 0
+            or 'close_request_at' in position
+        ):
+            return None
+        contract_id = market['contract_id']
+        if any(order['contract_id'] == contract_id and not execution_resolved(order)
+               for order in state['orders'].values()):
+            return None
+        ttl_until_raw = row.get('unconfirmed_open_ttl_cooldown_until_mono_ns')
+        if isinstance(ttl_until_raw, str) and ttl_until_raw.isdecimal():
+            if time.monotonic_ns() < int(ttl_until_raw):
+                return None
+            row.pop('unconfirmed_open_ttl_cooldown_until_mono_ns', None)
+            row.pop('unconfirmed_open_ttl_child_id', None)
+        opp_key = 'short' if position['direction'] == 'LONG' else 'long'
+        if (
+            market.get('external_active_orders')
+            or market.get('manual_force_close')
+            or int(market.get(f'{opp_key}_qty') or 0) > int(market.get(f'manual_{opp_key}', 0) or 0)
+        ):
+            return None
+        if row.get('day_stop') and row.get('day_stop_reason') != 'DAILY_TARGET_LIMIT':
+            return None
+        probe_row = copy.deepcopy(row)
+        probe_row['position'] = None
+        if probe_row.get('target_count', 0) > 0:
+            probe_row['target_count'] = probe_row['target_count'] - 1
+        if probe_row.get('day_stop') and probe_row.get('day_stop_reason') == 'DAILY_TARGET_LIMIT':
+            probe_row['day_stop'] = False
+        probe_market = dict(market)
+        decision, rules, blocked = self._evaluate_entry_signal(
+            state, probe_row, probe_market, frame, spec, timing=timing, all_markets=all_markets,
+        )
+        if blocked is not None or decision is None or 'target' not in decision:
+            return None
+        goal = decision['target']
+        if goal['direction'] != position['direction'] or int(goal['quantity']) <= owned:
+            return None
+        desired_qty = int(goal['quantity'])
+        avg_px = (
+            Decimal(position['entry_notional']) / Decimal(position['entry_filled'])
+            if position.get('entry_filled')
+            else Decimal(position['theory'])
+        )
+        if 'expiry_days_checked' in decision:
+            row['expiry_days_checked'] = decision['expiry_days_checked']
+        if 'consume' in decision:
+            row['last_signal_bar'] = decision['consume']
+        if decision.get('reason') == 'CONTINUATION_ENTRY':
+            row['continuation_attempted'] = True
+        row.update(last_order_ms=goal['order_ms'], last_order_direction=goal['direction'])
+        position.update(
+            quantity=desired_qty,
+            entry_filled=owned,
+            entry_notional=decimal_text(avg_px * owned),
+            exit_target=None,
+            entry_stopped=False,
+            preserve_open_on_stop=False,
+            mode=goal['mode'],
+            cap=goal['cap'],
+            order_ms=goal['order_ms'],
+            submitted_at=goal['submitted_at'],
+            context_at=goal['context_at'],
+            target_reason='ENTRY_POINT_TOP_UP',
+            target_revision=int(position.get('target_revision', 1)) + 1,
+            entry_slip_checked=True,
+            entry_slip_checked_qty=owned,
+            activated_in_boot=True,
+        )
+        position.pop('manual_close_mode', None)
+        position.pop('manual_close_started_at', None)
+        position.pop('exit_manual_takeover', None)
+        position.pop('price_context_expired', None)
+        if timing:
+            timing.arm(row, 'entry_throttle', contract_id, 1)
+            timing.arm(position, 'entry_confirm', position['id'], self._trade['entry_confirm_timeout'], strict=True)
+            if position['mode'] == 'PASSIVE':
+                timing.arm(position, 'passive_wait', position['id'], self._trade.get('passive_wait_seconds', '3'))
+            if position['mode'] != 'ACTIVE':
+                timing.arm(position, 'price_context', position['id'], 90, strict=True)
+        return [{
+            'reason': 'ENTRY_POINT_TOP_UP',
+            'direction': position['direction'],
+            'existing_owned': owned,
+            'target_quantity': desired_qty,
+            'add_quantity': desired_qty - owned,
+            'rule_ids': rules,
+        }]
+
+    def _evaluate_symbol(self, state, row, market, frame, spec, *, timing=None, all_markets=None):
+        position, tick = row['position'], market['tick']
+        if position is not None:
+            if (
+                not state['running']
+                and (state.get('auth_mode') == 'NOT_STARTED' or position.get('awaiting_start_arm'))
+            ):
+                return [{'reason': 'STARTUP_PROVED_AWAITING_START', 'rule_ids': ['D14']}]
+            pos_trade, pos_spec = self._trade, spec
+            if (timing and tick is not None and position['owned'] and (row.get('last_stop') or {}).get('until') is not None
+                    and (position.get('rollback_exit') or {}).get('reason') == 'STOP_LOSS'
+                    and self._in_session(frame, market)
+                    and self._controller.proves_position(state, position, market)):
+                # Recheck the stop while the original exit is still working, even on a cached quote.
+                # Only the cooldown is renewed. The exit target and its synchronization timer are separate.
+                _, triggers = protect(position | {'exit_target': None}, tick, pos_trade, pos_spec)
+                if any(trigger['reason'] == 'STOP_LOSS' for trigger in triggers):
+                    self._record_stop_cooldown(row, position, market, frame, timing)
+            if 'close_request_at' in position:
+                wait = self._synchronize_protection_exit(
+                    state, position, market, frame, pos_spec, timing=timing, trade=pos_trade)
+                if wait is not None:
+                    return [wait]
+            maintained = self._maintain_position(
+                row, position, market, frame, pos_spec,
+                timing=timing, trade=pos_trade, trading_day=state['trading_day'],
+            )
+            top_up = self._maybe_top_up_position(
+                state, row, market, frame, spec, timing=timing, all_markets=all_markets,
+            )
+            if top_up is not None:
+                return top_up
+            return maintained
+        if any(order['contract_id'] == market['contract_id'] and not execution_resolved(order)
+               and not order.get('convergence_order') for order in state['orders'].values()):
+            return [{'reason': 'UNRESOLVED_PRIOR_CHILD', 'rule_ids': ['I02']}]
+        ttl_until_raw = row.get('unconfirmed_open_ttl_cooldown_until_mono_ns')
+        if isinstance(ttl_until_raw, str) and ttl_until_raw.isdecimal():
+            if time.monotonic_ns() < int(ttl_until_raw):
+                return [{'reason': 'UNRESOLVED_PRIOR_CHILD', 'rule_ids': ['I02']}]
+            row.pop('unconfirmed_open_ttl_cooldown_until_mono_ns', None)
+            row.pop('unconfirmed_open_ttl_child_id', None)
+        if not state['running']:
+            return [{'reason': 'USER_STOPPED', 'rule_ids': ['D14']}]
+        existing_unproved_side = None
+        existing_unproved_qty = 0
+        if market.get('standalone_external_model'):
+            has_conv_pending = any(
+                o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not execution_resolved(o)
+                for o in state['orders'].values()
+            )
+            non_manual_long = max(0, int(market['long_qty']) - int(market.get('manual_long', 0)))
+            non_manual_short = max(0, int(market['short_qty']) - int(market.get('manual_short', 0)))
+            if (
+                market.get('external_active_orders')
+                or has_conv_pending
+                or market.get('manual_force_close')
+                or (non_manual_long > 0 and non_manual_short > 0)
+            ):
+                return [{'reason': 'CONVERGENCE_FLATTEN_PENDING', 'rule_ids': ['I01', 'I02']}]
+            if non_manual_long > 0:
+                existing_unproved_side, existing_unproved_qty = 'LONG', non_manual_long
+            elif non_manual_short > 0:
+                existing_unproved_side, existing_unproved_qty = 'SHORT', non_manual_short
+        if existing_unproved_side is not None:
+            probe_row = copy.deepcopy(row)
+            probe_market = dict(market)
+            decision, rules, blocked = self._evaluate_entry_signal(
+                state, probe_row, probe_market, frame, spec, timing=timing, all_markets=all_markets,
+            )
+            if (
+                blocked is not None
+                or decision is None
+                or 'target' not in decision
+                or decision['target']['direction'] != existing_unproved_side
+            ):
+                return [{'reason': 'CONVERGENCE_FLATTEN_PENDING', 'rule_ids': ['I01', 'I02']}]
+            if decision.get('reason') == 'CONTINUATION_ENTRY':
+                row['continuation_attempted'] = True
+        else:
+            decision, rules, blocked = self._evaluate_entry_signal(
+                state, row, market, frame, spec, timing=timing, all_markets=all_markets,
+            )
+            if blocked is not None:
+                return blocked
+            if decision.get('reason') == 'CONTINUATION_ENTRY':
+                row['continuation_attempted'] = True
         if 'expiry_days_checked' in decision:
             row['expiry_days_checked'] = decision['expiry_days_checked']
         if 'consume' in decision:
@@ -1424,25 +1578,51 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             if self._sdk_port is not None:
                 state['sdk_scope_targets'] = state.get('sdk_scope_targets', 0) + 1
             position_id = 'position-' + uuid4().hex
+            adopted_qty = 0
+            adopted_today = 0
+            adopted_hist = 0
+            if existing_unproved_side is not None and goal['direction'] == existing_unproved_side:
+                adopted_qty = min(existing_unproved_qty, int(goal['quantity']))
+                side_key = existing_unproved_side.lower()
+                if f'{side_key}_today' in market and market.get(f'{side_key}_today') is not None:
+                    raw_today = max(0, int(market[f'{side_key}_today']) - int(market.get(f'manual_{side_key}', 0)))
+                    non_manual_today = min(existing_unproved_qty, raw_today)
+                else:
+                    non_manual_today = existing_unproved_qty
+                adopted_today = min(adopted_qty, non_manual_today)
+                adopted_hist = max(0, adopted_qty - adopted_today)
             row['position'] = goal | {'id': position_id, 'target_id': 'target-' + uuid4().hex,
                                       'target_revision': 1, 'target_reason': decision['reason'],
                                       'target_fact_sequence': frame['sequence'],
-                                      'owned': 0, 'entry_filled': 0,
-                                      'entry_notional': '0', 'children': [], 'entry_stopped': False,
+                                      'owned': adopted_qty, 'entry_filled': adopted_qty,
+                                      'entry_notional': decimal_text(Decimal(str(goal['theory'])) * adopted_qty) if adopted_qty else '0',
+                                      'children': [], 'entry_stopped': adopted_qty >= int(goal['quantity']),
                                       'peak': '0', 'protected': False, 'half_stage': 0, 'exit_target': None,
                                       'open_day': state['trading_day'], 'fills': [],
                                       'entry_kind': decision['reason'], 'contract_id': market['contract_id'],
                                       'multiplier': market.get('multiplier')}
+            if adopted_qty:
+                row['position']['legacy_owned'] = adopted_today
+                if adopted_hist:
+                    row['position']['legacy_historical_owned'] = adopted_hist
+                row['position']['entry_slip_checked'] = True
+                row['position']['entry_slip_checked_qty'] = adopted_qty
+                row['position']['activated_in_boot'] = True
+                recovery = state.get('startup_recovery') or {}
+                if isinstance(recovery.get(market['contract_id']), dict):
+                    recovery[market['contract_id']]['locked_by_boot'] = True
+                    recovery[market['contract_id']]['lifecycle_state'] = 'ACTIVE_IN_BOOT'
             if self._sdk_port is not None:
                 row['position']['sdk_multiplier'] = market['multiplier']
             if timing:
                 position = row['position']
                 timing.arm(row, 'entry_throttle', market['contract_id'], 1)
-                timing.arm(position, 'entry_confirm', position['id'], self._trade['entry_confirm_timeout'], strict=True)
-                if position['mode'] == 'PASSIVE':
-                    timing.arm(position, 'passive_wait', position['id'], self._trade.get('passive_wait_seconds', '3'))
-                if position['mode'] != 'ACTIVE':
-                    timing.arm(position, 'price_context', position['id'], 90, strict=True)
+                if not position['entry_stopped']:
+                    timing.arm(position, 'entry_confirm', position['id'], self._trade['entry_confirm_timeout'], strict=True)
+                    if position['mode'] == 'PASSIVE':
+                        timing.arm(position, 'passive_wait', position['id'], self._trade.get('passive_wait_seconds', '3'))
+                    if position['mode'] != 'ACTIVE':
+                        timing.arm(position, 'price_context', position['id'], 90, strict=True)
         decisions = []
         if decision.pop('geometry_block', False):
             decisions.append({'reason': 'GEOMETRY_BLOCK', 'rule_ids': ['D02']})

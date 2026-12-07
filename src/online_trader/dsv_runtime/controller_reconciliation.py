@@ -438,7 +438,7 @@ class ControllerReconciliationMixin:
                 not matching or not self._allocate_reduce(state, position, order, fact, fill_day)):
             order['filled_qty'] += qty
             if matching and position is not None:
-                position['owned'] = max(0, int(position.get('owned') or 0) - qty)
+                self._reconcile_unallocated_reduce(state, position, order, fact, fill_day, qty)
                 position['consecutive_exit_rejections'] = 0
                 position.pop('exit_manual_takeover', None)
             self.journal.event('NATIVE_TRADE', fact)
@@ -492,14 +492,72 @@ class ControllerReconciliationMixin:
         position['owned'] -= qty
         return True
 
+    def _reconcile_unallocated_reduce(self, state, position, order, fact, fill_day, qty):
+        """Keep position['owned'] and position['fills']/position_buckets() aligned on fallback REDUCE fills."""
+        old_owned = int(position.get('owned') or 0)
+        new_owned = max(0, old_owned - qty)
+        position['owned'] = new_owned
+        contract = order['contract_id']
+        try:
+            buckets = self.position_buckets(state, position, contract)
+        except TraderError:
+            return
+        total_bucket_qty = sum(buckets.values())
+        excess = total_bucket_qty - new_owned
+        if excess <= 0:
+            return
+        effective_day = state['trading_day']
+        separated = contract.split('.')[0] in {'SHFE', 'INE'}
+        base_key = [order['native_trading_day'], fact['native_order_id'], fact['native_trade_id']]
+        if not separated:
+            deduct = min(excess, total_bucket_qty)
+            if deduct > 0:
+                self._position_fill(
+                    position,
+                    order | {'native_offset': 'CLOSE'},
+                    fact | {'quantity': deduct},
+                    effective_day,
+                    state_seq=state.get('sequence'),
+                    trade_key=base_key,
+                )
+            return
+        prefer_today = order.get('native_offset') in {'CLOSETODAY', 'CLOSE_TODAY'}
+        plan = (
+            (('today', 'CLOSETODAY'), ('historical', 'CLOSE'))
+            if prefer_today
+            else (('historical', 'CLOSE'), ('today', 'CLOSETODAY'))
+        )
+        remaining = excess
+        for bucket_name, offset_kind in plan:
+            avail = int(buckets.get(bucket_name) or 0)
+            take = min(remaining, avail)
+            if take <= 0:
+                continue
+            trade_key = base_key if take == excess else [*base_key, bucket_name]
+            self._position_fill(
+                position,
+                order | {'native_offset': offset_kind},
+                fact | {'quantity': take},
+                effective_day,
+                state_seq=state.get('sequence'),
+                trade_key=trade_key,
+            )
+            remaining -= take
+            if remaining <= 0:
+                break
+
     @staticmethod
-    def _position_fill(position, order, fact, fill_day, *, state_seq=None):
+    def _position_fill(position, order, fact, fill_day, *, state_seq=None, trade_key=None):
         seq = max(len(position['fills']) + 1, int(state_seq or 0))
         record = {
             'event_seq': seq, 'contract_id': order['contract_id'],
             'child_order_id': order['child_order_id'],
             'direction': position['direction'],
-            'trade_key': [order['native_trading_day'], fact['native_order_id'], fact['native_trade_id']],
+            'trade_key': (
+                list(trade_key)
+                if trade_key is not None
+                else [order['native_trading_day'], fact['native_order_id'], fact['native_trade_id']]
+            ),
             'trading_day': fill_day, 'quantity': fact['quantity'], 'price': fact['price'],
             'effect': order['effect'],
             'offset_kind': order['native_offset'],

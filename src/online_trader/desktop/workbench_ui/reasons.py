@@ -120,6 +120,7 @@ ENTRY_MESSAGES = {
     'EXTERNAL_POSITION_PRESENT': '存在未归属持仓',
     'CONVERGENCE_FLATTEN_PENDING': '正在将账号持仓与委托收敛至策略目标',
     'STARTUP_PROVED_AWAITING_START': '启动前已识别策略持仓，等待点击启动',
+    'ENTRY_POINT_TOP_UP': '满足开仓点位，按策略手数补齐持仓',
     'ENTRY_CONFIRM_TIMEOUT': '开仓委托确认超时，已停止继续开仓',
     'ADVERSE_SLIPPAGE': '开仓滑点过大，触发保护退出',
     'DATA_GAP_EXIT': '行情断流，触发保护退出',
