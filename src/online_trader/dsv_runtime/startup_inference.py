@@ -116,29 +116,6 @@ def _classify_trading_day_attribution(
     return attribution
 
 
-def _belongs_to_trading_day(
-    dt: datetime | None,
-    *,
-    item_trading_day: str | None,
-    trading_day: str,
-    parsed_windows: list[tuple[datetime, datetime]] | list[dict],
-    calendar=None,
-    contract_id: str = '',
-) -> bool:
-    """Return True if ``dt`` is confirmed to belong to ``trading_day``."""
-    return (
-        _classify_trading_day_attribution(
-            dt,
-            item_trading_day=item_trading_day,
-            trading_day=trading_day,
-            parsed_windows=parsed_windows,
-            calendar=calendar,
-            contract_id=contract_id,
-        )
-        == TRADE_ATTRIBUTION_CONFIRMED_TODAY
-    )
-
-
 def _parse_day_session_windows(raw_windows, calendar, contract_id: str, trading_day: str) -> list[tuple[datetime, datetime]]:
     """Return sorted UTC (open_dt, close_dt) tuples for ``trading_day``."""
     items = list(raw_windows or ())
@@ -477,7 +454,6 @@ def infer_startup_symbol_state(
     market: dict,
     today_trades: list[dict] | None = None,
     minute_bars: list[dict] | None = None,
-    has_prior_day_force_close: bool = True,
     session_windows: list[dict] | None = None,
     calendar=None,
     evidence: dict | None = None,

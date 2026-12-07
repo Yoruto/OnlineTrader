@@ -1740,7 +1740,6 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             code: {
                 'today_trades': [],
                 'minute_bars': [],
-                'has_prior_day_force_close': True,
                 'session_windows': [],
                 'evidence': {
                     'snapshot_complete': bool(snapshot_complete),
@@ -1770,8 +1769,6 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 calendar is not None and getattr(calendar, 'is_complete', True) is not False and bool(day_periods)
             )
             if day_periods:
-                facts[code]['has_prior_day_force_close'] = any(
-                    bool(p.get('force_close_at_end')) for p in day_periods)
                 facts[code]['session_windows'] = [
                     {
                         'trading_day': p.get('trading_day'),
@@ -1882,7 +1879,6 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 'trades': trade_sigs,
                 'minute_bars': payload['minute_bars'],
                 'session_windows': payload['session_windows'],
-                'has_prior_day_force_close': payload['has_prior_day_force_close'],
             })
         return facts
 

@@ -174,7 +174,6 @@ class RunnerPreviewMixin:
                 market=strategy_market,
                 today_trades=facts.get('today_trades'),
                 minute_bars=facts.get('minute_bars'),
-                has_prior_day_force_close=bool(facts.get('has_prior_day_force_close', True)),
                 session_windows=facts.get('session_windows'),
                 calendar=calendar,
                 evidence=facts.get('evidence'),
