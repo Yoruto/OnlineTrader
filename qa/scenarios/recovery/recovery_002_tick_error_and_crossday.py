@@ -56,16 +56,20 @@ def run(work_dir: Path) -> dict[str, object]:
         r_day2 = scenario.step({"wall_time": f"{next_day}T01:10:00Z", "last": "1061", "bid1": "1060", "ask1": "1061", "candle_id": "bar-day2"})
         if int(r_day2.broker_snapshot["positions"]["long_historical"]) != 5:
             raise AssertionError(f"Expected long_historical=5 after rollover, got {r_day2.broker_snapshot['positions']}")
-        assert_positions(broker_snapshot=r_day2.broker_snapshot, workbench_view=r_day2.workbench, long_qty=5)
+        if int(r_day2.broker_snapshot["positions"]["long_qty"]) != 5:
+            raise AssertionError(f"Expected broker long_qty=5 after rollover, got {r_day2.broker_snapshot['positions']}")
+        # Standalone resets Day-1 strategy ownership on rollover (CROSS_DAY_RESIDUAL_POSITION_RESET) and stays NOT_STARTED.
+        day2_owned = int((r_day2.workbench.get("current_responsibility") or {}).get("owned_quantity", 0))
+        if day2_owned != 0:
+            raise AssertionError(f"Expected Workbench owned_quantity=0 after rollover reset, got {day2_owned}")
 
-        # 5. Inject PERSISTENT_DISARM -> must disarm & write NEEDS_REVIEW status
-        ev_persist = scenario.inject_step_error("E_DSV_NATIVE_FACT")
-        diag2 = ev_persist["diagnostics"]
-        if diag2["error_category"] != "PERSISTENT_DISARM" or diag2["authority_effect"] != "DISARMED_RECOVERY_REQUIRED":
-            raise AssertionError(f"Expected PERSISTENT_DISARM + DISARMED_RECOVERY_REQUIRED, got {diag2}")
-        status_file = scenario.process.runtime_root / "target-owner-status.json"
-        status_json = json.loads(status_file.read_text(encoding="utf-8"))
-        if status_json.get("phase") != "NEEDS_REVIEW" or status_json.get("entry_authority") != "DISARMED":
-            raise AssertionError(f"Unexpected target-owner-status.json after persistent error: {status_json}")
+        # 5. Standalone non-blocking principle: E_DSV_NATIVE_FACT is classified TRANSIENT_DISCONNECT (no persistent disarm).
+        ev_non_storage = scenario.inject_step_error("E_DSV_NATIVE_FACT")
+        diag2 = ev_non_storage["diagnostics"]
+        if diag2["error_category"] != "TRANSIENT_DISCONNECT":
+            raise AssertionError(f"Expected TRANSIENT_DISCONNECT for E_DSV_NATIVE_FACT in Standalone, got {diag2}")
+        assert_entry_authority(r_day2.workbench, "DISARMED")
+        if r_day2.outbound_events:
+            raise AssertionError(f"NOT_STARTED iron law violation on rollover: {r_day2.outbound_events}")
 
         return scenario.finish(passed=True)

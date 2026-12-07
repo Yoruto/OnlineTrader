@@ -10,7 +10,7 @@ from threading import Event, Thread
 import time
 
 from online_trader.errors import TraderError
-from online_trader.runtime.market_monitor import append_latency
+from online_trader.runtime.market_latency import append_latency
 
 
 _SUMMARY_INTERVAL_NS = 1_000_000_000

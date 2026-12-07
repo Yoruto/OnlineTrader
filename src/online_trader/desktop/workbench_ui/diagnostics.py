@@ -238,7 +238,7 @@ class DiagnosticsPanel:
             if Path(target).suffix.lower() == '.txt':
                 payload = ('\n'.join(lines) + '\n').encode('utf-8')
             else:
-                from online_trader.reconciliation_export import tabular_workbook
+                from online_trader.runtime.xlsx import tabular_workbook
 
                 rows = [('序号', '时间', '类型', '内容')]
                 for index, line in enumerate(lines, 1):

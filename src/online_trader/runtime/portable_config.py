@@ -12,7 +12,6 @@ from online_trader.configuration.repository import (
 from online_trader.contracts.codec import canonical_bytes, content_hash, strict_loads
 from online_trader.domain.values import identifier
 from online_trader.errors import TraderError
-from online_trader.ledger.store import Ledger
 from online_trader.runtime.instance import AccountLock
 
 
@@ -227,17 +226,6 @@ class PortableAccountStore(AccountStore):
         if not path.is_relative_to(self.directory):
             raise TraderError('E_RUNTIME_CONFIG', 'The execution ledger must resolve inside the runtime directory')
         return path
-
-    def initialize_session_ledger(self, row, lease, path):
-        """Create a fresh process-owned execution store for this Runtime boot."""
-        if not lease.matches(row['account_key']):
-            raise TraderError('E_INSTANCE_LOCK', 'The original account lock is required to open its ledger')
-        target = Path(path).resolve()
-        if target.name != 'ledger.db' or target.exists():
-            raise TraderError('E_STORAGE', 'The Runtime session ledger must be a new ledger.db')
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with Ledger(target, row['account_key'], environment=row['environment'], broker_identity=row['provider']):
-            pass
 
     def effective_profile(self, row, default):
         """Configuration files, never a prior execution database, define the next boot."""

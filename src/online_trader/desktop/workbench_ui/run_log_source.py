@@ -4,6 +4,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+import re
 import time
 from typing import NamedTuple
 
@@ -26,7 +27,22 @@ from online_trader.desktop.workbench_ui.reasons import (
     OWNER_RECOVERY_MESSAGES,
     format_reason_text,
 )
-from online_trader.runtime.comparison import dsv_log_category
+def dsv_log_category(message: str) -> str | None:
+    if any(tag in message for tag in ('[错误]', '[风控]', '[警告]')):
+        return 'error'
+    if '[手动' in message:
+        return 'manual'
+    if '[半仓]' in message:
+        return 'half'
+    if '[平仓]' in message:
+        if re.search(r'单笔\s*[:：]\s*\+', message):
+            return 'close_win'
+        if re.search(r'单笔\s*[:：]\s*-', message):
+            return 'close_loss'
+        return 'close'
+    if '[自动]' in message:
+        return 'auto'
+    return None
 
 
 LOG_TAGS = {

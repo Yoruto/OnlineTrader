@@ -6,13 +6,12 @@ import sys
 import uuid
 from PySide6.QtCore import QEvent, QItemSelectionModel, QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QLabel, QLineEdit, QPushButton, QTableWidget,
+    QApplication, QCheckBox, QLabel, QLineEdit, QMainWindow, QPushButton, QTableWidget,
     QTableWidgetItem, QInputDialog, QFileDialog, QMessageBox,
 )
 
 from online_trader.accounts import AccountStore
 from online_trader.configuration.dsv import DsvProfile
-from online_trader.desktop.app import StatusWindow
 from online_trader.desktop.dingtalk import WorkbenchDingTalk
 from online_trader.desktop.notifications import WorkbenchSounds
 from online_trader.desktop.preferences import workbench_preferences
@@ -85,11 +84,36 @@ def display_cell(key,value):
     return DISPLAY.get(str(value),str(value))
 
 
-class WorkbenchWindow(StatusWindow):
+class WorkbenchWindow(QMainWindow):
     def __init__(self,pipe_name,*,store=None,account_id=None,client_factory=StatusClient,paired_launcher=None,
                  dsv_config=None, use_desktop_dsv=False, autostart=False, notification=None, runtime_view=False,
                  update_root=None, update_restart=None, runtime_root=None, runtime_account=None):
-        super().__init__(pipe_name,client_factory=client_factory)
+        super().__init__()
+        self.pipe_name, self._factory = pipe_name, client_factory
+        self._worker = None
+        self._closing = False
+        self._stale = True
+        self.connection_label = QLabel('未刷新 · 当前状态未知', self)
+        self.account_label = QLabel('账户：未知', self)
+        self.kernel_label = QLabel('内核：未知 · 新仓权限：未知', self)
+        self.funds_label = QLabel('权益：未知 · 可用：未知 · 保证金：未知 · 费用：未知', self)
+        self.notice_label = QLabel('OnlineTrader 交易工作台；关闭窗口不停止后台运行或删除持仓保护。', self)
+        self.notice_label.setWordWrap(True)
+        self.cycles = QTableWidget(0, 7, self)
+        self.cycles.setHorizontalHeaderLabels(['合约', '方向', '周期', '剩余手数', '退出目标', '保护', '数据/持久状态'])
+        self.cycles.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.cycles.horizontalHeader().setStretchLastSection(True)
+        self.refresh_button = QPushButton('刷新状态', self)
+        self.pause_button = QPushButton('停止策略 (F6)', self)
+        self.settings_button = QPushButton('DSV参数', self)
+        self.reports_button = QPushButton('盈亏报表', self)
+        self._settings_dialog = None
+        self._reports_window = None
+        self._account_key = None
+        self.refresh_button.clicked.connect(self.refresh)
+        self.pause_button.clicked.connect(self.pause_entries)
+        self.settings_button.clicked.connect(self.open_settings)
+        self.reports_button.clicked.connect(self.open_reports)
         self._maintenance = WorkbenchMaintenanceCoordinator(self)
         self._commands = WorkbenchCommandsCoordinator(self)
         self._bridge = WorkbenchRuntimeBridge(self)
@@ -212,7 +236,6 @@ class WorkbenchWindow(StatusWindow):
             ('flatten','平仓后停开',self.flatten),('cancel','撤所选自有单',self.cancel_selected),
             ('cancel_entries','撤自有开仓单',self.cancel_entries),('buy','手动开多',lambda:self.manual_open('LONG')),
             ('sell','手动开空',lambda:self.manual_open('SHORT')),('reconcile','请求完整核对',self.reconcile),
-            ('resolve_cross_day','处置跨日异常委托',self.resolve_cross_day_orders),
             ('receipt','查询上次回执',self.receipt),('adopt','核对并调整所选持仓',self.adopt_selected),
             ('lot_review','核对等量换仓',lambda:self.adopt_selected(lot_review=True)),
             ('cancel_account','账户全部撤单',self.cancel_account),('historical_orders','回补历史原单',self.import_historical_orders),
@@ -223,7 +246,6 @@ class WorkbenchWindow(StatusWindow):
             button=QPushButton(text)
             button.clicked.connect(callback)
             self.command_buttons[name]=button
-        self.command_buttons['resolve_cross_day'].hide()
         if paired_launcher:
             self.setWindowTitle('OnlineTrader · SimNow 交易工作台')
         self.pause_button.setText('停止策略 (F6)')
@@ -307,18 +329,6 @@ class WorkbenchWindow(StatusWindow):
         )
         for name in ('close', 'flatten', 'cancel', 'cancel_entries', 'reconcile'):
             self.command_buttons[name].setEnabled(owner_controls)
-        is_standalone_mode = bool(
-            self.view is not None
-            and (self.view.get('connection') or {}).get('execution_mode') == 'STANDALONE'
-        )
-        has_cross_day = bool(
-            self.view is not None
-            and not is_standalone_mode
-            and (self.view.get('connection') or {}).get('cross_day_manual_review')
-        )
-        resolve_button = self.command_buttons['resolve_cross_day']
-        resolve_button.setVisible(has_cross_day)
-        resolve_button.setEnabled(owner_controls and has_cross_day)
         self.command_buttons['arm'].setEnabled(not self._startup_in_progress and ((enabled and self.view['entry_authority']!='ARMED'
             and not self.view['configuration'].get('stop_cancel_pending')
             and not self.view['configuration'].get('strategy_stop_requested')) or
@@ -346,7 +356,6 @@ class WorkbenchWindow(StatusWindow):
                 'buy': 'MANUAL_OPEN',
                 'sell': 'MANUAL_OPEN',
                 'reconcile': 'REQUEST_RECONCILIATION',
-                'resolve_cross_day': 'REQUEST_RECONCILIATION',
                 'adopt': 'ADOPT_EXTERNAL_POSITION',
                 'lot_review': 'ADOPT_EXTERNAL_POSITION',
                 'cancel_account': 'CANCEL_NATIVE_ACCOUNT',
@@ -368,10 +377,56 @@ class WorkbenchWindow(StatusWindow):
             )
 
     def _apply_status_snapshot_result(self, payload):
-        super()._result(payload)
+        if self._closing:
+            return
+        if payload['action'] == 'pause':
+            receipt = payload['value']
+            self._stale = True
+            self.connection_label.setText('控制请求已返回；请刷新当前状态')
+            stage = receipt['status']
+            self.notice_label.setText(f'暂停新开仓回执：{stage}。持仓保护继续；请求回执不代表成交。')
+            return
+        records = payload['value']['records']
+        account = next(record for record in records if record['record_type'] == 'ACCOUNT')
+        self._account_key = account['record_id']
+        self._stale = False
+        metadata = payload['metadata'] or {}
+        self.connection_label.setText(f"已取得完整状态快照 · {metadata.get('received_at_utc', '本次刷新')}")
+        self.account_label.setText(f"账户：{account['record_id']} · 启动：{metadata.get('kernel_boot_id', '未知')}")
+        self.kernel_label.setText(f"内核：{account['kernel_state']} · 新仓权限：{account['entry_authority']}")
+        known = account['funds_quality'] != 'UNKNOWN'
+
+        def money(key):
+            value = account[key] if known else None
+            return '未知' if value is None else str(value) + ('（估算）' if account['funds_quality'] == 'ESTIMATED' else '')
+
+        self.funds_label.setText(
+            f"权益：{money('equity')} · 可用：{money('available')} · 保证金：{money('margin')} · 费用：{money('fees')}",
+        )
+        cycles = [record for record in records if record['record_type'] == 'CYCLE']
+        self.cycles.setRowCount(len(cycles))
+        for row, record in enumerate(cycles):
+            values = [
+                record['contract_id'],
+                record['direction'],
+                record['cycle_state'],
+                str(record['remaining_quantity']),
+                '尚无目标' if record['target_remaining_quantity'] is None else str(record['target_remaining_quantity']),
+                record['protection_mode'],
+                record['protection_quality'] + ' / ' + record['protection_persistence'],
+            ]
+            for column, value in enumerate(values):
+                self.cycles.setItem(row, column, QTableWidgetItem(value))
 
     def _complete_status_worker(self):
-        super()._finished()
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.deleteLater()
+        if self._closing:
+            QTimer.singleShot(0, self.close)
+        else:
+            self.refresh_button.setEnabled(True)
+            self.pause_button.setEnabled(True)
 
     def _start_job(self, action, args=None):
         self._bridge.start_job(action, args)
@@ -715,9 +770,6 @@ class WorkbenchWindow(StatusWindow):
     def reconcile(self):
         self._commands.reconcile()
 
-    def resolve_cross_day_orders(self):
-        self._commands.resolve_cross_day_orders()
-
     def dispose_startup_pending(self):
         self._commands.dispose_startup_pending()
 
@@ -946,7 +998,7 @@ class WorkbenchWindow(StatusWindow):
         return self._maintenance.reattach_runtime(account=account)
 
     def _open_status_reports(self) -> None:
-        super().open_reports()
+        self.notice_label.setText('请通过 Standalone Runtime 工作台查看账户历史报表。')
 
     def attach_selected(self):
         self._session_tools.attach_selected()
@@ -1012,7 +1064,8 @@ class WorkbenchWindow(StatusWindow):
     def current_start_profile(self):
         return self.dashboard.parameters.checked_start_profile()
 
-    def _result(self,result):super()._result(result)
+    def _result(self, result):
+        self._apply_status_snapshot_result(result)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -1093,7 +1146,13 @@ class WorkbenchWindow(StatusWindow):
         if self._reports_window is not None:
             self._reports_window.close()
         self._finalize_diagnostic_sink(clean_shutdown=True)
-        super().closeEvent(event)
+        if self._worker is not None:
+            self._closing = True
+            self._worker.requestInterruption()
+            self.hide()
+            event.ignore()
+            return
+        event.accept()
 
     def _finalize_diagnostic_sink(self, *, clean_shutdown=False):
         """Flush and release the optional Workbench evidence sink idempotently."""

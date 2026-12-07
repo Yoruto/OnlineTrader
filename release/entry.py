@@ -17,9 +17,6 @@ def console_main(argv):
             return 0 if argv[1:] == [__version__] and version('tqsdk') == SDK_VERSION else 2
         except PackageNotFoundError:
             return 2
-    if argv[:1] == ['--strategy-worker']:
-        from online_trader.strategy.worker import main
-        return main(argv[1:])
     if argv[:1] == ['--ctp-md-worker']:
         from online_trader.gateway.ctp_worker import main
         return main()

@@ -28,6 +28,9 @@ def offline_smoke():
     window.resize(640, 480)
     window.winId()
     app.processEvents()
+    window.close()
+    window.deleteLater()
+    app.processEvents()
     return 0
 
 

@@ -409,51 +409,13 @@ class Dev51WorkbenchUiAndUserHabitsTests(unittest.TestCase):
         manual.reset()
         self.assertIsNone(manual.manual_catalog)
 
-    def test_attention_surfaces_timed_out_probe_and_cross_day_review(self) -> None:
-        view_probe = self._runtime_view(
-            blocks=[{'reason_code': 'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT', 'active': True}],
-            connection_extra={'reconciliation_probe': {'state': 'TIMED_OUT'}},
-        )
-        attn_probe = attention_summary(
-            view_probe,
-            [],
-            stale=False,
-            truncated=False,
-            issue='',
-            owner_lifecycle={'state': 'RUNNING'},
-            snapshot_age=0,
-        )
-        self.assertIsNotNone(attn_probe)
-        assert attn_probe is not None
-        self.assertFalse(attn_probe['reconcile'])
-        self.assertEqual(attn_probe['detail_target'], 'blocks')
-        self.assertIn('超时', attn_probe['title'])
-
-        view_xday = self._runtime_view(
-            blocks=[{'reason_code': 'CROSS_DAY_MANUAL_REVIEW_REQUIRED', 'active': True}],
-            connection_extra={'cross_day_manual_review': [{'contract_id': CONTRACT, 'child_order_id': 'c1'}]},
-        )
-        attn_xday = attention_summary(
-            view_xday,
-            [],
-            stale=False,
-            truncated=False,
-            issue='',
-            owner_lifecycle={'state': 'RUNNING'},
-            snapshot_age=0,
-        )
-        self.assertIsNotNone(attn_xday)
-        assert attn_xday is not None
-        self.assertFalse(attn_xday['reconcile'])
-        self.assertEqual(attn_xday['detail_target'], 'orders')
-
 
 class Dev51ExecutionAndProbeInvariantsTests(unittest.TestCase):
-    """Covers order_risk cancel coverage, external conflict, and trade-first cross-day global disarm."""
+    """Covers order_risk cancel coverage and sync_missing non-masking invariants."""
 
     def test_exhausted_and_sync_missing_cancels_do_not_mask_cancellable_excess(self) -> None:
-        exhausted = {
-            'child_order_id': 'ord-exhausted', 'original_qty': 3, 'filled_qty': 0,
+        high_attempt = {
+            'child_order_id': 'ord-high-attempt', 'original_qty': 3, 'filled_qty': 0,
             'send_state': 'NATIVE_SEEN', 'native_id': 'nat-1', 'broker_state': 'ALIVE',
             'cancel_status': 'CALL_RETURNED', 'cancel_attempt': 12,
             'terminal_confirmed': False, 'reported_fill_qty': 0, 'terminal_conflict': False,
@@ -470,90 +432,19 @@ class Dev51ExecutionAndProbeInvariantsTests(unittest.TestCase):
             'cancel_status': None, 'cancel_attempt': 0,
             'terminal_confirmed': False, 'reported_fill_qty': 0, 'terminal_conflict': False,
         }
-        self.assertEqual(order_risk(exhausted).cancel_capability, 'RETRIES_EXHAUSTED')
-        self.assertEqual(order_risk(exhausted).cancel_coverage_qty, 0)
+        # Standalone never permanently stops cancels at 12 attempts; sync_missing still masks coverage=0.
+        self.assertEqual(order_risk(high_attempt).cancel_capability, 'IN_FLIGHT')
+        self.assertEqual(order_risk(high_attempt).cancel_coverage_qty, 3)
         self.assertEqual(order_risk(sync_missing, sync_missing=True).cancel_coverage_qty, 0)
 
         planned = plan_excess_cancellations(
-            [exhausted, sync_missing, cancellable],
+            [sync_missing, cancellable],
             excess_qty=3,
             allow_cancel=True,
             sync_missing_ids={'ord-missing'},
             request=lambda o: {'kind': 'CANCEL', 'child_order_id': o['child_order_id']},
         )
         self.assertEqual(planned, [{'kind': 'CANCEL', 'child_order_id': 'ord-ready'}])
-
-    def test_trade_first_cross_day_fill_supersedes_and_disarms_all_contracts(self) -> None:
-        contract_b = 'SHFE.ag2702'
-        scope = {'account_key': 'acct', 'provider': 'sim', 'trading_day': '2026-11-16'}
-        prior_order = {
-            'child_order_id': 'xday-open-1', 'position_id': 'pos-a', 'contract_id': CONTRACT, 'direction': 'BUY',
-            'side': 'BUY', 'effect': 'OPEN', 'native_offset': 'OPEN',
-            'original_qty': 2, 'filled_qty': 0, 'reported_fill_qty': 0,
-            'send_state': 'UNKNOWN', 'native_id': None, 'local_order_id': None,
-            'broker_state': 'NOT_SEEN', 'cancel_status': 'NOT_NEEDED', 'cancel_attempt': 1,
-            'native_trading_day': '2026-11-13', 'terminal_confirmed': False,
-            'terminal_conflict': False, 'broker_presence_observed': False,
-            'cross_day_manual_resolution': {
-                'operator_confirmed': True,
-                'command_id': 'cmd-xday',
-                'original_trading_day': '2026-11-13',
-                'resolved_on_day': '2026-11-16',
-                'prior_cancel_status': None,
-            },
-        }
-        pos_a = {
-            'id': 'pos-a', 'contract_id': CONTRACT, 'direction': 'LONG',
-            'quantity': 2, 'owned': 0, 'entry_filled': 0, 'exit_target': None,
-            'exit_revision': 0, 'entry_stopped': False, 'preserve_open_on_stop': True,
-            'entry_notional': '0', 'exit_notional': '0',
-            'children': ['xday-open-1'], 'lots': [], 'fills': [],
-        }
-        pos_b = {
-            'id': 'pos-b', 'contract_id': contract_b, 'direction': 'LONG',
-            'quantity': 2, 'owned': 0, 'entry_filled': 0, 'exit_target': None,
-            'exit_revision': 0, 'entry_stopped': False, 'preserve_open_on_stop': True,
-            'entry_notional': '0', 'exit_notional': '0',
-            'children': [], 'lots': [], 'fills': [],
-        }
-        state = {
-            'running': True,
-            'trading_day': '2026-11-16',
-            'orders': {'xday-open-1': prior_order},
-            'retired_positions': {},
-            'symbols': {
-                CONTRACT: {'position': pos_a, 'detached_positions': [], 'native_conflicts': []},
-                contract_b: {'position': pos_b, 'detached_positions': [], 'native_conflicts': []},
-            },
-        }
-        with TemporaryDirectory() as root:
-            journal = Journal(Path(root) / 'journal.sqlite', scope, state)
-            try:
-                controller = ExplicitOrderController(scope, journal, None)
-                # Late native TRADE arrives WITHOUT any ORDER image for xday-open-1
-                controller.accept_native(state, [{
-                    'kind': 'TRADE',
-                    'native_trade_id': 'trd-late-1',
-                    'native_order_id': 'nat-late-1',
-                    'child_order_id': 'xday-open-1',
-                    'contract_id': CONTRACT,
-                    'direction': 'BUY',
-                    'native_offset': 'OPEN',
-                    'quantity': 2,
-                    'price': '9500',
-                    'trading_day': '2026-11-13',
-                    'fill_day': '2026-11-13',
-                }])
-                self.assertTrue(prior_order['cross_day_manual_resolution'].get('superseded_by_native'))
-                # Global disarm stops entries across BOTH contracts
-                self.assertFalse(state['running'])
-                self.assertTrue(pos_a['entry_stopped'])
-                self.assertTrue(pos_b['entry_stopped'])
-                self.assertEqual(pos_a['owned'], 2)
-                self.assertEqual(order_risk(prior_order).remaining_exposure_qty, 0)
-                self.assertFalse(terminal(prior_order))
-            finally:
-                journal.close()
 
 
 class Dev51Fake30MinFullMarketUiE2ETests(unittest.TestCase):

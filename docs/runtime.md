@@ -1,6 +1,6 @@
 # 交易运行时与执行合同
 
-本文定义 **Standalone Trading Runtime** 如何将策略目标与用户指令转化为持续可用且安全的柜台委托执行；第 9 节单列 Replacement / Legacy 对照路径保留的严格核对差异。
+本文定义唯一生产路径 **Standalone Trading Runtime** 如何将策略目标与用户指令转化为持续可用且安全的柜台委托执行。
 
 ---
 
@@ -8,8 +8,9 @@
 
 1. **交易持续可用原则（非阻塞交易）**：只要**账号数据正常、行情正常、策略正常**，系统就必须保持能够进行交易。无论出现什么核对或判断类问题（如无法核对持仓、无法判断委托等），都不能阻塞交易进行。
 2. **委托/订单/持仓二元归属原则**：所有委托、订单与持仓**只分为两类**——**本机记录的人工操作**与**非人工操作（无论是否由本机策略进行）**。在进行持仓收敛、撤单、平仓、预算核算与保护等处理时，只按照这两类进行区分与处理，不再额外拆分多套归属态。
+3. **`NOT_STARTED` 零自动交易铁律**：只要用户没有启动策略（冷启动或跨交易日换日后处于 `NOT_STARTED`），Runtime 只同步柜台事实、推算目标并预览，**严禁执行任何自动开仓、自动平仓或自动撤单**。
 
-Standalone 保留的**极简物理防线**包括：`DISARMED` 启动零自动开仓（仅保留经确认的跨交易日遗留非人工风险自动减仓与旧单撤销例外）、连接/重连实时柜台快照等待、交易所交易时段与新开仓 `QUOTE_AGE` 门禁、未确认子单 8 秒短时防重、交易所拒单退避，以及 `E_STORAGE` 存储损坏停机（旁路人工来源库异常不触发停机，按非人工降级并自动恢复）。
+Standalone 保留的**极简物理防线**包括：`NOT_STARTED` 零自动交易、连接/重连实时柜台快照等待、交易所交易时段与新开仓 `QUOTE_AGE` 门禁、未确认子单 8 秒短时防重（含 60 秒开仓冷却与 8 秒人工仓保护等待）、SHFE/INE 分桶不一致保护、交易所拒单退避，以及 `E_STORAGE` 存储损坏停机（旁路 `ManualOrderOrigins` 单日单次加载与尽力写入异常不触发停机）。
 
 ---
 
@@ -19,13 +20,12 @@ Standalone 保留的**极简物理防线**包括：`DISARMED` 启动零自动开
 2. **`commit-before-send`**：任何开仓、平仓或撤单在调用 SDK 发送前，必须先在临时 `Journal` 完成落盘提交。
 3. **未确认子单的 8 秒短超时防重与迟到重绑（`sdk_reconciliation.py` / `controller_reconciliation.py`）**：
    - 若 SDK 调用结果未知（`SEND_POSSIBLE` / `UNKNOWN`）或停留在 `CALL_RETURNED`，保留最大可能剩余占量防止短时间重复报单；
-   - 在 Standalone 下不再做无限期合约孤立或自动后台探测：若单调计时超过 `_STANDALONE_UNCONFIRMED_TTL_SECONDS = 8.0` 且当前实时柜台快照确认不存在该活动委托或对应成交，自动释放本地占量（`mode='STANDALONE_TTL_AUTO_RELEASE'`，记录 `LOCAL_ORDER_TTL_AUTO_RELEASED`），允许策略或人工继续交易；
-   - 若已释放子单后续收到迟到原生 `ORDER`/`TRADE` 回报，Standalone 允许自动重新绑定归属并按实时柜台事实继续管理，不抛矛盾错误锁死合约。
-   - 若用户在前端显式发起后台核对任务，仍复用单活线程状态机并在 `COMPLETED` 后自动回收至 `IDLE`。
-4. **撤单保留预占与周期恢复**：撤单请求、超时与重试期间保留原预占。超额撤单优先使用可撤子单（`ALIVE`、非 `sync_missing`、非 `SEND_POSSIBLE`）。停滞撤单按 5 秒间隔重试至 4 次（记录 `ORDER_CANCEL_TIMEOUT_EXHAUSTED`），之后每 120 秒持续执行恢复探测（Standalone 不再因累计次数或 `cancel_risk_blocked` 永久停撤）；遇 `E_DSV_MARKET_PHASE` 本地拒撤时回滚本次计数且不触发冷却。
+   - 使用单一 `_unconfirmed_first_seen` 缓存与 `_reconcile_unconfirmed_orders()`（无独立后台 Probe 状态机或第二套只读 SDK 连接）：当重连新快照或单调计时超过 `_STANDALONE_UNCONFIRMED_TTL_SECONDS = 8.0` 且当前实时柜台快照确认不存在该活动委托或对应成交时，经 `local_ttl_expiry` 释放本地占量（保留原始 `send_state`、绝不伪造 `DEFINITELY_NOT_SENT`）；OPEN 释放后启用 60 秒防重冷却，REDUCE 释放后若同向存在人工仓则启用 8 秒保护等待；
+   - 若已释放子单后续收到迟到原生 `ORDER`/`TRADE` 回报（含 `settle()` 之后），自动撤销 `local_ttl_expiry` 并重新绑定归属继续管理，不抛 `E_DSV_NATIVE_FACT` 锁死合约。
+4. **撤单保留预占与周期恢复**：撤单请求、超时与重试期间保留原预占。停滞撤单按 5 秒间隔重试至 4 次（记录 `ORDER_CANCEL_TIMEOUT_EXHAUSTED`），之后每 120 秒持续执行恢复探测（无累计 12 次永久停撤上限）；遇 `E_DSV_MARKET_PHASE` 本地拒撤时回滚本次计数且不触发冷却。
 5. **共享退出预算与实时分桶路由（`order_risk.py` / `target_execution.py` / `controller.py`）**：
    - 半仓止盈、固定止盈止损、移动止盈、收盘强平、手动平仓与收敛平仓共享账户、合约、方向和可平桶预算；
-   - Standalone 平仓路由直接以柜台实时持仓与今昨仓为准（`standalone_external_model=True`），不因内部批次重放不一致或今昨分桶不完整而锁死保护平仓；`SHFE`/`INE` 按今昨分桶路由，`DCE`/`CZCE`/`CFFEX`/`GFEX` 显式启用 `historical_first_on_combined=True`；
+   - Standalone 平仓路由直接以柜台实时持仓与今昨仓为准（`standalone_external_model=True`）；`SHFE`/`INE` 按今昨分桶路由（当日策略持仓优先 `CLOSETODAY`，当 `position_buckets_inconsistent=True` 时保守延后 `MISSING_TODAY_HIS_BUCKETS` 避免误发平今/平昨），`DCE`/`CZCE`/`CFFEX`/`GFEX` 显式启用 `historical_first_on_combined=True`；
    - 保护平仓与分离减仓**不再**因 `EXTERNAL_ORDER_PRICE_CONFLICT` 永久阻断；仅当本轮主动对交叉非人工挂单发起撤单时保留 1 轮 `CANCELLING_NON_STRATEGY_ORDERS` 等待，避免同轮触发交易所自成交拒单。
    - 新准备子单立即占用本轮额度，可独立证明的剩余额度按：**撤单 → 强平与止损 → 其他保护与人工平仓 → 账户收敛 → 普通开仓** 优先级分配。
 
@@ -37,9 +37,9 @@ Standalone 通过 `manual_inventory.py` 与 `dsv_storage/manual_origins.py` 将�
 
 | 场景 | Standalone 现行合同 |
 | --- | --- |
-| **启动未启用策略（`DISARMED`）** | 同步柜台事实、对配置合约执行 Plan B 推算目标、为有仓非配置合约设定目标 `0` 并在 Workbench 预览差异；**严禁普通开仓、追单或自动 ARM**；仅在确认跨交易日切换后，允许执行严格的 `risk_reduction_only` 跨日自动风险清理（撤销旧日活动委托、平掉已确认的跨日残余非人工昨仓），完成后保持 `DISARMED`。 |
-| **停开后仍有已授权责任** | 停止新开仓和主动账户收敛，继续处理既有保护目标和风险收缩撤单。 |
-| **启动策略后（`ARMED`）** | 逐合约按 Actual 与 Target 执行收敛；优先撤销不再需要的非人工挂单；按优先级分配退出与开仓额度。 |
+| **尚未启动策略（`NOT_STARTED` / `DISARMED`）** | 同步柜台事实、对配置合约执行 Plan B 推算目标、为有仓非配置合约设定目标 `0` 并在 Workbench 预览差异；**严禁任何自动开仓、自动平仓或自动撤单**（仅响应用户显式发起的人工操作）。 |
+| **用户停止策略后（`USER_STOPPED` / `DISARMED`）** | 停止新开仓与自动账户收敛（撤销残留自动收敛单），保留既有在手策略持仓的止损/止盈/强平保护退出。 |
+| **启动策略后（`TRADING` / `ARMED`）** | 逐合约通过单一 `_plan_side_close()` 统一执行 Actual → Target 收敛（含隔夜昨仓、非配置合约及外部多余仓）；优先撤销交叉非人工挂单；按优先级分配退出与开仓额度。 |
 | **非配置合约存在持仓** | `DsvSdkAdapter._capture_account_positions()` 统一抓取全账户持仓快照并复用于非配置合约订阅与收敛，策略目标为 `0`（保留本机当日人工仓），`ARMED` 后以激进限价平掉超额仓位。 |
 | **实际持仓与目标方向相反 / 同向多余** | 先撤销交叉非人工挂单并激进限价平清反向/多余持仓，再按策略规则维护目标方向。 |
 | **存在活动挂单与在途占量** | `target_execution.py` 统一核算 `Actual / Desired / Pending`；当某侧收敛差额归零但仍有在途收敛平仓单时立即提交撤单（`CANCELLING_EXCESS_CLOSE`）。 |
@@ -50,11 +50,10 @@ Standalone 通过 `manual_inventory.py` 与 `dsv_storage/manual_origins.py` 将�
 ## 3. 日内交易边界、Plan B 启动推算与跨交易日处理
 
 1. **日内定位与权威交易日**：现阶段仅支持日内交易，不延续上一交易日策略持仓与旧报单意图。交易日由权威交易日历与柜台事实确定，不以自然日 00:00 切分；同交易日凌晨重启不执行跨日清仓，也不重置当日成交次数与止损统计。
-2. **跨交易日自动清理与 `DISARMED` 自动风险减仓（`runner_protection.py` / `controller_convergence.py` / `controller_reconciliation.py`）**：
-   - 连续运行进入新交易日时，Standalone 对柜台完整快照中已不存在的上一交易日未决本机子单记录显式本地交易日过期事实（`cross_day_local_expiry`，记录 `CROSS_DAY_ORDER_AUTO_EXPIRED`），**保留原始 `send_state` / `broker_state` / `native_id` / `filled_qty` 而绝不伪造 `DEFINITELY_NOT_SENT` 或柜台 `CANCELLED`**；若柜台快照不完整则保留占量并自动重试；若迟到真实 `ORDER` / `TRADE` / 柜台存在性证据到达则自动重新绑定并重新激活跨日清理；
-   - 若新交易日柜台仍存在旧日活动委托（本机或非本机），在 `DISARMED` 下自动撤单并等待终态；
-   - 上一交易日残余非人工昨仓目标一律设为 `0`，由 `reconcile_stopped_convergence()` 在 `DISARMED` 下以严格 `risk_reduction_only` 模式于首个合法平仓时段自动平仓（遵循 `SHFE`/`INE` 今昨分桶、行情有效性与涨跌停退避，每合约独立处置、不阻塞正常合约、绝不产生 `OPEN`），全部清理完成后继续保持 `DISARMED`；
-   - Standalone 已移除跨日人工处置按钮、确认弹窗与 `RESOLVE_CROSS_DAY_ORDERS` 命令入口（自动恢复状态通过投影 `connection.cross_day_cleanup` 只读展示）；Replacement/Legacy 路径仍保留原 Scheme A 受限人工恢复合同。
+2. **跨交易日换日与零自动操作原则（`runner_protection.py` / `controller_reconciliation.py`）**：
+   - 连续运行进入新交易日时，`_roll_day()` 对柜台完整快照中已不存在的上一交易日未决本机子单记录显式本地交易日过期事实（`cross_day_local_expiry`，记录 `CROSS_DAY_ORDER_AUTO_EXPIRED`），保留原始 `send_state`/`broker_state`/`native_id`/`filled_qty` 绝不伪造 `DEFINITELY_NOT_SENT`；若迟到真实 `ORDER`/`TRADE` 到达则自动重新绑定；
+   - 重置上一交易日策略持仓记录并将 `auth_mode` 重置为 `NOT_STARTED`（`running=False`）；在用户显式点击启动策略前**不执行任何自动平仓或自动撤单**；用户点击启动后由统一收敛（`plan_convergence`）一并清理隔夜昨仓与非策略挂单。
+   - 已移除独立 `cross_day_cleanup` 自动平仓状态机、跨日人工处置按钮、确认弹窗与 `RESOLVE_CROSS_DAY_ORDERS` 命令入口。
 3. **Plan B 启动推算（`startup_inference.py` / `runner_preview.py`）**：
    - 通过唯一权威交易日历（`gateway/native_days.py`）与日历驱动覆盖的分钟 K 线（`sdk_adapter.py` 动态订阅当日完整跨度，移除 400 根截断）对配置合约做启动推算：
      - **`PROVED`**：完整证据下当日成交与 K 线信号匹配策略规则且未触发止损/全平/强平（或空仓基线），保留策略目标并建立均价/`peak`/`half_stage` 基线；进入本 boot 正常执行（`ACTIVE_IN_BOOT`）后不再被 Plan B 覆盖。
@@ -72,16 +71,16 @@ Runtime 按合约独立计算市场阶段与权限（`market_phase`、`can_open`
 - **策略限制与减仓分离**：`participate_auction=False` 与 `no_open_after_open` 仅约束普通策略开仓；进入连续交易后（含开盘首分钟）立即允许收敛平仓、保护平仓与手动平仓。
 - **集合竞价与非连续阶段**：开盘前、撮合期（开盘前最后 1 分钟）、盘中休市、停牌及收盘后禁止主动开/平仓（撮合期禁止撤单）；集合竞价申报期仅在允许时撤销多余开仓单。
 - **拒单与退避**：
-  - `E_DSV_MARKET_PHASE` / `BROKER_MARKET_PHASE` 不计入收敛失败次数，采用 `(5, 15, 30, 60)` 秒退避并支持 `awaiting_status_transition`；
-  - `TRANSIENT` 拒单按指数退避重试；Standalone 下保护退出与收敛平仓遇结构性拒单采用有界退避重试（30 秒），不永久锁死为 `EXIT_MANUAL_TAKEOVER_REQUIRED`。
+  - `OPEN` 阶段性柜台拒单标记 `open_only=True`，仅约束 `can_open` 而**绝不关闭** `can_close` 或 `can_cancel`；`E_DSV_MARKET_PHASE` / `BROKER_MARKET_PHASE` 不计入收敛失败次数，采用 `(5, 15, 30, 60)` 秒退避并支持 `awaiting_status_transition`；
+  - `TRANSIENT` 拒单按指数退避重试；保护退出与收敛平仓遇结构性拒单采用有界退避重试（分桶变化立即解锁），不永久锁死为 `EXIT_MANUAL_TAKEOVER_REQUIRED`。
 
 ---
 
 ## 5. 行情健康、新鲜度门禁、无效合约与双行情源
 
 - **行情健康状态机（`market_health.py`）**：
-  - Feed 级状态分为 `HEALTHY`、`DEGRADED`、`FEED_SUSPECTED_STALLED`、`RECONNECTING`、`RESYNCHRONIZING`、`CLOCK_UNCERTAIN`、`OWNER_STALLED`；其中 `FEED_ENTRY_BLOCKED_STATES` 包含 **`FEED_SUSPECTED_STALLED`、`RECONNECTING`、`RESYNCHRONIZING`、`OWNER_STALLED`** 4 项（已移除 `CLOCK_UNCERTAIN`），投影同步发布 `MARKET_FEED_<status>`；
-  - 单合约状态分为 `FRESH`、`STALE`、`QUIET`、`MARKET_CLOSED`、`WAITING_FIRST_QUOTE`、`INVALID_QUOTE`、`SESSION_MISMATCH`。
+  - Feed 级状态分为 `HEALTHY`、`DEGRADED`、`FEED_SUSPECTED_STALLED`、`RECONNECTING`、`RESYNCHRONIZING`、`CLOCK_UNCERTAIN`、`OWNER_STALLED`；其中 `FEED_ENTRY_BLOCKED_STATES` 仅包含 **`RECONNECTING`、`RESYNCHRONIZING`**（`FEED_SUSPECTED_STALLED`、`OWNER_STALLED`、`CLOCK_UNCERTAIN` 降级为监控告警不阻断交易），投影同步发布 `MARKET_FEED_<status>`；
+  - 单合约状态分为 `FRESH`、`STALE`、`QUIET`、`MARKET_CLOSED`、`WAITING_FIRST_QUOTE`、`INVALID_QUOTE`、`SESSION_MISMATCH`；无 NTP（`CLOCK_UNVERIFIED`）场景下 `QUOTE_LEADS_LOCAL_UTC` 视为可用（`FRESH`），不锁平仓或开仓。
 - **开仓新鲜度与 `QUOTE_AGE` 恢复**：
   - `DsvSession._quote_fresh_for_open()` 将时间戳完整性与 `max_quote_age_seconds` 解耦校验，**仅门禁新开仓**（返回 `QUOTE_AGE` / `FEED_HEALTH_BLOCK`），绝不阻断保护平仓或撤单；
   - 因 `QUOTE_REVISION_CHANGED`、`NATIVE_QUOTE_NOT_CURRENT` 或 `QUOTE_AGE` 暂缓的未发送开仓单不计入失败，保持 `AWAITING_FRESH_QUOTE` 并在收到更新鲜报价后自动重试。
@@ -122,13 +121,3 @@ Runtime 按合约独立计算市场阶段与权限（`market_phase`、`can_open`
   - `ControlServer.serve()` 按 `P0/P1/P2`（事实与时钟、风险保护、账户收敛与开仓）优先，随后有界入站命令受理（`25 ms` 预算）与 `P3` 低优控制面异步任务（`15 ms` 预算，如热新增合约元数据探测 `probe_added_contract_quotes` / `advance_pending_control_tasks`）；
   - `config_revision` 由 `DsvSession._state['config_revision']` 作为唯一领域权威；当前 boot 命令回执统一落盘临时 `Journal`，覆盖 `COMMAND` 至 `RUNTIME_COMMAND` 的崩溃恢复窗口；
   - `RuntimeLock` 仅负责 Owner 防双开，存活探测与防 PID 复用退出等待收敛至 `runtime-instance.json`（`runtime/instance_registry.py`，记录 `process_started_ns`/`boot_id`/`startup_phase`）+ `runtime/process_identity.py`（Win32 `GetProcessTimes` + `WaitForSingleObject`）；`ClockActivity` ACL 收紧为 `OW+BA+SY`（剔除 `AU`）；Named Pipe 由单一 `_PipeHandleOwner` 状态机与引用计数管理关闭。
-
----
-
-## 9. Replacement / Legacy 对照路径差异（保留的严格核对细则）
-
-为保证 DSV 冻结一致性对照与历史维护路径不被静默破坏，以下严格核对逻辑仍仅保留于 **Replacement candidate / Legacy** 路径（Standalone 模式默认跳过）：
-1. **无限期 `UNKNOWN` 占量与单活线程探测隔离**：未确认委托进入 `sync_pending_by_contract` 单合约隔离，由严格单活线程异步探测状态机（`IDLE`/`RUNNING`/`TIMED_OUT`/`COMPLETED`/`CLOSED`）核对，超时未退出时提示 `RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT`；主连接或探测一旦观测到柜台存在性即持久化 `broker_presence_observed` 永久否决同 boot 负向释放。
-2. **Scheme A 跨日受限人工恢复**：上一交易日未结异常委托不自动作废，标记 `CROSS_DAY_MANUAL_REVIEW_REQUIRED` 禁止常规核对；仅在无正向存在证据且持仓与批次账本完全一致时允许人工结案（结案与 trade-first 推翻均全局停开新仓）。
-3. **启动证据等待与分桶强证明**：证据不完整时保持 `STARTUP_EVIDENCE_PENDING` 单合约隔离（仅缺行情时 30 秒单调超时降级为 `MARKET_EVIDENCE_TIMEOUT`）；`POSITION_BUCKETS_INCOMPLETE` 与外部 `CLOSETODAY` 时间+日历证明缺失时保守阻塞对应分桶；存在反向外部挂单可能与保护平仓对敲时阻断并标记 `EXTERNAL_ORDER_PRICE_CONFLICT`。
-4. **时钟与日历严格 fail-closed**：`clock_unverified` 限制新开仓（保留 15 分钟既有持仓保护锚点），多合约交易日或日历不完整直接报 `E_DSV_SCOPE`。

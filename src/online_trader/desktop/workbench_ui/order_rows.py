@@ -75,6 +75,8 @@ def order_cells(item: OrderRow) -> list[str]:
     status = state.get(item.get('broker_state'), item.get('broker_state'))
     if item.get('terminal_conflict'):
         status = '事实冲突（需人工核对）'
+    elif isinstance(item.get('local_ttl_expiry'), dict) and not item['local_ttl_expiry'].get('superseded_by_native'):
+        status = '本地超时已释放'
     elif item.get('send_state') in {'UNKNOWN', 'SEND_POSSIBLE'}:
         status = '待核对（勿重复手动下单）'
     elif item.get('send_state') == 'DEFINITELY_NOT_SENT' and item.get('broker_state') in {None, 'NOT_SEEN'}:

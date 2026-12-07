@@ -13,9 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QTableWidget
 
 from online_trader.configuration.dsv import DsvProfile
-from online_trader.desktop.app import StatusWindow
 from online_trader.desktop.settings import SettingsDialog
-from online_trader.errors import TraderError
 
 
 ROOT = Path(__file__).parents[1]
@@ -136,36 +134,5 @@ class SettingsDesktopTests(unittest.TestCase):
                 self.dialog.import_dsv_button.click()
                 self.assertEqual(self.parameter("schedule.enabled"), "开启")
                 self.assertEqual(self.dialog.symbols_table.item(4, 1).text(), "SHFE.ag2702")
-
-    def test_status_window_opens_settings_without_creating_ipc_client(self):
-        calls = []
-        class Client:
-            def __init__(self, *_):
-                calls.append("created")
-                raise AssertionError("Parameter preview must not open IPC")
-        window = StatusWindow("unused-pipe", client_factory=Client)
-        try:
-            with patch("online_trader.desktop.settings._default_baseline", return_value=(self.profile, self.manifest)):
-                window.settings_button.click(); self.app.processEvents()
-            self.assertIsInstance(window._settings_dialog, SettingsDialog)
-            self.assertEqual(window._settings_dialog.profile.content_hash, self.profile.content_hash)
-            self.assertEqual(calls, [])
-        finally:
-            if window._settings_dialog is not None: window._settings_dialog.close()
-            window.close(); window.deleteLater(); self.app.processEvents()
-
-    def test_failed_baseline_load_keeps_status_console_without_invented_parameters(self):
-        window = StatusWindow("unused-pipe")
-        try:
-            with patch("online_trader.desktop.settings._default_baseline",
-                       side_effect=TraderError("E_CONFIG", "PRIVATE-INPUT")):
-                window.settings_button.click(); self.app.processEvents()
-            self.assertIsNone(window._settings_dialog)
-            self.assertIn("参数基准未通过校验", window.notice_label.text())
-            self.assertNotIn("PRIVATE-INPUT", window.notice_label.text())
-            self.assertTrue(window.refresh_button.isEnabled())
-        finally:
-            window.close(); window.deleteLater(); self.app.processEvents()
-
 
 if __name__ == "__main__": unittest.main()

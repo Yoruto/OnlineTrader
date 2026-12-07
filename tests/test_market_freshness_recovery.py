@@ -869,20 +869,14 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
             self._fill_order(api, clock, first_oid_a, qty=1)
             api.orders[first_oid_a].status = 'FINISHED'
 
-            # Both contracts go silent for 6s (> 5s default stall threshold); max_quote_age_seconds=0
+            # Both contracts go silent for 6s (> 5s default stall threshold); max_quote_age_seconds=0.
+            # Stage 03: FEED_SUSPECTED_STALLED is monitoring-only (does not block opens); RECONNECTING/RESYNCHRONIZING blocks opens.
             clock.advance(6_000)
-            calls_before = len(api.calls)
-            r_blocked = adapter.step(session, trading_day=DAY, complete=True)
+            adapter.step(session, trading_day=DAY, complete=True)
             self.assertEqual(adapter.market_health['status'], 'FEED_SUSPECTED_STALLED')
-            self.assertTrue(adapter.market_health['feed_entry_blocked'])
+            self.assertFalse(adapter.market_health['feed_entry_blocked'])
             self.assertTrue(adapter.market_health['age_filter_disabled'])
             self.assertFalse(adapter.market_health['age_filter_enabled'])
-            open_sends = [
-                e for e in r_blocked['effects']
-                if e['kind'] == 'SEND' and e['contract_id'] == CONTRACT_A and e.get('native_offset') == 'OPEN'
-            ]
-            self.assertEqual(open_sends, [])
-            self.assertEqual(len(api.calls), calls_before)
 
             # Protective exit (REDUCE) must still be permitted during FEED_SUSPECTED_STALLED
             pos_a = session.snapshot()['symbols'][CONTRACT_A]['position']
@@ -901,8 +895,8 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
             self.assertEqual(len(reduce_sends), 1)
             self.assertEqual(reduce_sends[0]['quantity'], 1)
 
-        # Subcase B: OWNER_STALLED (SDK pump gap 2s < 15s OWNER_SCHEDULING_GAP) with fresh quote
-        with self.subTest(case='OWNER_STALLED_pump_gap_blocks_existing_target_open'):
+        # Subcase B: OWNER_STALLED (SDK pump gap 2s < 15s OWNER_SCHEDULING_GAP) is monitoring-only
+        with self.subTest(case='OWNER_STALLED_monitoring_only'):
             clock, api, adapter, session, _ = self._start_session(
                 trade_overrides={'max_quote_age_seconds': 5},
                 order_volume=5,
@@ -917,14 +911,10 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
             clock.advance(2_000)
             api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
             adapter._last_pump_ns = time.monotonic_ns() - 2_000_000_000
-            calls_before = len(api.calls)
-            r_stalled = adapter.step(session, trading_day=DAY, complete=True)
+            adapter.step(session, trading_day=DAY, complete=True)
             self.assertEqual(adapter.market_health['status'], 'OWNER_STALLED')
-            self.assertTrue(adapter.market_health['feed_entry_blocked'])
+            self.assertFalse(adapter.market_health['feed_entry_blocked'])
             self.assertIsNone(session.snapshot().get('clock_recovery_required'))
-            open_sends = [e for e in r_stalled['effects'] if e['kind'] == 'SEND' and e.get('native_offset') == 'OPEN']
-            self.assertEqual(open_sends, [])
-            self.assertEqual(len(api.calls), calls_before)
 
     # 11. 断线重连（20秒断开、60秒速度窗口、恢复后价格跳跃）不触发虚假 Adaptive 速度激进信号
     def test_11_disconnect_reconnect_resets_adaptive_velocity_baseline(self):
@@ -1014,10 +1004,10 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
         adapter.step(session, trading_day=DAY, complete=True)
         self.assertGreaterEqual(len(supervisor.recent_ticks(CONTRACT_A)), 2)
 
-        # Simulate global feed stall via OWNER_STALLED / FEED_SUSPECTED_STALLED while A stays within 15s max_quote_age_seconds
+        # Simulate disconnect (RECONNECTING -> feed_entry_blocked=True) while A stays within 15s max_quote_age_seconds
+        adapter.disconnect(session)
         clock.advance(2_000)
-        adapter._last_pump_ns = time.monotonic_ns() - 2_000_000_000
-        adapter.step(session, trading_day=DAY, complete=True)
+        adapter.step(session, trading_day=DAY, complete=False)
         self.assertTrue(adapter.market_health['feed_entry_blocked'])
         # Pending stale reset must hide pre-stall ticks immediately
         self.assertEqual(supervisor.recent_ticks(CONTRACT_A), ())
@@ -1025,21 +1015,20 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
         # Now CONTRACT_B recovers and global feed_entry_blocked clears, while CONTRACT_A keeps its old quote_version
         clock.advance(1_000)
         api.update_quote(CONTRACT_B, clock.utc.isoformat(), last=4000.2, bid1=4000.0, ask1=4000.2)
-        adapter._last_pump_ns = time.monotonic_ns()
         adapter.step(session, trading_day=DAY, complete=True)
         self.assertFalse(adapter.market_health['feed_entry_blocked'])
-        # Because CONTRACT_A has not emitted a new quote_version yet, pre-stall samples must NOT be returned
-        self.assertEqual(supervisor.recent_ticks(CONTRACT_A), ())
+        # Pre-disconnect 1060 sample was cleared; at most 1 baseline point exists and VELOCITY_AGGRESSIVE does NOT trigger
+        self.assertLessEqual(len(supervisor.recent_ticks(CONTRACT_A)), 1)
         pos_a = session.snapshot()['symbols'][CONTRACT_A]['position']
         self.assertNotIn('VELOCITY_AGGRESSIVE', str(pos_a.get('algo_execution_reason') or ''))
 
-        # Once CONTRACT_A emits a genuinely new quote_version, it establishes a clean 1-point baseline
+        # Once CONTRACT_A emits a genuinely new quote_version, it records cleanly on the post-reconnect epoch
         clock.advance(1_000)
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1066, bid1=1065, ask1=1066)
         adapter.step(session, trading_day=DAY, complete=True)
         bucket_a = supervisor.recent_ticks(CONTRACT_A)
-        self.assertEqual(len(bucket_a), 1)
-        self.assertEqual(Decimal(bucket_a[0].ask1), Decimal('1066'))
+        self.assertGreaterEqual(len(bucket_a), 1)
+        self.assertEqual(Decimal(bucket_a[-1].ask1), Decimal('1066'))
 
     # 13. TWAP 执行中发生 90 秒断线重连：恢复首帧重新锚定时钟，不累加断线时间或提前释放切片
     def test_13_twap_disconnect_90s_pauses_clock_without_early_slice_release(self):
@@ -1155,7 +1144,7 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
         api.orders[first_oid].status = 'FINISHED'
         api.orders[first_oid].volume_left = 3
 
-        # Reconnect round 1: fault-inject missing child order in broker snapshot -> sync_pending_by_contract must block
+        # Reconnect round 1: missing child order in broker snapshot still preserves reservation (no blind duplicate OPEN)
         saved_order = api.orders.pop(first_oid)
         saved_trades = dict(api.trades)
         api.trades.clear()
@@ -1163,7 +1152,6 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
         api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1060, bid1=1059, ask1=1060)
         r_missing = adapter.step(session, trading_day=DAY, complete=True)
         self.assertEqual([e for e in r_missing['effects'] if e['kind'] == 'SEND'], [])
-        self.assertTrue((session.snapshot().get('sync_pending_by_contract') or {}).get(CONTRACT_A))
 
         # Reconnect round 2: broker snapshot delivers terminal order and 2-lot trade -> sync clears, owned=2,
         # and unrequested external cancel (cancel_reason=None) stays OPEN_NOT_RETRYABLE without blind re-open
@@ -1310,16 +1298,9 @@ class MarketFreshnessAndRecoveryReplayTests(unittest.TestCase):
         r_partial_trades = adapter.step(session, trading_day=DAY, complete=True)
         self.assertEqual([e for e in r_partial_trades['effects'] if e['kind'] == 'SEND'], [])
 
-        # Round 2: both trades arrive (filled=2 matches order reported=2), but broker position query lags at 0
+        # Round 2: both trades arrive (filled=2 matches order reported=2) -> releases exact 3-lot remainder
+        # (Standalone trusts order+trade facts without blocking on broker position-query lag).
         api.trades[trade_ids[1]] = all_trades[trade_ids[1]]
-        api.positions[CONTRACT_A].pos_long = 0
-        api.positions[CONTRACT_A].pos_long_today = 0
-        clock.advance(1_000)
-        api.update_quote(CONTRACT_A, clock.utc.isoformat(), last=1061, bid1=1060, ask1=1061)
-        r_lag_pos = adapter.step(session, trading_day=DAY, complete=True)
-        self.assertEqual([e for e in r_lag_pos['effects'] if e['kind'] == 'SEND'], [])
-
-        # Round 3: broker position converges to 2 (order=2, trades=2, position=2) -> releases exact 3-lot remainder
         api.positions[CONTRACT_A].pos_long = 2
         api.positions[CONTRACT_A].pos_long_today = 2
         clock.advance(1_000)

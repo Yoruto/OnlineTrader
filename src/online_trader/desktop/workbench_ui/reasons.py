@@ -3,7 +3,63 @@
 import re
 
 from online_trader.desktop.workbench_ui.market_status import CONVERGENCE_WAIT_MESSAGES, QUOTE_TIME_MESSAGES
-from online_trader.runtime.strategy_log import BLOCK_MESSAGES, ENTRY_FILTERS
+
+
+BLOCK_MESSAGES = {
+    'ENTRY_AUTHORITY_DISARMED': '尚未启用策略开仓',
+    'ENTRY_RESUME_MARKET_PATH': '重连后等待连续实时行情及日内区间',
+    'ENTRY_RESUME_NATIVE_QUOTE': '重连后等待当前盘次的有效原生报价',
+    'ENTRY_RESUME_QUOTE_AGE_POLICY': '重连报价年龄超过开仓配置值',
+    'ENTRY_RESUME_ACCOUNT_SYNC': '重连后等待柜台状态核清及原权限恢复',
+    'RECONCILIATION_REQUIRED': '等待柜台委托和持仓核对',
+    'CONTROL_BARRIER': '操作或维护限制新增',
+    'STRATEGY_EPOCH_REVOKED': '策略运行身份失效',
+    'SCHEDULE_CURRENT_SESSION_UNPROVEN': '当前交易时段待核实',
+    'OWNED_EXPOSURE_EXISTS': '当前品种已有仓位或未结开仓单',
+    'ACCOUNT_VALUES_UNKNOWN': '账户资金字段缺失',
+    'PRICE_LIMITS_UNKNOWN': '涨跌停价格缺失',
+    'MARKET_PATH_INCOMPLETE': '当前盘段行情路径不完整',
+    'CANDLE_OPPORTUNITY_CONSUMED': '当前分钟机会已使用',
+    'QUOTE_NOT_TICK_ALIGNED': '报价未对齐最小变动价位',
+    'LEGACY_MINUTE_CONSUMPTION_UNPROVED': '旧记录的分钟消费来源待核实，等待下一根实时分钟',
+    'ENTRY_RECHECK_QUOTE_MISSING': '复核时缺少最新行情',
+    'ENTRY_RECHECK_ACCOUNT_CHANGED': '复核时账户数据版本已变化',
+    'ENTRY_RECHECK_QUOTE_STALE': '复核时行情已过期',
+    'ENTRY_RECHECK_CONFIGURATION_CHANGED': '复核时策略配置已变化',
+    'ENTRY_RECHECK_SESSION_CHANGED': '复核时交易时段已变化',
+    'ENTRY_RECHECK_PATH_INCOMPLETE': '复核时行情路径不完整',
+    'ENTRY_RECHECK_INSTRUMENT_CHANGED': '复核时合约乘数或最小价位已变化',
+    'ENTRY_RECHECK_CANDIDATE_CHANGED': '复核时原策略信号已变化',
+    'ENTRY_RECHECK_QUANTITY_CHANGED': '复核时可开手数已变化',
+    'DSV_QUOTE_AGE_EXCEEDED': '报价年龄超过配置值',
+    'E_NATIVE_QUOTE_NOT_CURRENT': '原生报价已变动或无有效价量',
+    'E_QUOTE_REVISION_CHANGED': '提交期间盘口已更新，等待安全重新定价',
+    'E_QUOTE_REVISION_UNCHANGED': '尚无可供重新定价的新行情版本',
+    'E_ENTRY_SIGNAL_INVALIDATED': '原开仓信号已经失效',
+    'E_ENTRY_PRICE_CAP': '最新合法价格超过原信号追价上限',
+    'E_POSITION_MISMATCH': '柜台持仓与当前 Runtime 已证持仓不一致',
+    'E_FOREIGN_ACTIVE_ORDER': '当前合约存在非本 Runtime 活动委托',
+    'E_EXIT_ROUTE_CHANGED': '平今平昨或可用持仓桶已经变化',
+    'E_GATEWAY_SYNC': '当前柜台数据未同步',
+    'E_ENTRY_WINDOW_EXPIRED': '已超过开仓授权时间',
+    'E_ENTRY_ATTEMPT_LIMIT': '本次授权的子单额度已用完',
+}
+ENTRY_FILTERS = {
+    'STOP_COOLDOWN': ('跳过', '止损后同方向冷却中，本次不开仓', 300),
+    'STOP_TRIGGER_UNCHANGED': ('跳过', '触发价仍是止损时的触发价（未出现新高低点），本次不开仓', 300),
+    'HYSTERESIS_NOT_READY': ('跳过', '等待价格反向达到滞回点，本次不开仓', None),
+    'FIRST_MINUTE_JUMP_DAY_STOP': ('风控', '开盘首分钟跳空，当日停止开仓', 'day'),
+    'TAKE_PROFIT_OUTSIDE_PRICE_LIMIT': ('风控', '理论止盈超过对应涨跌停，无法触及，跳过开仓', None),
+    'LAST_NEAR_PRICE_LIMIT': ('风控', '最新价接近涨跌停，跳过开仓', None),
+    'SAME_DIRECTION_WITHIN_ONE_SECOND': ('风控', '同方向在 1 秒内重复信号，已忽略', None),
+    'INSUFFICIENT_MARGIN': ('风控', '资金不足，跳过开仓', None),
+    'AVAILABLE_NOT_POSITIVE': ('风控', '可用资金不足，跳过开仓', None),
+    'EFFECTIVE_RISK_CAP': ('风控', '账户风险度已达上限，跳过开仓', None),
+    'LIVE_DAILY_LOSS_LIMIT': ('风控', '实盘日亏已达上限，停止开仓', 'day'),
+    'DAILY_ORDER_LIMIT': ('规则', '报单次数已达上限，当日停止开仓', 'day'),
+    'EXPIRY_ENTRY_BLOCK': ('规则', '合约临近到期，停止开仓', 'day'),
+    'ACTIVE_SYMBOL_LIMIT': ('风控', '已达持仓品种数上限，跳过开仓', None),
+}
 
 
 ENTRY_MESSAGES = {

@@ -210,9 +210,8 @@ class StatefulFuzzRunner:
         if kind == "CLOCK_FAULT":
             state["clock_fault"] = True
             state["clock_fault_used"] = True
-            state["armed"] = False
-            scenario.oracle.set_authority_expectation("DISARMED")
-            scenario.step({"advance_seconds": 1, "last": "1060"}, health_reason="OWNER_SCHEDULING_GAP")
+            # Standalone non-blocking principle: OWNER_SCHEDULING_GAP never disarms ARMED strategy.
+            scenario.step({"advance_seconds": 1, "last": "1054"}, health_reason="OWNER_SCHEDULING_GAP")
             return
         if kind == "RECOVER_CLOCK":
             scenario.step({"advance_seconds": 1, "last": "1054"})
@@ -227,6 +226,7 @@ class StatefulFuzzRunner:
                 session_close=f"{new_day}T02:15:00Z",
             )
             state["rolled_day"] = True
+            state["armed"] = False
             candle_counter[0] += 1
             scenario.step({
                 "wall_time": f"{new_day}T01:10:00Z",

@@ -1223,24 +1223,8 @@ class ViewPureStateDerivationTests(unittest.TestCase):
                 {},
             ),
             (
-                'CROSS_DAY_MANUAL_REVIEW_REQUIRED',
-                dict(base_view)
-                | {'blocks': [{'active': True, 'reason_code': 'CROSS_DAY_MANUAL_REVIEW_REQUIRED'}]},
-                False,
-                False,
-                {},
-            ),
-            (
                 'owner_faults',
                 dict(base_view) | {'blocks': [{'active': True, 'reason_code': owner_fault_code}]},
-                False,
-                False,
-                {},
-            ),
-            (
-                'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT',
-                dict(base_view)
-                | {'blocks': [{'active': True, 'reason_code': 'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT'}]},
                 False,
                 False,
                 {},

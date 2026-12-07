@@ -211,7 +211,7 @@ class ParameterToolsDesktopTests(unittest.TestCase):
         values = form_values(self.profile); values["symbols"][0]["open_offset"] = "90"
         candidate = profile_from_form(self.profile, values)
         def accept(dialog): dialog.result_profile = candidate; return QDialog.Accepted
-        with patch("online_trader.kernel.engine.Kernel", side_effect=AssertionError("No owner")), patch.object(OffsetCalculatorDialog, "exec", accept):
+        with patch("online_trader.dsv_runtime.standalone_owner.create_standalone_owner", side_effect=AssertionError("No owner")), patch.object(OffsetCalculatorDialog, "exec", accept):
             settings.calculator_button.click()
         self.assertEqual(settings.profile.content_hash, candidate.content_hash)
         self.assertEqual(list(self.root.rglob("*.db")), [])

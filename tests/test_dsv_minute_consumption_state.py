@@ -3,8 +3,9 @@
 Real DsvSession/controller/SQLite, synthetic quotes and RecordingPort. Reuse the
 existing OFFLINE OS-lock fixture; this does not validate Windows IPC or the SDK.
 """
-from contextlib import closing
-from datetime import datetime, timedelta
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -14,7 +15,73 @@ from online_trader.configuration.baseline import load_confirmed_baseline
 from online_trader.configuration.dsv import DsvProfile
 from online_trader.dsv_runtime.runner import DsvSession
 from qa.recording_port import RecordingPort
-from tests.test_dsv_storage_read_isolation import CODE, DAY, SCOPE, frame, lease
+
+CODE = 'DCE.p2701'
+DAY = '2026-11-16'
+SCOPE = {
+    'account_key': 'DEV:storage-read-regression',
+    'provider': 'OFFLINE',
+    'trading_day': DAY,
+    'configuration_id': 'fixture',
+}
+
+
+@contextmanager
+def lease(root):
+    if os.name == 'nt':
+        from online_trader.runtime.instance import AccountLock
+
+        with AccountLock(SCOPE['account_key']) as value:
+            yield value
+    else:
+        import fcntl
+
+        with (root / 'owner.lock').open('a+b') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                yield handle
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def frame(seq, price=1060, owned=0, facts=()):
+    wall = (
+        (datetime(2026, 11, 16, 5, 40, tzinfo=timezone.utc) + timedelta(seconds=seq))
+        .isoformat()
+        .replace('+00:00', 'Z')
+    )
+    tick = {
+        'native_time': wall,
+        'candle_id': CODE + ':20261116T0540',
+        'last': str(price),
+        'bid1': str(price),
+        'ask1': str(price),
+        'day_high': '1088',
+        'day_low': '1020',
+        'tick_size': '1',
+        'lower_limit': '900',
+        'upper_limit': '1200',
+    }
+    market = {
+        'contract_id': CODE,
+        'ticks': [tick],
+        'opening_session': False,
+        'session_open': DAY + 'T05:30:00Z',
+        'session_close': DAY + 'T07:00:00Z',
+        'long_qty': owned,
+        'short_qty': 0,
+        'available': '100000',
+        'margin_per_lot': '1000',
+    }
+    return {
+        'id': f'round-{seq}',
+        'sequence': seq,
+        'session_id': 'storage-test',
+        'wall_time': wall,
+        'monotonic_ms': seq * 1000,
+        'market': [market],
+        'native': list(facts),
+    }
 
 
 class MinuteConsumptionStateTests(unittest.TestCase):

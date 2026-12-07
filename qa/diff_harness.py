@@ -36,7 +36,7 @@ from online_trader.dsv_runtime.target_execution import close_budget, contract_pe
 from online_trader.dsv_storage.journal import Journal
 from online_trader.scheduling.calendar import TradingCalendar
 
-SCHEMA_VERSION = 'ONLINE_TRADER_DIFF_BASELINE/2'
+SCHEMA_VERSION = 'ONLINE_TRADER_DIFF_BASELINE/3'
 _BEIJING = timezone(timedelta(hours=8))
 _CHILD_UUID_RE = re.compile(r'child-[0-9a-f]{32}')
 
@@ -92,10 +92,8 @@ def _make_stub_adapter() -> DsvSdkAdapter:
     adapter.provider = 'TQKQ'
     adapter.calendar = _stub_calendar()
     adapter.contracts = ('SHFE.ag2702', 'DCE.p2701')
-    adapter.owner_mode = 'STANDALONE'
     adapter.grant = None
     adapter._local_returns = {'child-local'}
-    adapter._legacy_native_orders = {}
     adapter._foreign_trades = None
     adapter._verified_order_facts = {}
     adapter._verified_trade_facts = {}
@@ -287,7 +285,7 @@ def _collect_execution_core_snapshot() -> dict[str, Any]:
     risks = [
         {
             'id': r.child_order_id,
-            'remaining': r.remaining_exposure_qty,
+            'reservation': r.reservation_qty,
             'resolved': r.execution_resolved,
             'capability': r.cancel_capability,
             'retry_eligible': r.cancel_retry_eligible,
@@ -406,8 +404,7 @@ def _risk_dict(order: dict[str, Any], *, sync_missing: bool = False) -> dict[str
     r = order_risk(order, sync_missing=sync_missing)
     return {
         'child_order_id': r.child_order_id,
-        'confirmed_filled_qty': r.confirmed_filled_qty,
-        'remaining_exposure_qty': r.remaining_exposure_qty,
+        'reservation_qty': r.reservation_qty,
         'execution_resolved': r.execution_resolved,
         'send_uncertain': r.send_uncertain,
         'cancel_pending': r.cancel_pending,
@@ -420,7 +417,6 @@ def _risk_dict(order: dict[str, Any], *, sync_missing: bool = False) -> dict[str
 def _collect_controller_lifecycle_snapshot() -> dict[str, Any]:
     t_ord_ns = str(int(datetime.fromisoformat('2026-12-03T01:05:00+00:00').timestamp() * 1_000_000_000))
     t_trd_ns = str(int(datetime.fromisoformat('2026-12-03T01:06:00+00:00').timestamp() * 1_000_000_000))
-    t_prev_ns = str(int(datetime.fromisoformat('2026-12-02T01:05:00+00:00').timestamp() * 1_000_000_000))
     market_ag = {
         'contract_id': 'SHFE.ag2702',
         'tick': {
@@ -482,8 +478,8 @@ def _collect_controller_lifecycle_snapshot() -> dict[str, Any]:
     finally:
         j1.close()
 
-    # 2. Cross-day manual resolution superseded by late native order
-    ctrl2, j2, s2 = _make_lifecycle_env('2026-12-02')
+    # 2. Local TTL expiry (confirm_absent) superseded by late native order
+    ctrl2, j2, s2 = _make_lifecycle_env('2026-12-03')
     try:
         pos2 = s2['symbols']['SHFE.ag2702']['position']
         with j2.transaction():
@@ -492,25 +488,17 @@ def _collect_controller_lifecycle_snapshot() -> dict[str, Any]:
         ctrl2.port.send = lambda _e: (_ for _ in ()).throw(RuntimeError('disconnect'))
         ctrl2.dispatch(s2, [eff2])
         child2 = eff2['child_order_id']
-        s2['orders'][child2].update(cancel_status='UNKNOWN', cancel_attempt=1, cancel_seq=1)
-        s2['trading_day'] = '2026-12-03'
-        s2['running'] = True
         with j2.transaction():
-            resolved = ctrl2.resolve_cross_day_manual(
-                s2,
-                child_order_ids=[child2],
-                expected_order_days={child2: '2026-12-02'},
-                operator_confirmed=True,
-                command_id='cmd-xday-1',
-                resolution_note='verified flat at broker',
-                broker_positions_by_contract={'SHFE.ag2702': {'position_known': True, 'long_qty': 0, 'short_qty': 0}},
+            ctrl2.confirm_absent(
+                s2, child2,
+                frame={'id': 'frame-ttl-1', 'sequence': 2, 'broker_order_snapshot_complete': True},
             )
             j2.save(s2)
-        after_manual = {
+        after_ttl = {
             'running': s2['running'],
-            'cancel_status': s2['orders'][child2]['cancel_status'],
+            'send_state': s2['orders'][child2]['send_state'],
+            'local_ttl_expiry': bool(s2['orders'][child2].get('local_ttl_expiry')),
             'risk': _risk_dict(s2['orders'][child2]),
-            'resolved_count': len(resolved),
         }
         with j2.transaction():
             ctrl2.accept_native(
@@ -518,22 +506,20 @@ def _collect_controller_lifecycle_snapshot() -> dict[str, Any]:
                 [
                     {
                         'kind': 'ORDER', 'contract_id': 'SHFE.ag2702', 'direction': 'BUY',
-                        'native_offset': 'OPEN', 'child_order_id': child2, 'native_order_id': 'nat-xday-1',
-                        'trading_day': '2026-12-02', 'status': 'ALIVE', 'filled_qty': 0,
-                        'source_time_ns': t_prev_ns,
+                        'native_offset': 'OPEN', 'child_order_id': child2, 'native_order_id': 'nat-ttl-1',
+                        'trading_day': '2026-12-03', 'status': 'ALIVE', 'filled_qty': 0,
+                        'source_time_ns': t_ord_ns,
                     },
                 ],
             )
             j2.save(s2)
-        scenario_cross_day = _normalize_dynamic({
-            'after_manual': after_manual,
+        scenario_local_ttl = _normalize_dynamic({
+            'after_ttl': after_ttl,
             'after_late_native': {
                 'running': s2['running'],
                 'send_state': s2['orders'][child2]['send_state'],
                 'broker_state': s2['orders'][child2]['broker_state'],
-                'cancel_status': s2['orders'][child2]['cancel_status'],
-                'superseded_by_native': s2['orders'][child2]['cross_day_manual_resolution'].get('superseded_by_native'),
-                'cancel_status_restored': s2['orders'][child2]['cross_day_manual_resolution'].get('cancel_status_restored'),
+                'superseded_by_native': s2['orders'][child2]['local_ttl_expiry'].get('superseded_by_native'),
                 'risk': _risk_dict(s2['orders'][child2]),
             },
             'events': _journal_event_kinds(j2),
@@ -601,7 +587,7 @@ def _collect_controller_lifecycle_snapshot() -> dict[str, Any]:
         ctrl4.dispatch(s4, [eff_c1])
         after_refusal = {
             'cancel_status': s4['orders'][child4].get('cancel_status'),
-            'cancel_risk_blocked': s4['orders'][child4].get('cancel_risk_blocked'),
+            'local_cancel_rejection_code': (s4['orders'][child4].get('local_cancel_rejection') or {}).get('error_code'),
             'risk': _risk_dict(s4['orders'][child4]),
         }
         with j4.transaction():
@@ -617,7 +603,6 @@ def _collect_controller_lifecycle_snapshot() -> dict[str, Any]:
                 'cancel_status': s4['orders'][child4].get('cancel_status'),
                 'cancel_attempt': s4['orders'][child4].get('cancel_attempt'),
                 'cancel_seq': s4['orders'][child4].get('cancel_seq'),
-                'cancel_risk_blocked': s4['orders'][child4].get('cancel_risk_blocked'),
                 'risk': _risk_dict(s4['orders'][child4]),
             },
             'events': _journal_event_kinds(j4),
@@ -702,7 +687,7 @@ def _collect_controller_lifecycle_snapshot() -> dict[str, Any]:
 
     return {
         'unknown_send_then_fill': scenario_unknown_fill,
-        'cross_day_manual_then_late_revival': scenario_cross_day,
+        'local_ttl_expiry_then_late_revival': scenario_local_ttl,
         'commit_before_send_crash_and_unsent_proof': scenario_commit_window,
         'cancel_risk_refusal_and_retry': scenario_cancel_retry,
         'convergence_external_cancel_and_close_budget': scenario_convergence,

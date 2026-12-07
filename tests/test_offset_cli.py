@@ -80,7 +80,7 @@ class OffsetCliTests(unittest.TestCase):
         self.assertEqual(list(self.root.rglob("*.db")), [])
 
     def test_cli_never_starts_kernel_account_lock_or_qt(self):
-        with patch("online_trader.kernel.engine.Kernel", side_effect=AssertionError("No kernel")):
+        with patch("online_trader.dsv_runtime.standalone_owner.create_standalone_owner", side_effect=AssertionError("No owner")):
             result, _, _ = self.invoke("--output", self.root / "report.json")
         self.assertEqual(result, 0)
         self.assertEqual(list(self.root.rglob("*.db")), [])

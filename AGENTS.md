@@ -5,13 +5,13 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 
 ---
 
-## 1. 默认运行与开发路径
+## 1. 唯一生产运行路径
 
-未明确指定执行路径时，启动、重启、用户验收、测试候选和打包一律默认采用 **Standalone Trading Runtime**：
+OnlineTrader 生产运行、启动、重启、验收与打包统一采用 **Standalone Trading Runtime**（旧 Legacy Kernel 与 Replacement 双轨生产路径已退役，仅通过 Git Tag 保存历史）：
 - 普通用户入口：`online-trader-desktop --runtime-root <目录>`，或配置便携版直接双击 `OnlineTrader.exe`。
-- 统一入口先附着已有 Runtime，缺失时以 `DISARMED` 启动 Owner，再打开同一个 `WorkbenchWindow` / `WorkbenchLayout`。
+- 统一入口先附着已有 Runtime，缺失时以 `NOT_STARTED`（`DISARMED`）启动 Owner，再打开同一个 `WorkbenchWindow` / `WorkbenchLayout`。
 - `runtime run` 和 `--runtime-pipe` 仅保留为运维及高级附着入口；CLI 不提供交易命令或无人值守调度，禁止另建第二套界面。
-- 仅当用户明确要求 **Legacy 维护**、**Replacement candidate** 或 **Isolated QA** 时，才切换对应路径并在报告中标明（各路径入口与边界见 [architecture.md](docs/architecture.md)）。
+- **Isolated QA**（`qa/dsv_parity/`、`qa/test_runner.py`、`offline_endpoint.py`）仅用于离线回放与策略差分对照，严禁接入生产在线模式（各边界见 [architecture.md](docs/architecture.md)）。
 
 ---
 
@@ -38,18 +38,18 @@ OnlineTrader 是独立 Windows 产品。G0 原始规格索引见 [spec-source.js
 ## 3. 交易业务与安全红线
 
 1. **单 Owner / 单 Sender / 单 SQLite 写者**：同一台 Windows 主机最多一个 Runtime；不同主机不互斥（允许同账户多机按柜台规则运行）。每次启动创建进程所有的临时执行库，退出即删除，不跨 boot 交接。严禁把交易 SDK/下单/撤单/保护逻辑移出当前 Owner。**限定例外（已批准）**：允许两类完全隔离的**只读 CTP 子进程**以隔离原生 DLL 崩溃与阻塞释放——（a）仅含 CTP `MdApi` 的只读行情接收器（`--ctp-md-worker`，`gateway/ctp_worker.py`，严禁创建 `TraderApi`）；（b）仅用于 SimNow 历史结算单只读查询的短生命周期子进程（`--ctp-settlement-worker`，`gateway/ctp_settlement.py`，仅调用 `ReqAuthenticate`/`ReqUserLogin`/`ReqQrySettlementInfo`）。两类子进程均严禁下单/撤单、严禁访问交易控制管道或临时执行库、无任何账户交易事实写权限。
-2. **期货账户权威与 `DISARMED` 安全**：柜台为持仓、委托、成交、资金的最终权威。`DISARMED` 期间只同步事实、推算目标并预览，严禁自动发单或撤单。
-3. **`commit-before-send` 与 `UNKNOWN` 占量**：每次发单/撤单前必须先写入临时 Journal；调用结果未知（`SEND_POSSIBLE` / `UNKNOWN`）时必须保留最大剩余占量防重（Standalone 采用 8 秒短超时自动释放并在迟到原生回报到达时允许重绑，Replacement/Legacy 保持严格核对闭环）。所有退出路径共享同一剩余目标；撤单请求未终态前不释放占量，GUI/策略生命周期不得删除保护。
+2. **期货账户权威与 `NOT_STARTED` / `DISARMED` 铁律**：柜台为持仓、委托、成交、资金的最终权威。`NOT_STARTED`（含冷启动及跨交易日换日后、用户尚未点击启动策略前）只同步事实、推算目标并预览，**严禁执行任何自动开仓、自动平仓或自动撤单**。
+3. **`commit-before-send` 与 `UNKNOWN` 占量**：每次发单/撤单前必须先写入临时 Journal；调用结果未知（`SEND_POSSIBLE` / `UNKNOWN` / `CALL_RETURNED`）时保留最大剩余占量防重，Standalone 采用 8 秒短超时经 `local_ttl_expiry` 自动释放（不伪造 `DEFINITELY_NOT_SENT`，含 60 秒开仓防重冷却与 8 秒人工仓保护等待）并在迟到原生回报到达时允许重绑。所有退出路径共享同一剩余目标；撤单请求未终态前不释放占量，GUI/策略生命周期不得删除保护。
 4. **控制通道隔离**：交易控制仅通过同一 Windows 交互用户的 Workbench 通道提交；CLI、公开 API、委托工具仅只读。旧 `runtime-control.json`、`private/operators.json`、watchdog 与 handoff 文件一律忽略。
 5. **参数计算与模板预览边界**：33 项模板、批量 CSV 导入导出、偏移计算器（`offset_calc`）仅返回预览结果，不得直接写入交易权限或覆盖生效配置/保护计划；计算与生效绑定数据哈希与预览哈希，不得以今日未完结 K 线作回退。
 6. **外部对账单只读边界**：对账单比较只读；仅在 `ONLINE_SIM`/开发账本且 Owner 关闭、周期全部平仓、委托终态一致时允许原子登记费用与回执，不改写成交价量或保护，且保持 `DISARMED`。
-7. **路径隔离与可选算法边界**：不得因 Legacy 路径存在某些检查而将其强行引入 Replacement/Standalone，也不得在维护 Legacy 时擅自移除其原有检查；QA 注入端口严禁接入在线生产模式。可选算法执行模块（`optional/algo_execution/`）必须保持零核心静态导入、默认关闭与 fail-closed，且仅允许作用于普通开仓（`ORDINARY_OPEN`），严禁接管平仓、止损、保护、强平或收敛。
+7. **QA 与可选算法边界**：QA 注入端口严禁接入在线生产模式。可选算法执行模块（`optional/algo_execution/`）必须保持零核心静态导入、默认关闭与 fail-closed，且仅允许作用于普通开仓（`ORDINARY_OPEN`），严禁接管平仓、止损、保护、强平或收敛。
 8. **面向用户的故障自助恢复底线**：界面向用户展示的**可处置故障**（如过期合约、配置损坏、保存冲突、可重建缓存损坏、后台启动或连接异常等）不得沦为死胡同——不得要求普通用户手动修改 JSON/INI/SQLite、运行命令行或强制结束进程才能恢复，须提供清晰原因说明与真实有效的界面处置入口（外部不可控异常须提供安全等待与恢复指引，正常策略/风控拦截仅作规则说明）；任何恢复操作均不得突破上述交易安全红线（严禁擅自清除 `UNKNOWN` 占量、破坏 `DISARMED` 零自动发单或带持仓强杀 Owner）。
 9. **交易持续可用原则（核心交易非阻塞）**：只要**账号数据正常、行情正常、策略正常**，就必须保持能够正常进行交易。无论出现什么核对或判断类问题（如无法核对持仓、无法判断委托等），都不能阻塞交易进行。
 10. **委托/订单/持仓二元归属原则**：所有委托、订单与持仓在分类与处理上**只分为两类**——**本机记录的人工操作**与**非人工操作（无论是否由本机策略进行）**。在进行持仓收敛、平仓、撤单、保护、预算核算等业务处理时，只按照这两类做区分与处理，不得再细分额外归属类别或因此引入阻塞分支。
 
 > [!IMPORTANT]
-> **Standalone 落地边界与存量说明**：Standalone Trading Runtime 已按第 9、10 条完成 P0–P3 核心简化（非存储类异常不全局撤防、跨日自动清理旧未结委托、NTP/时钟异常不锁交易与平仓、单合约问题不连坐全账号、取消 `STARTUP_EVIDENCE_PENDING` 阻塞、`UNKNOWN` 订单改为 8 秒短超时防重并自动释放、取消内部批次强证明与 `EXTERNAL_ORDER_PRICE_CONFLICT` 阻断、工作台订单与手动平仓统一为「本机人工 / 非人工」二元模型）；仅 Replacement/Legacy 对照路径仍保留其原有核对检查，且保留极简物理防线（`DISARMED` 启动安全、连接/重连实时快照等待、交易所时段与开仓 `QUOTE_AGE`、8 秒单笔防重、交易所拒单退避及 `E_STORAGE` 停机）。
+> **Standalone 落地边界**：Standalone Trading Runtime 为唯一生产执行路径，已按第 9、10 条及全局减法原则完成简化：采用 `NOT_STARTED / TRADING / USER_STOPPED / MAINTENANCE` 最小权限模型（冷启动与跨日换日一律重置为 `NOT_STARTED`、零自动开平撤）、单一 `_plan_side_close()` 统一收敛与人工平仓循环、4 层极简订单模型（已移除后台 Probe 状态机、第二套只读探测连接、跨日人工结案、`MAX_CANCEL_TOTAL_ATTEMPTS` 永久停撤、独立 `cross_day_cleanup` 状态机、`STARTUP_EVIDENCE_PENDING` 阻塞与 `EXTERNAL_ORDER_PRICE_CONFLICT` 阻断）、`ManualOrderOrigins` 单日单次加载+尽力写入非阻塞 SQLite，以及极简物理防线（`NOT_STARTED` 零自动交易、连接/重连实时快照等待、交易所时段与开仓 `QUOTE_AGE`、8 秒短超时防重与迟到重绑、SHFE/INE 分桶不一致保护、交易所拒单退避及 `E_STORAGE` 停机）。
 
 ---
 

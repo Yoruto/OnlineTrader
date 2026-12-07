@@ -27,7 +27,7 @@ from online_trader.dsv_runtime.standalone_owner import StandaloneDsvOwner  # noq
 import online_trader.dsv_runtime.standalone_owner as standalone_owner_mod  # noqa: E402
 from online_trader.dsv_runtime.standalone_projection import workbench_view  # noqa: E402
 from online_trader.errors import TraderError  # noqa: E402
-from online_trader.kernel.server import ControlServer  # noqa: E402
+from online_trader.runtime.control_server import ControlServer  # noqa: E402
 from online_trader.runtime.account_cache import BrokerHistoryWriter, initialize_cache  # noqa: E402
 from online_trader.runtime.account_publication import AccountPublication  # noqa: E402
 from online_trader.runtime.owner_tick import execute_owner_tick  # noqa: E402

@@ -7,7 +7,6 @@ import re
 
 from online_trader.contracts.codec import canonical_bytes, content_hash
 from online_trader.domain.values import decimal_text
-from online_trader.dsv_runtime.controller import cross_day_unresolved_orders
 from online_trader.dsv_runtime.controller_convergence import active_startup_disposals
 from online_trader.dsv_runtime.order_risk import execution_resolved, order_risk
 from online_trader.dsv_runtime.target_execution import contract_pending_summary, account_position_target
@@ -297,7 +296,6 @@ def workbench_view(
         adapter_synchronized = bool(projection_inputs.get('adapter_synchronized'))
         clock_health = projection_inputs.get('clock_health')
         market_health = projection_inputs.get('market_health')
-        reconciliation_probe = projection_inputs.get('reconciliation_probe')
         schedule_display = projection_inputs.get('schedule_display')
         calendar_hash = projection_inputs.get('calendar_hash')
         if 'minute_bars' in projection_inputs:
@@ -314,8 +312,6 @@ def workbench_view(
         adapter_synchronized = bool(adapter.synchronized)
         clock_health = getattr(adapter, '_health', None)
         market_health = getattr(adapter, 'market_health', None)
-        probe_reader = getattr(adapter, 'probe_status_summary', None)
-        reconciliation_probe = probe_reader() if callable(probe_reader) else None
         schedule_display = _schedule_display(adapter, snapshot.get('trading_day'), list(symbols))
         calendar_hash = adapter.grant.value['calendar_hash']
         bar_reader = getattr(adapter, 'minute_chart_bars', None)
@@ -590,8 +586,7 @@ def workbench_view(
                'native_message': order.get('native_message'),
                'potential_remaining': remaining,
                'order_source': order.get('order_source') or 'STRATEGY',
-               'broker_presence_observed': bool(order.get('broker_presence_observed')),
-               'cross_day_manual_resolution': order.get('cross_day_manual_resolution')})
+               'local_ttl_expiry': order.get('local_ttl_expiry')})
     synchronized = connected and snapshot['synchronized'] and adapter_synchronized
     storage_failed = bool(snapshot.get('storage_failed', False))
     clock_fault = snapshot.get('clock_recovery_required')
@@ -641,10 +636,7 @@ def workbench_view(
                       'MAINTENANCE_IN_FLIGHT' if maintenance is not None else
                       owner_fault if owner_fault else 'RUNTIME_NOT_READY')
         elif operation == 'FLATTEN_THEN_STOP':
-            flat_and_clean = not cycles and not orders and not (snapshot.get('sync_pending_by_contract') or {}) and not any(
-                row.get('native_conflicts') or row.get('detached_positions')
-                for row in snapshot['symbols'].values()
-            )
+            flat_and_clean = not cycles and not orders
             allowed = synchronized or flat_and_clean
             reason = None if allowed else 'RUNTIME_NOT_READY'
         elif operation in {'PAUSE_NEW_ENTRIES', 'STOP_DSV_STRATEGY', 'REQUEST_RECONCILIATION'}:
@@ -694,57 +686,9 @@ def workbench_view(
     }
     config['config_snapshot_hash'] = content_hash(config_snapshot)
     owner_fault_detail = snapshot.get('owner_fault_detail')
-    has_sync_isolation = bool(snapshot.get('sync_pending_by_contract'))
-    is_standalone_scope = scope.get('owner_mode') == 'STANDALONE'
-    cross_day_review = [] if is_standalone_scope else cross_day_unresolved_orders(snapshot)
-    raw_cleanup = snapshot.get('cross_day_cleanup')
-    cross_day_cleanup = (
-        {
-            'active': bool(raw_cleanup.get('active')),
-            'from_day': raw_cleanup.get('from_day'),
-            'trading_day': raw_cleanup.get('trading_day'),
-            'status': raw_cleanup.get('status'),
-            'retriggered_by': raw_cleanup.get('retriggered_by'),
-            'contracts': copy.deepcopy(raw_cleanup.get('contracts') or {}),
-        }
-        if isinstance(raw_cleanup, dict) else None
-    )
-    startup_evidence_pending = [
-        {
-            'contract_id': item['contract_id'],
-            'pending_reasons': list(item.get('startup_pending_reasons') or ()),
-            'unconfirmed_trade_count': int(item.get('unconfirmed_trade_count') or 0),
-            'actual_long': int(item.get('actual_long') or 0),
-            'actual_short': int(item.get('actual_short') or 0),
-            'authorized_convergence_to_zero': bool(item.get('authorized_convergence_to_zero')),
-            'manual_close_pending': bool(item.get('manual_close_pending')),
-        }
-        for item in account_positions
-        if item.get('configured') and item.get('startup_verdict') == 'EVIDENCE_PENDING'
-    ]
     blocks = []
-    if not synchronized or has_sync_isolation:
+    if not synchronized:
         blocks.append({'reason_code': 'BROKER_FACTS_INCOMPLETE', 'active': True})
-    if startup_evidence_pending:
-        pending_cids = '、'.join(item['contract_id'] for item in startup_evidence_pending)
-        blocks.append({
-            'reason_code': 'STARTUP_EVIDENCE_PENDING',
-            'active': True,
-            'detail': f'以下合约启动证据待核对（已单合约隔离，其余正常合约不受影响）：{pending_cids}',
-        })
-    if cross_day_review:
-        contracts_str = '、'.join(sorted({item['contract_id'] for item in cross_day_review}))
-        blocks.append({
-            'reason_code': 'CROSS_DAY_MANUAL_REVIEW_REQUIRED',
-            'active': True,
-            'detail': f'存在 {len(cross_day_review)} 笔跨交易日未结异常委托（{contracts_str}），需核对柜台历史委托成交与当前持仓后执行人工处置。',
-        })
-    if isinstance(reconciliation_probe, dict) and reconciliation_probe.get('state') == 'TIMED_OUT':
-        blocks.append({
-            'reason_code': 'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT',
-            'active': True,
-            'detail': '上一次独立柜台核对已超时，旧探测线程尚未退出，暂不发起新的独立探测；正常合约不受影响，请稍候等待线程退出或择机重启。',
-        })
     if clock_fault:
         blocks.append({'reason_code': 'CLOCK_FAULT', 'active': True})
     if owner_fault:
@@ -774,14 +718,6 @@ def workbench_view(
                        'execution_mode': 'STANDALONE',
                        'account_positions': account_positions,
                        'non_strategy_orders_count': len(snapshot.get('convergence_cancels') or {}),
-                       'cross_day_manual_review': cross_day_review,
-                       'cross_day_cleanup': cross_day_cleanup,
-                       'startup_evidence_pending': startup_evidence_pending,
-                       'reconciliation_probe': reconciliation_probe,
-                       'manual_origin_health': (
-                           dict(snapshot['manual_origin_health'])
-                           if isinstance(snapshot.get('manual_origin_health'), dict) else None
-                       ),
                        'pending_transactions': 0},
         'markets': markets, 'cycles': cycles, 'orders': orders, 'trades': trades,
         'minute_bars': minute_bars,

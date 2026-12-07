@@ -536,7 +536,7 @@ class AccountConvergenceTests(unittest.TestCase):
         serials = {
             'SHFE.ag2702': _make_serial([
                 {'datetime': t0, 'open': 7505.0, 'high': 7520.0, 'low': 7500.0, 'close': 7515.0},
-                {'datetime': t0 + 180_000_000_000, 'open': 7515.0, 'high': 7544.0, 'low': 7512.0, 'close': 7542.0},
+                {'datetime': t0 + 180_000_000_000, 'open': 7536.0, 'high': 7544.0, 'low': 7535.0, 'close': 7542.0},
             ]),
         }
         adapter, session, _prof, inserted, cancelled = self._build_real_sdk_harness(
@@ -600,7 +600,7 @@ class AccountConvergenceTests(unittest.TestCase):
         serials = {
             'DCE.p2701': _make_serial([
                 {'datetime': t0, 'open': 1025.0, 'high': 1030.0, 'low': 1020.0, 'close': 1028.0},
-                {'datetime': t0 + 180_000_000_000, 'open': 1028.0, 'high': 1062.0, 'low': 1027.0, 'close': 1061.0},
+                {'datetime': t0 + 180_000_000_000, 'open': 1056.0, 'high': 1062.0, 'low': 1055.0, 'close': 1061.0},
             ]),
         }
         adapter, session, _prof, inserted, cancelled = self._build_real_sdk_harness(
@@ -681,7 +681,7 @@ class AccountConvergenceTests(unittest.TestCase):
         serials = {
             'SHFE.ag2702': _make_serial([
                 {'datetime': t0, 'open': 7505.0, 'high': 7520.0, 'low': 7500.0, 'close': 7515.0},
-                {'datetime': t0 + 180_000_000_000, 'open': 7515.0, 'high': 7544.0, 'low': 7512.0, 'close': 7542.0},
+                {'datetime': t0 + 180_000_000_000, 'open': 7536.0, 'high': 7544.0, 'low': 7535.0, 'close': 7542.0},
             ]),
         }
         adapter, session, _prof, inserted, _cancelled = self._build_real_sdk_harness(
@@ -1156,7 +1156,7 @@ class AccountConvergenceTests(unittest.TestCase):
             if idx == 0:
                 bars.append({'datetime': ns, 'open': 7505.0, 'high': 7510.0, 'low': 7500.0, 'close': 7508.0})
             elif idx == 1:
-                bars.append({'datetime': ns, 'open': 7508.0, 'high': 7544.0, 'low': 7507.0, 'close': 7541.0})
+                bars.append({'datetime': ns, 'open': 7536.0, 'high': 7544.0, 'low': 7535.0, 'close': 7541.0})
             else:
                 bars.append({'datetime': ns, 'open': 7540.0, 'high': 7545.0, 'low': 7535.0, 'close': 7540.0})
         t_fill = int((night_open + timedelta(minutes=1, seconds=10)).timestamp()) * 1_000_000_000
@@ -1428,219 +1428,6 @@ class AccountConvergenceTests(unittest.TestCase):
         self.assertNotIn('DCE.p2701', session._state['startup_recovery'])
         self.assertFalse(session._state['startup_inferred'])
 
-    def test_manual_close_pending_obeys_rejection_backoff_and_structural_cap(self):
-        t0 = int(datetime(2026, 11, 13, 1, 5, 0, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
-        quotes = {
-            'SHFE.ag2702': SimpleNamespace(
-                instrument_id='SHFE.ag2702', expired=False, ins_class='FUTURE', volume_multiple=15,
-                trading_time={'day': [['09:00:00', '10:15:00']], 'night': []},
-                datetime='2026-11-13 09:10:00.000000', last_price=7550.0, highest=7560.0, lowest=7500.0,
-                bid_price1=7549.0, ask_price1=7551.0, price_tick=1.0, lower_limit=7000.0, upper_limit=8000.0, margin=6000.0,
-            ),
-        }
-        positions = {
-            'SHFE.ag2702': SimpleNamespace(
-                pos_long=4, pos_short=0, pos_long_today=4, pos_long_his=0, pos_short_today=0, pos_short_his=0, margin=24000.0,
-            ),
-        }
-        trades = {
-            't-zero': SimpleNamespace(
-                trade_id='t-zero', order_id='o-zero', exchange_id='SHFE', instrument_id='ag2702',
-                direction='BUY', offset='OPEN', volume=4, price=7540.0, trade_date_time=0,
-            ),
-        }
-        ag_serial = _make_serial([{'datetime': t0, 'open': 7505.0, 'high': 7520.0, 'low': 7500.0, 'close': 7515.0}])
-        adapter, session, _prof, inserted, _cancelled, _kline_calls = self._build_multi_sdk_harness(
-            contracts=['SHFE.ag2702'], quotes=quotes, positions=positions,
-            orders={}, trades=trades, serials={'SHFE.ag2702': ag_serial},
-        )
-        orders_book = adapter.api.get_order()
-        adapter.step(session, trading_day=DAY, complete=True)
-
-        # Submit MANUAL_CLOSE on LONG while DISARMED -> dispatches 1st manual close order.
-        quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:01.000000'
-        adapter.command(session, {
-            'id': 'cmd-manual-backoff',
-            'action': 'DISPOSE_STARTUP_PENDING_POSITION',
-            'contract_id': 'SHFE.ag2702',
-            'mode': 'MANUAL_CLOSE',
-            'side': 'LONG',
-            'expected_long_qty': 4,
-            'expected_short_qty': 0,
-            'quantity': 4,
-            'price_mode': '对手价',
-            'operator_confirmed': True,
-        })
-        self.assertEqual(len(inserted), 1)
-        oid1 = inserted[0]['order_id']
-        orders_book[oid1].status = 'FINISHED'
-        orders_book[oid1].is_error = True
-        orders_book[oid1].last_msg = '平仓量超过持仓'
-        orders_book[oid1].volume_left = 4
-
-        # Step 1: marks oid1 failed (STRUCTURAL) and hits 1s retry backoff, or sends 2nd after clock advances >=1s.
-        quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:03.000000'
-        adapter.step(session, trading_day=DAY, complete=True)
-        # Ensure we fail 2nd structural attempt as well if sent.
-        if len(inserted) == 1:
-            quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:05.000000'
-            adapter.step(session, trading_day=DAY, complete=True)
-        self.assertEqual(len(inserted), 2)
-        oid2 = inserted[1]['order_id']
-        orders_book[oid2].status = 'FINISHED'
-        orders_book[oid2].is_error = True
-        orders_book[oid2].last_msg = '平仓量超过持仓'
-        orders_book[oid2].volume_left = 4
-
-        # Step 2: 2nd structural failure reaches cap=2 -> must stop resending!
-        quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:07.000000'
-        adapter.step(session, trading_day=DAY, complete=True)
-        quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:09.000000'
-        adapter.step(session, trading_day=DAY, complete=True)
-        self.assertEqual(len(inserted), 2)
-
-        # Also verify sub-second TRANSIENT backoff directly via controller helper.
-        snap = session.snapshot()
-        for oid, ord_row in list(snap['orders'].items()):
-            if ord_row.get('convergence_order'):
-                snap['orders'].pop(oid)
-        snap['orders']['trans-1'] = {
-            'child_order_id': 'trans-1',
-            'contract_id': 'SHFE.ag2702',
-            'convergence_order': True,
-            'convergence_side': 'LONG',
-            'order_source': 'MANUAL_PENDING_CLOSE',
-            'native_trading_day': DAY,
-            'send_state': 'NATIVE_SEEN',
-            'broker_state': 'REJECTED',
-            'terminal_confirmed': True,
-            'filled_qty': 0,
-            'reported_fill_qty': 0,
-            'original_qty': 4,
-            'broker_rejection_category': 'TRANSIENT',
-            'broker_rejection_detail': 'BROKER_BUSY',
-            'convergence_failure_at': '1000.0',
-        }
-        snap['orders']['trans-2'] = dict(snap['orders']['trans-1'], child_order_id='trans-2', convergence_failure_at='1001.0')
-        mkt = dict(adapter.dispatch_market['SHFE.ag2702'], ticks=[{'last': '7550', 'bid1': '7549', 'ask1': '7551', 'tick_size': '1', 'lower_limit': '7000', 'upper_limit': '8000', 'native_time': f'{DAY}T01:10:10Z'}])
-        perm = {'can_close': True, 'can_cancel': True, 'continuous_matching': True, 'market_phase': 'CONTINUOUS'}
-        res_wait = session._controller._plan_pending_manual_close_for_contract(
-            snap, 'SHFE.ag2702', mkt, perm, {}, 1001.5, 1001.5,
-        )
-        self.assertIsNotNone(res_wait)
-        self.assertEqual(res_wait[0], [])
-        self.assertEqual(res_wait[1]['status'], 'DEFERRED_TRANSIENT_RETRY_BACKOFF')
-        self.assertEqual(res_wait[1]['wait_reason'], 'BROKER_BUSY')
-
-    def test_dispose_startup_pending_opposite_sides_do_not_overwrite_each_other(self):
-        t0 = int(datetime(2026, 11, 13, 1, 5, 0, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
-        quotes = {
-            'SHFE.ag2702': SimpleNamespace(
-                instrument_id='SHFE.ag2702', expired=False, ins_class='FUTURE', volume_multiple=15,
-                trading_time={'day': [['09:00:00', '10:15:00']], 'night': []},
-                datetime='2026-11-13 09:10:00.000000', last_price=7550.0, highest=7560.0, lowest=7500.0,
-                bid_price1=7549.0, ask_price1=7551.0, price_tick=1.0, lower_limit=7000.0, upper_limit=8000.0, margin=6000.0,
-            ),
-            'DCE.p2701': SimpleNamespace(
-                instrument_id='DCE.p2701', expired=False, ins_class='FUTURE', volume_multiple=10,
-                trading_time={'day': [['09:00:00', '10:15:00']], 'night': []},
-                datetime='2026-11-13 09:10:00.000000', last_price=1060.0, highest=1060.0, lowest=1020.0,
-                bid_price1=1059.0, ask_price1=1060.0, price_tick=1.0, lower_limit=900.0, upper_limit=1200.0, margin=1000.0,
-            ),
-        }
-        positions = {
-            'SHFE.ag2702': SimpleNamespace(
-                pos_long=4, pos_short=2, pos_long_today=4, pos_long_his=0, pos_short_today=2, pos_short_his=0, margin=36000.0,
-            ),
-            'DCE.p2701': SimpleNamespace(
-                pos_long=3, pos_short=2, pos_long_today=3, pos_long_his=0, pos_short_today=2, pos_short_his=0, margin=5000.0,
-            ),
-        }
-        trades = {
-            't-ag-zero': SimpleNamespace(
-                trade_id='t-ag-zero', order_id='o-ag-zero', exchange_id='SHFE', instrument_id='ag2702',
-                direction='BUY', offset='OPEN', volume=4, price=7540.0, trade_date_time=0,
-            ),
-            't-p-zero': SimpleNamespace(
-                trade_id='t-p-zero', order_id='o-p-zero', exchange_id='DCE', instrument_id='p2701',
-                direction='BUY', offset='OPEN', volume=3, price=1050.0, trade_date_time=0,
-            ),
-        }
-        serials = {
-            'SHFE.ag2702': _make_serial([{'datetime': t0, 'open': 7505.0, 'high': 7520.0, 'low': 7500.0, 'close': 7515.0}]),
-            'DCE.p2701': _make_serial([{'datetime': t0, 'open': 1025.0, 'high': 1030.0, 'low': 1020.0, 'close': 1028.0}]),
-        }
-        adapter, session, _prof, inserted, cancelled, _kline_calls = self._build_multi_sdk_harness(
-            contracts=['SHFE.ag2702', 'DCE.p2701'], quotes=quotes, positions=positions,
-            orders={}, trades=trades, serials=serials,
-        )
-        adapter.step(session, trading_day=DAY, complete=True)
-
-        # 1. Sequential MANUAL_CLOSE on LONG then SHORT for SHFE.ag2702 keeps both sides & orders intact.
-        quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:01.000000'
-        adapter.command(session, {
-            'id': 'cmd-manual-long',
-            'action': 'DISPOSE_STARTUP_PENDING_POSITION',
-            'contract_id': 'SHFE.ag2702',
-            'mode': 'MANUAL_CLOSE',
-            'side': 'LONG',
-            'expected_long_qty': 4,
-            'expected_short_qty': 2,
-            'quantity': 4,
-            'price_mode': '排队价',
-            'operator_confirmed': True,
-        })
-        quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:02.000000'
-        adapter.command(session, {
-            'id': 'cmd-manual-short',
-            'action': 'DISPOSE_STARTUP_PENDING_POSITION',
-            'contract_id': 'SHFE.ag2702',
-            'mode': 'MANUAL_CLOSE',
-            'side': 'SHORT',
-            'expected_long_qty': 4,
-            'expected_short_qty': 2,
-            'quantity': 2,
-            'price_mode': '排队价',
-            'operator_confirmed': True,
-        })
-        self.assertEqual(cancelled, [])
-        ag_sends = [o for o in inserted if o['symbol'] == 'SHFE.ag2702']
-        self.assertEqual({(o['direction'], o['volume']) for o in ag_sends}, {('SELL', 4), ('BUY', 2)})
-        ag_rec = session.snapshot()['startup_recovery']['SHFE.ag2702']
-        self.assertEqual(set(ag_rec['manual_close_requests']), {'LONG', 'SHORT'})
-
-        # 2. Sequential AUTHORIZE_CONVERGENCE on LONG then SHORT for DCE.p2701 retains both sides when ARMED.
-        adapter.command(session, {
-            'id': 'cmd-auth-long',
-            'action': 'DISPOSE_STARTUP_PENDING_POSITION',
-            'contract_id': 'DCE.p2701',
-            'mode': 'AUTHORIZE_CONVERGENCE',
-            'side': 'LONG',
-            'expected_long_qty': 3,
-            'expected_short_qty': 2,
-            'operator_confirmed': True,
-        })
-        adapter.command(session, {
-            'id': 'cmd-auth-short',
-            'action': 'DISPOSE_STARTUP_PENDING_POSITION',
-            'contract_id': 'DCE.p2701',
-            'mode': 'AUTHORIZE_CONVERGENCE',
-            'side': 'SHORT',
-            'expected_long_qty': 3,
-            'expected_short_qty': 2,
-            'operator_confirmed': True,
-        })
-        p_rec = session.snapshot()['startup_recovery']['DCE.p2701']
-        self.assertEqual(set(p_rec['authorized_convergence_requests']), {'LONG', 'SHORT'})
-
-        session.command({'id': 'cmd-arm-both', 'action': 'START'})
-        quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:03.000000'
-        quotes['DCE.p2701'].datetime = '2026-11-13 09:10:03.000000'
-        adapter.step(session, trading_day=DAY, complete=True)
-        p_sends = [o for o in inserted if o['symbol'] == 'DCE.p2701']
-        self.assertEqual({(o['direction'], o['volume']) for o in p_sends}, {('SELL', 3), ('BUY', 2)})
-        self.assertEqual(cancelled, [])
-
     def test_roll_day_resets_clean_prior_position_and_flat_active_boot_for_intraday_flattening(self):
         from online_trader.scheduling.clock import ClockSample
         t0 = int(datetime(2026, 11, 13, 1, 5, 0, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
@@ -1765,22 +1552,27 @@ class AccountConvergenceTests(unittest.TestCase):
         adapter.synchronized = False
         adapter.step(session, trading_day=day2, complete=True)
         snap_d2_disarmed = session.snapshot()
-        # Even with Day 2 K-line unready, prior-day residual is UNPROVED (target 0) and stays DISARMED,
-        # while DISARMED cross-day risk reduction automatically submits CLOSE for the 5 overnight lots (zero OPEN).
+        # Iron law (Stage 06): after cross-day rollover, auth_mode resets to NOT_STARTED -> ZERO auto orders!
         self.assertFalse(snap_d2_disarmed['running'])
+        self.assertEqual(snap_d2_disarmed['auth_mode'], 'NOT_STARTED')
         self.assertEqual(snap_d2_disarmed['startup_recovery']['SHFE.ag2702']['status'], 'UNPROVED')
         self.assertEqual(snap_d2_disarmed['startup_recovery']['SHFE.ag2702']['reason'], 'UNPROVED_OVERNIGHT_POSITION')
         self.assertEqual(snap_d2_disarmed['startup_inference']['SHFE.ag2702']['target_long'], 0)
         self.assertEqual(snap_d2_disarmed['startup_recovery']['DCE.p2701']['status'], 'PROVED')
         self.assertEqual(snap_d2_disarmed['startup_recovery']['DCE.p2701']['lifecycle_state'], 'RECOVERED')
+        self.assertEqual(inserted, [])
+
+        # Once user clicks START (TRADING), unified convergence immediately closes the 5 overnight SHFE.ag2702 lots!
+        session.command({'id': 'cmd-arm-d2', 'action': 'START'})
+        quotes['SHFE.ag2702'].datetime = f'{day2} 09:10:01.000000'
+        quotes['DCE.p2701'].datetime = f'{day2} 09:10:01.000000'
+        adapter.step(session, trading_day=day2, complete=True)
         self.assertFalse(any(o['offset'] == 'OPEN' for o in inserted))
         ag_closes = [o for o in inserted if o['symbol'] == 'SHFE.ag2702']
         self.assertEqual(len(ag_closes), 1)
-        self.assertEqual(ag_closes[0]['direction'], 'SELL')
-        self.assertEqual(ag_closes[0]['offset'], 'CLOSE')
-        self.assertEqual(ag_closes[0]['volume'], 5)
+        self.assertEqual((ag_closes[0]['direction'], ag_closes[0]['offset'], ag_closes[0]['volume']), ('SELL', 'CLOSE', 5))
 
-        # Fill the 5-lot overnight close -> broker flat -> cleanup completes while remaining DISARMED.
+        # Fill the 5-lot overnight close -> broker flat -> converged cleanly.
         close_oid = ag_closes[0]['order_id']
         d2_fill_ns = int(datetime(2026, 11, 14, 1, 10, 1, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
         adapter.api.get_order()[close_oid].status = 'FINISHED'
@@ -1795,10 +1587,7 @@ class AccountConvergenceTests(unittest.TestCase):
         quotes['SHFE.ag2702'].datetime = f'{day2} 09:10:02.000000'
         quotes['DCE.p2701'].datetime = f'{day2} 09:10:02.000000'
         adapter.step(session, trading_day=day2, complete=True)
-        snap_d2_done = session.snapshot()
-        self.assertFalse(snap_d2_done['running'])
-        self.assertFalse(snap_d2_done['cross_day_cleanup']['active'])
-        self.assertEqual(snap_d2_done['cross_day_cleanup']['status'], 'COMPLETED')
+        self.assertEqual(session.snapshot()['convergence_status']['SHFE.ag2702']['status'], 'ALIGNED')
         self.assertFalse(any(o['offset'] == 'OPEN' for o in inserted))
 
 

@@ -226,23 +226,6 @@ def attention_summary(
             detail_text='查看阻挡详情',
             items=items,
         )
-    elif 'CROSS_DAY_MANUAL_REVIEW_REQUIRED' in blocks:
-        cross_day_items = connection.get('cross_day_manual_review') or ()
-        contracts = len({row.get('contract_id') for row in cross_day_items if isinstance(row, Mapping)})
-        count = len(cross_day_items)
-        summary = (
-            f'存在 {count} 笔、{contracts} 个合约的跨交易日未结异常委托，常规重新核对不会自动释放。'
-            '请核对柜台历史委托成交与当前持仓后执行跨日人工处置。'
-            if count
-            else '存在跨交易日未结异常委托，常规重新核对不会自动释放；请核对柜台历史委托成交与当前持仓后执行人工处置。'
-        )
-        result.update(
-            title='存在跨交易日异常委托，需人工处置',
-            reconcile=False,
-            detail_target='orders',
-            detail_text='查看异常委托',
-            items=[summary],
-        )
     elif owner_faults:
         detail_map = {
             str(block.get('reason_code')): str(block.get('detail'))
@@ -259,23 +242,6 @@ def attention_summary(
             items.append(msg)
         result.update(
             title='需要人工核对', reconcile=True, detail_target='blocks', detail_text='查看阻挡详情', items=items
-        )
-    elif (
-        'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT' in blocks
-        or (
-            isinstance(connection.get('reconciliation_probe'), Mapping)
-            and connection['reconciliation_probe'].get('state') == 'TIMED_OUT'
-        )
-    ):
-        result.update(
-            title='后台独立核对已超时，等待旧探测退出',
-            reconcile=False,
-            detail_target='blocks',
-            detail_text='查看阻挡详情',
-            items=[
-                '上一次独立柜台核对已超时，旧探测线程尚未退出；为避免连接累积，暂不发起新探测。'
-                '正常合约继续运行，异常合约保持隔离，请稍候等待线程退出或择机重启。'
-            ],
         )
     elif connection.get('recovery_required') and (fallback_faults or (connected and synchronized)):
         if fallback_faults:
@@ -320,63 +286,6 @@ def attention_summary(
                 f'{len(unknown_orders)} 笔、{contracts} 个合约的报单或撤单结果尚未确认；'
                 '系统会自动对照完整柜台快照，数量仍保留，请勿重复下单'
             ],
-        )
-    elif (
-        connection.get('execution_mode') == 'STANDALONE'
-        and isinstance(connection.get('cross_day_cleanup'), Mapping)
-        and connection['cross_day_cleanup'].get('active')
-    ):
-        cleanup = connection['cross_day_cleanup']
-        contracts = cleanup.get('contracts') or {}
-        active_cids = [str(cid) for cid in contracts][:4]
-        detail_cids = '、'.join(active_cids)
-        if len(contracts) > 4:
-            detail_cids += f' 等 {len(contracts)} 个合约'
-        msg = (
-            f'正在自动撤单并平仓清理跨交易日遗留非人工风险（{detail_cids}），完成后继续保持未启动（DISARMED），不会自动开新仓。'
-            if detail_cids
-            else '正在自动核对并清理跨交易日遗留非人工风险，完成后继续保持未启动（DISARMED），不会自动开新仓。'
-        )
-        result.update(
-            title='正在自动清理跨交易日遗留风险',
-            reconcile=False,
-            detail_target='orders',
-            detail_text='查看委托',
-            items=[msg],
-        )
-    elif startup_pending:
-        pending_cids = '、'.join(str(row['contract_id']) for row in startup_pending[:4])
-        if len(startup_pending) > 4:
-            pending_cids += f' 等 {len(startup_pending)} 个合约'
-        has_holdings = any(
-            int(row.get('actual_long') or 0) > 0 or int(row.get('actual_short') or 0) > 0
-            for row in startup_pending
-        )
-        items = [f'{pending_cids} 启动历史成交或分钟 K 线证据暂不完整，已暂停该合约开新仓与自动收敛，其他正常合约不受影响。']
-        if has_holdings:
-            items.append('可先点击“重新核对”刷新证据，或在确认风险后点击“处置待核对持仓”。')
-        result.update(
-            title='部分合约启动证据待核对（已单合约隔离）',
-            reconcile=True,
-            detail_target='dispose_startup_pending' if has_holdings else 'markets',
-            detail_text='处置待核对持仓' if has_holdings else '查看受影响合约',
-            items=items,
-        )
-    elif connection.get('execution_mode') != 'STANDALONE' and 'E_FOREIGN_ACTIVE_ORDER' in blocks:
-        result.update(
-            title='存在未归属活动委托',
-            detail_target='markets',
-            detail_text='查看受影响合约',
-            items=['当前存在未纳入本周期的活动委托，等待其完结后继续。'],
-        )
-    elif connection.get('execution_mode') != 'STANDALONE' and external:
-        contracts = len({row.get('contract_id') for row in external})
-        quantity = sum(int(row.get('quantity') or 0) for row in external)
-        result.update(
-            title='存在未归属持仓（Legacy 模式不主动平仓）',
-            detail_target='external',
-            detail_text='查看持仓差异',
-            items=[f'{contracts} 个合约、共 {quantity} 手不属于当前策略周期。'],
         )
     elif issue:
         result.update(title='命令结果待核对', detail_target='orders', detail_text='查看当前委托', items=[issue])

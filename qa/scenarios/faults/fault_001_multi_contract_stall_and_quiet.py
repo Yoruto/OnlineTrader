@@ -99,8 +99,8 @@ def run(work_dir: Path) -> dict[str, object]:
             ticks_by_contract={code: {"drop_tick": True} for code in CONTRACTS},
         )
         mh5 = (r5.workbench.get("configuration") or {}).get("market_health") or {}
-        if mh5.get("status") != "FEED_SUSPECTED_STALLED" or not mh5.get("feed_entry_blocked"):
-            raise AssertionError(f"All-silent feed must classify FEED_SUSPECTED_STALLED & block entry, got {mh5}")
+        if mh5.get("status") != "FEED_SUSPECTED_STALLED":
+            raise AssertionError(f"All-silent feed must classify FEED_SUSPECTED_STALLED, got {mh5}")
         if r5.outbound_events:
             raise AssertionError(f"INV-010: stalled feed emitted orders: {r5.outbound_events}")
 

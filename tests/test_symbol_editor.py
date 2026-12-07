@@ -93,7 +93,7 @@ class SymbolEditorTests(unittest.TestCase):
         dialog.fields['code'].setText('cu2701'); dialog.fields['stop_offset'].setText('-1')
         self.assertFalse(dialog.validate_symbol()); self.assertIn('止损请填写大于等于 0 的数字。', dialog.error_label.text())
         dialog.fields['stop_offset'].setText('12'); dialog.fields['half_close_ratio'].setText('101')
-        self.assertFalse(dialog.validate_symbol()); self.assertTrue(dialog.more_button.isChecked())
+        self.assertFalse(dialog.validate_symbol()); self.assertEqual(dialog.parameter_tabs.currentIndex(), 1)
         self.assertIn('0～100', dialog.error_label.text())
         self.assertIsNone(dialog.result_profile)
 
@@ -108,7 +108,7 @@ class SymbolEditorTests(unittest.TestCase):
 
     def test_footer_is_inside_small_dialog_with_advanced_fields_and_error(self):
         dialog = self.dialog(); dialog.show(); dialog.resize(480, 360)
-        dialog.more_button.setChecked(True); dialog.fields['code'].setText('cu2701')
+        dialog.parameter_tabs.setCurrentIndex(1); dialog.fields['code'].setText('cu2701')
         dialog.fields['half_close_ratio'].setText('101'); dialog.validate_symbol()
         self.app.processEvents()
         for button in (dialog.confirm_button, dialog.cancel_button):

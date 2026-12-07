@@ -213,7 +213,9 @@ class DsvClockInputChainTests(unittest.TestCase):
         self.start(entry_confirm_timeout=3)
         self.step()
         self.clock.advance(1000, wall_ms=31000)
-        self.assertEqual(self.step()['effects'], [])
+        jump = self.step()
+        # Cancels are never blocked by wall-clock jump; entry_confirm_timeout still advances strictly on monotonic time.
+        self.assertTrue(all(e['kind'] == 'CANCEL' for e in jump['effects']))
         self.assertEqual(self.session.snapshot()['clock_recovery_required'], 'WALL_CLOCK_DISCONTINUITY')
         self.assertEqual(self.step(2000)['effects'], [])
         self.assertFalse(self.session.snapshot()['symbols'][CONTRACT]['position']['entry_stopped'])

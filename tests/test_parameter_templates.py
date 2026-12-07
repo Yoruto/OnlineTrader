@@ -31,7 +31,7 @@ class ParameterTemplateTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, code)
 
     def test_read_empty_neither_creates_directory_nor_kernel(self):
-        with patch("online_trader.kernel.engine.Kernel", side_effect=AssertionError("No kernel")):
+        with patch("online_trader.dsv_runtime.standalone_owner.create_standalone_owner", side_effect=AssertionError("No owner")):
             snapshot = self.store.read()
         self.assertEqual(snapshot.summary()["names"], [])
         self.assertEqual(snapshot.revision, 0)

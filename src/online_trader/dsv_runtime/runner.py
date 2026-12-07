@@ -29,7 +29,6 @@ from online_trader.dsv_runtime.runner_commands import RunnerCommandsMixin
 from online_trader.dsv_runtime.runner_preview import RunnerPreviewMixin
 from online_trader.dsv_runtime.runner_protection import RunnerProtectionMixin, _initial_symbol, _utc
 from online_trader.dsv_storage.journal import Journal
-from online_trader.dsv_storage.workbench_evidence import WorkbenchEvidence
 from online_trader.errors import TraderError
 from online_trader.gateway.ports import OnlineSimulationPort
 from online_trader.runtime.instance import AccountLock
@@ -69,7 +68,7 @@ def _day(value):
     raise TraderError('E_DSV_SCOPE', 'Expected a canonical cabinet trading day')
 
 def initial_state(trading_day, contracts):
-    return {'running': False, 'sequence': 0, 'monotonic_ms': None, 'session_id': None,
+    return {'running': False, 'auth_mode': 'NOT_STARTED', 'sequence': 0, 'monotonic_ms': None, 'session_id': None,
             'trading_day': trading_day, 'synchronized': True, 'owner_fault_code': None,
             'config_revision': '1',
             'symbols': {key: _initial_symbol() for key in contracts}, 'orders': {}, 'retired_positions': {},
@@ -90,8 +89,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 if (_owner_binding.account_key, _owner_binding.provider) != (account_key, provider):
                     raise TraderError('E_DSV_SCOPE', 'Standalone binding differs from the DSV session scope')
             if (type(port) is not DsvSdkAdapter
-                    or not port.matches_online_scope(account_key, provider,
-                                                     owner_mode='STANDALONE' if standalone else 'REPLACEMENT')
+                    or not port.matches_online_scope(account_key, provider, owner_mode='STANDALONE')
                     or standalone and _execution_lock is not _owner_binding.account_lock
                     or not standalone and (type(_execution_lock) is not AccountLock
                                             or not _execution_lock.matches(account_key))):
@@ -104,7 +102,6 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         self._failed = False
         self._busy = False
         self._database = database
-        self._workbench_reader = None
         self.runtime_identity = None
         self.round_timing = {}
         self._lock = _execution_lock if _execution_lock is not None else AccountLock(account_key)
@@ -128,6 +125,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             if not offline:
                 self._bind_online_owner()
             self._state.setdefault('trading_day', trading_day)
+            self._state.setdefault('auth_mode', 'TRADING' if self._state.get('running') else 'NOT_STARTED')
             self._state.setdefault('synchronized', True)
             self._state.setdefault('owner_fault_code', None)
             self._state.setdefault('owner_fault_detail', None)
@@ -192,8 +190,6 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         if self._owner != get_ident() or self._busy:
             raise TraderError('E_DSV_OWNER', 'The session must close on its owning thread')
         try:
-            if self._workbench_reader is not None:
-                self._workbench_reader.close()
             self._journal.close()
         finally:
             if self._owns_lock:
@@ -224,22 +220,6 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                         **self._controller.position_buckets(state, cycle, contract)})
         state.pop('retired_positions', None)
         return state
-
-    def workbench_evidence(self):
-        self._check_owner()
-        if self._workbench_reader is None:
-            self._workbench_reader = WorkbenchEvidence(self._database)
-        result = self._workbench_reader.request()
-        activity = [dict(row) for row in result['activity']]
-        fills = [dict(row) for row in result['fills']]
-        for row in activity + fills:
-            if order := self._state['orders'].get(row.get('child_order_id')):
-                row['contract_id'] = order['contract_id']
-                row['direction'] = order['direction']
-                row['native_offset'] = order['native_offset']
-            if row.get('reason') == 'EXPIRY_ENTRY_BLOCK':
-                row['min_days_to_expiry'] = self._trade['min_days_to_expiry']
-        return {'history_status': result['history_status'], 'activity': activity, 'fills': fills}
 
     def record_maintenance_event(self, kind, payload):
         """Record a non-order maintenance lifecycle event in the current boot Journal."""
@@ -464,45 +444,31 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 row['quote_observation'] = None
 
     def prepare_shutdown(self):
-        """Report unresolved child identities and activated owned lots without issuing commands."""
+        """Report unresolved child identities and activated owned lots via unified maintenance_policy."""
         self._check_owner()
-        orders = [order['child_order_id'] for order in self._state['orders'].values() if not execution_resolved(order)]
-        conv_cancels = [
-            str(nid) for nid, rec in (self._state.get('convergence_cancels') or {}).items()
-            if isinstance(rec, dict) and rec.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
-        ]
-        conflicts = [
-            code for code, row in self._state['symbols'].items()
-            if row.get('native_conflicts') or row.get('detached_positions') or row.get('ownership_conflict')
-        ]
-        positions = {}
-        preview_only = []
-        for key, row in self._state['symbols'].items():
-            pos = row.get('position')
-            if pos is None:
-                continue
-            if pos.get('awaiting_start_arm') and not pos.get('activated_in_boot') and not pos.get('children'):
-                preview_only.append(key)
-                continue
-            if pos.get('owned'):
-                positions[key] = pos['owned']
-        for contract, row in self._state['symbols'].items():
-            if detached := row.get('detached_positions'):
-                positions[contract] = positions.get(contract, 0) + sum(
-                    self._state['retired_positions'][key]['owned'] for key in detached)
-        synchronized = bool(self._state.get('synchronized', False))
+        from online_trader.runtime.maintenance_policy import evaluate_responsibility
+
+        summary = evaluate_responsibility(
+            self._state,
+            strategy_intent='RUNNING' if self._state.get('running') else 'STOPPED',
+        )
         result = {
-            'ready': not orders and not conv_cancels and not positions and not conflicts,
-            'unresolved_children': orders,
-            'owned_lots': positions,
+            'ready': (
+                not summary['unresolved_child_ids']
+                and not summary['unresolved_convergence_cancel_ids']
+                and not summary['protected_lots']
+                and not summary['conflict_contracts']
+            ),
+            'unresolved_children': summary['unresolved_child_ids'],
+            'owned_lots': summary['protected_lots'],
         }
-        if preview_only:
-            result['preview_only_contracts'] = sorted(preview_only)
-        if conv_cancels:
-            result['unresolved_convergence_cancels'] = sorted(conv_cancels)
-        if conflicts:
-            result['allocation_conflicts'] = conflicts
-        result['synchronized'] = synchronized
+        if summary['preview_only_contracts']:
+            result['preview_only_contracts'] = sorted(summary['preview_only_contracts'])
+        if summary['unresolved_convergence_cancel_ids']:
+            result['unresolved_convergence_cancels'] = summary['unresolved_convergence_cancel_ids']
+        if summary['conflict_contracts']:
+            result['allocation_conflicts'] = summary['conflict_contracts']
+        result['synchronized'] = summary['synchronized']
         return result
 
     def active_timers(self):
@@ -823,8 +789,8 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         if day != old_day:
             self._roll_day(state, day, expire_prior_orders=not standalone_mode)
             self._reset_algo_velocity_baselines()
-            if self._sdk_port is not None or standalone_mode:
-                state['running'] = False
+            state['auth_mode'] = 'NOT_STARTED'
+            state['running'] = False
         if state['session_id'] is not None and frame['session_id'] != state['session_id']:
             self._reset_algo_velocity_baselines()
         needs_sync = not state['synchronized']
@@ -845,13 +811,10 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             } | sync_required
         )
         self._controller.accept_native(state, frame['native'])
-        if frame.get('broker_present_orders'):
-            self._controller.record_broker_presence(state, frame['broker_present_orders'], frame=frame)
         if frame.get('absent_orders'):
             native_seen = {fact['child_order_id'] for fact in frame['native']}
-            present_seen = {item['child_order_id'] for item in frame.get('broker_present_orders', ())}
             for child_id in frame['absent_orders']:
-                if child_id in native_seen or child_id in present_seen:
+                if child_id in native_seen:
                     raise TraderError('E_DSV_NATIVE_FACT', 'Negative reconciliation contradicts native facts in this round')
                 self._controller.confirm_absent(state, child_id, frame=frame)
         if (
@@ -864,16 +827,10 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 for fact in frame['native']
                 if fact.get('kind') == 'ORDER' and fact.get('status') == 'ALIVE'
             }
-            present_order_children = {
-                item['child_order_id']
-                for item in frame.get('broker_present_orders', ())
-                if item.get('source') in {'MAIN_ORDER', 'PROBE_ORDER'}
-            }
             self._expire_prior_day_local_orders(
                 state,
                 day,
                 active_native_children=alive_native_children,
-                present_children=present_order_children,
             )
             pending = {
                 child for child in pending
@@ -882,19 +839,10 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         if frame.get('synchronized') is False:
             self._mark_unsynchronized(state)
             self._reset_algo_velocity_baselines()
-        if (needs_sync or has_sync_isolation or sync_required) and frame.get('synchronized') is True:
+        if needs_sync and frame.get('synchronized') is True:
             self._synchronize(state, frame, pending)
-            if needs_sync:
-                self._reset_algo_velocity_baselines()
-            else:
-                isolated_contracts = set(pending_map) | {
-                    state['orders'][cid]['contract_id'] for cid in sync_required if cid in state['orders']
-                }
-                for cid in isolated_contracts:
-                    self._reset_algo_velocity_baselines(cid)
+            self._reset_algo_velocity_baselines()
         if getattr(self, '_standalone_convergence', False) and state['synchronized']:
-            if origin_update := frame.get('manual_origin_audit_update'):
-                self._apply_manual_origin_audit(state, origin_update, frame['sequence'])
             recovery = state.get('startup_recovery') or {}
             needs_startup = bool(frame.get('startup_account_facts')) or any(
                 c not in recovery or bool((recovery.get(c) or {}).get('recovery_deferred_by_disposal'))
@@ -983,14 +931,10 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 timing.recover(row, contract)
                 if position := row['position']:
                     timing.recover(position, position['id'])
-                clock_fault = state.get('clock_recovery_required')
-                observed['calendar_clock_unverified'] = clock_fault not in (
-                    None, 'OWNER_SCHEDULING_GAP')
             perm = infer_offline_market_permission(
                 observed,
                 symbol_frame['wall_time'],
-                clock_unverified=bool(
-                    observed.get('calendar_clock_unverified') or state.get('clock_recovery_required')),
+                clock_unverified=False,
             )
             observed['market_permission'] = perm
             row['market_permission'] = perm
@@ -1074,8 +1018,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         if getattr(self, '_standalone_convergence', False) and state['synchronized']:
             unconfigured_observed = []
             for um in frame.get('unconfigured_markets', ()):
-                um_perm = infer_offline_market_permission(
-                    um, frame['wall_time'], clock_unverified=bool(state.get('clock_recovery_required')))
+                um_perm = infer_offline_market_permission(um, frame['wall_time'], clock_unverified=False)
                 uticks = um.get('ticks') or ()
                 utick = uticks[-1] if (uticks and um_perm['continuous_matching']) else None
                 unconfigured_observed.append(um | {'tick': utick, 'market_permission': um_perm})
@@ -1090,98 +1033,20 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                     state['convergence_status'] = statuses
                     self._emit_convergence_diagnostics(statuses, events)
                     return effects
-                cleanup_statuses = {}
-                cleanup_events = []
                 effects = self._controller.reconcile_stopped_convergence(
                     state, observed_configured, unconfigured_observed, ext_orders,
                     wall_time=conv_wall_s, wall_iso=frame['wall_time'], mono_time=conv_mono_s,
-                    status_out=cleanup_statuses, events_out=cleanup_events,
                 )
                 preview = self._compute_convergence_preview(
                     state, observed_configured, unconfigured_observed, ext_orders,
-                    wall_iso=frame['wall_time'], clock_unverified=bool(state.get('clock_recovery_required')),
+                    wall_iso=frame['wall_time'], clock_unverified=False,
                 )
-                for cid, cstat in cleanup_statuses.items():
-                    preview[cid] = cstat
                 state['convergence_status'] = preview
-                if cleanup_events or cleanup_statuses:
-                    self._emit_convergence_diagnostics(preview, cleanup_events)
                 return effects
         effects = plan_execution_round(self._controller, state, execution_work, converge=converge)
         if getattr(self, '_standalone_convergence', False):
             update_account_close_rows(state, list(market_rows.values()) + frame.get('unconfigured_markets', []))
         return decisions, effects
-
-    def _apply_manual_origin_audit(self, state, update, sequence):
-        day = update.get('day') or state['trading_day']
-        audit_root = state.setdefault('manual_origin_audit', {})
-        # Retain current day audit only to avoid unbounded checkpoint growth.
-        for stale_day in [k for k in audit_root if k != day]:
-            audit_root.pop(stale_day, None)
-        audit_day = audit_root.setdefault(day, {
-            'degraded_orders': {},
-            'locked_non_manual': {},
-            'reconfirmed_manual': {},
-        })
-        health = update.get('health')
-        if isinstance(health, dict):
-            prev_state = (state.get('manual_origin_health') or {}).get('state')
-            state['manual_origin_health'] = dict(health)
-            if health.get('state') != prev_state:
-                self._journal.event('MANUAL_ORIGIN_HEALTH_CHANGED', {
-                    'trading_day': day,
-                    'previous_state': prev_state,
-                    'state': health.get('state'),
-                    'error_kind': health.get('error_kind'),
-                    'quarantine_path': health.get('quarantine_path'),
-                    'sequence': sequence,
-                })
-        new_degraded = update.get('degraded_orders') or {}
-        if new_degraded:
-            degraded_map = audit_day.setdefault('degraded_orders', {})
-            added = {}
-            for oid, info in new_degraded.items():
-                if oid not in degraded_map:
-                    entry = dict(info) | {'first_degraded_seq': sequence}
-                    degraded_map[oid] = entry
-                    added[oid] = entry
-            if added:
-                self._journal.event('MANUAL_ORIGIN_DEGRADED', {
-                    'trading_day': day,
-                    'orders': added,
-                    'health_state': (health or {}).get('state') if isinstance(health, dict) else None,
-                    'sequence': sequence,
-                })
-        new_locked = update.get('lock_non_manual') or {}
-        if new_locked:
-            locked_map = audit_day.setdefault('locked_non_manual', {})
-            added_lock = {}
-            for oid, info in new_locked.items():
-                if oid not in locked_map:
-                    entry = dict(info) | {'locked_seq': sequence}
-                    locked_map[oid] = entry
-                    added_lock[oid] = entry
-            if added_lock:
-                self._journal.event('MANUAL_ORIGIN_LOCKED_NON_MANUAL', {
-                    'trading_day': day,
-                    'orders': added_lock,
-                    'sequence': sequence,
-                })
-        new_reconfirmed = update.get('reconfirmed_manual') or {}
-        if new_reconfirmed:
-            reconf_map = audit_day.setdefault('reconfirmed_manual', {})
-            added_reconf = {}
-            for oid, info in new_reconfirmed.items():
-                if oid not in reconf_map:
-                    entry = dict(info) | {'reconfirmed_seq': sequence}
-                    reconf_map[oid] = entry
-                    added_reconf[oid] = entry
-            if added_reconf:
-                self._journal.event('MANUAL_ORIGIN_RECONFIRMED', {
-                    'trading_day': day,
-                    'orders': added_reconf,
-                    'sequence': sequence,
-                })
 
     def _observe_clock(self, state, frame, timing):
         state.update(time_semantics_version=TIME_SEMANTICS, time_sample=frame['time_sample'],
@@ -1336,28 +1201,8 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         claimed = set(frame.get('sync_orders', []))
         if not claimed <= seen:
             raise TraderError('E_DSV_SYNC', 'Synchronization lists an order without an original snapshot in this round')
+        state.pop('sync_pending_by_contract', None)
         missing = sorted(child for child in pending if child not in claimed and not execution_resolved(state['orders'][child]))
-        missing_by_contract = {}
-        for child in missing:
-            missing_by_contract.setdefault(state['orders'][child]['contract_id'], []).append(child)
-        prior_contracts = set(state.get('sync_pending_by_contract') or {})
-        if missing_by_contract:
-            state['sync_pending_by_contract'] = missing_by_contract
-        else:
-            state.pop('sync_pending_by_contract', None)
-        for contract in sorted(prior_contracts | set(missing_by_contract)):
-            c_missing = missing_by_contract.get(contract)
-            if c_missing:
-                unknown_c = [child for child in c_missing if state['orders'][child]['send_state'] == 'UNKNOWN']
-                self._diag().observe_block(
-                    ('synchronize_orders', contract),
-                    active=True,
-                    contract_id=contract,
-                    reason='SYNCHRONIZE_PENDING_CHILDREN_MISSING',
-                    detail=f'missing={",".join(c_missing)};unknown={",".join(unknown_c)}',
-                )
-            else:
-                self._diag().observe_block(('synchronize_orders', contract), active=False, contract_id=contract)
         if missing:
             unknown_missing = [child for child in missing if state['orders'][child]['send_state'] == 'UNKNOWN']
             self._diag().observe_block(
@@ -1366,41 +1211,16 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 reason='SYNCHRONIZE_PENDING_CHILDREN_MISSING',
                 detail=f'missing={",".join(missing)};unknown={",".join(unknown_missing)}',
             )
-            if (
-                not getattr(self, '_standalone_convergence', False)
-                and state['symbols']
-                and all(contract in missing_by_contract for contract in state['symbols'])
-            ):
-                state['synchronized'] = False
-                return
         else:
             self._diag().observe_block(('synchronize', 'ACCOUNT'), active=False)
         for market in frame['market']:
             row = state['symbols'][market['contract_id']]
             position = row['position']
-            if market['contract_id'] in missing_by_contract or row.get('detached_positions') or row.get('native_conflicts'):
-                continue
-            if market.get('standalone_external_model'):
-                if position is not None and not self._controller.proves_position(
-                        state, position, market, for_effect='REDUCE'):
-                    row['ownership_conflict'] = 'POSITION_UNDERCOVERED'
-                else:
-                    row.pop('ownership_conflict', None)
-                continue
-            if position is not None and not self._controller.proves_position(state, position, market):
-                proof_reason = self._controller._position_proof_reason(state, position, market)
-                self._diag().observe_block(
-                    ('synchronize_position', market['contract_id']),
-                    active=True,
-                    contract_id=market['contract_id'],
-                    position_id=position['id'],
-                    reason='SYNCHRONIZE_POSITION_MISMATCH',
-                    detail=proof_reason,
-                    dedupe_signature=('SYNCHRONIZE_POSITION_MISMATCH', (proof_reason or '').split('(', 1)[0]),
-                )
-                return
-            self._diag().observe_block(('synchronize_position', market['contract_id']), active=False,
-                                       contract_id=market['contract_id'])
+            if position is not None and not self._controller.proves_position(
+                    state, position, market, for_effect='REDUCE'):
+                row['ownership_conflict'] = 'POSITION_UNDERCOVERED'
+            else:
+                row.pop('ownership_conflict', None)
         state['synchronized'] = True
 
     def _quote_fresh_for_open(self, market, tick, *, timing=None):
@@ -1451,10 +1271,6 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
 
     def _evaluate_symbol(self, state, row, market, frame, spec, *, timing=None, all_markets=None):
         position, tick = row['position'], market['tick']
-        if not getattr(self, '_standalone_convergence', False) and (row.get('detached_positions') or row.get('native_conflicts')):
-            if not row.get('native_conflicts') and position and 'close_request_at' in position:
-                self._synchronize_protection_exit(state, position, market, frame, spec, timing=timing)
-            return [{'reason': 'LATE_FILL_OWNERSHIP_REVIEW', 'rule_ids': ['I01', 'I02']}]
         if position is not None:
             if position.get('awaiting_start_arm') and not state['running']:
                 return [{'reason': 'STARTUP_PROVED_AWAITING_START', 'rule_ids': ['D14']}]
@@ -1480,12 +1296,14 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         if any(order['contract_id'] == market['contract_id'] and not execution_resolved(order)
                and not order.get('convergence_order') for order in state['orders'].values()):
             return [{'reason': 'UNRESOLVED_PRIOR_CHILD', 'rule_ids': ['I02']}]
+        ttl_until_raw = row.get('unconfirmed_open_ttl_cooldown_until_mono_ns')
+        if isinstance(ttl_until_raw, str) and ttl_until_raw.isdecimal():
+            if time.monotonic_ns() < int(ttl_until_raw):
+                return [{'reason': 'UNRESOLVED_PRIOR_CHILD', 'rule_ids': ['I02']}]
+            row.pop('unconfirmed_open_ttl_cooldown_until_mono_ns', None)
+            row.pop('unconfirmed_open_ttl_child_id', None)
         if not state['running']:
             return [{'reason': 'USER_STOPPED', 'rule_ids': ['D14']}]
-        if getattr(self, '_standalone_convergence', False):
-            rec = (state.get('startup_recovery') or {}).get(market['contract_id'])
-            if row.get('trade_statistics_pending') or rec is None or rec.get('status') == 'EVIDENCE_PENDING':
-                return [{'reason': 'STARTUP_EVIDENCE_PENDING', 'rule_ids': ['I01', 'I02']}]
         if market.get('standalone_external_model'):
             has_conv_pending = any(
                 o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not execution_resolved(o)
@@ -1552,15 +1370,8 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             )
             if reason:
                 return [{'reason': reason, 'rule_ids': ['I02']}]
-        if getattr(self, '_standalone_convergence', False):
-            if market.get('position_known') is False:
-                return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
-        else:
-            if frame.get('account_positions_complete') is False:
-                return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
-            if self._trade.get('max_symbols_enabled') and isinstance(all_markets, dict):
-                if any(m.get('position_known') is False for m in all_markets.values()):
-                    return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
+        if market.get('position_known') is False:
+            return [{'reason': 'POSITION_FACTS_UNAVAILABLE', 'rule_ids': ['I01', 'I02']}]
         rows = tuple(state['symbols'].values())
         active = sum(not candidate['day_stop'] for candidate in rows)
         opened = sum(bool(candidate['position'] and candidate['position']['owned']) for candidate in rows)

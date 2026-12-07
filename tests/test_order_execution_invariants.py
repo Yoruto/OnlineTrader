@@ -202,56 +202,6 @@ class OrderExecutionInvariants(unittest.TestCase):
                                   if r['contract_id'] == contract]
                         self.assertEqual(sends2, round2_expected)
 
-    def test_sync_missing_in_flight_cancel_does_not_mask_ready_order_in_owner(self):
-        with TemporaryDirectory() as root:
-            with self._started_owner(root) as (runtime, client):
-                # Round 2: 2 lots long -> first convergence close A (2 lots).
-                runtime.submit(_offline_frame(2, long_qty=2, last='1050'))
-                first = self._view(client, lambda view: len(view['orders']) == 1)['orders'][0]
-                first_id = first['child_order_id']
-
-                # Round 3: A acknowledged ALIVE, long grows to 4 -> second close B (2 lots).
-                ack_a = _order_fact(first_id, 'broker-a', CONTRACT, 'SELL', 'CLOSE', 2, status='ALIVE', filled=0)
-                f3 = _offline_frame(3, long_qty=4, last='1050', facts=[ack_a])
-                f3['sync_orders'] = [first_id]
-                runtime.submit(f3)
-                view3 = self._view(client, lambda view: len(view['orders']) == 2)
-                second_id = next(o['child_order_id'] for o in view3['orders'] if o['child_order_id'] != first_id)
-
-                # Round 4: both A and B are ALIVE, long drops to 2 -> B is selected to cancel (in-flight).
-                ack_b = _order_fact(second_id, 'broker-b', CONTRACT, 'SELL', 'CLOSE', 2, status='ALIVE', filled=0)
-                f4 = _offline_frame(4, long_qty=2, last='1050', facts=[ack_b])
-                f4['sync_orders'] = [first_id, second_id]
-                runtime.submit(f4)
-                self._view(
-                    client,
-                    lambda view: any(
-                        o['child_order_id'] == second_id and o['cancel_status'] in {'CALL_RETURNED', 'UNKNOWN'}
-                        for o in view['orders']
-                    ),
-                )
-                self.assertEqual([req['child_order_id'] for req in runtime.adapter.cancellations], [second_id])
-
-                # Round 5: disconnect -> Round 6: reconnect where A is synced ALIVE but B is missing
-                # from broker order sync (so B enters sync_pending_by_contract).
-                # B must keep its reservation and not be retried, and MUST NOT mask cancelling A.
-                f5 = _offline_frame(5, long_qty=2, last='1050')
-                f5['synchronized'] = False
-                runtime.submit(f5)
-                self._view(client, lambda view: not view['connection']['synchronized'])
-
-                f6 = _offline_frame(6, long_qty=2, last='1050', facts=[ack_a])
-                f6['sync_orders'] = [first_id]
-                runtime.submit(f6)
-                self._view(
-                    client,
-                    lambda view: any(req['child_order_id'] == first_id for req in runtime.adapter.cancellations),
-                )
-                self.assertEqual(
-                    [req['child_order_id'] for req in runtime.adapter.cancellations],
-                    [second_id, first_id],
-                )
-
     def test_cancel_coverage_requires_synced_alive_retryable_in_flight_order(self):
         ready_a = {
             'child_order_id': 'order-a', 'contract_id': CONTRACT, 'original_qty': 5, 'filled_qty': 0,
@@ -363,12 +313,11 @@ class OrderExecutionInvariants(unittest.TestCase):
                     'external_order_reservations': [crossing_external],
                 }
                 effects = controller.plan_priced_effects(state, row, market, wall_time=100.0, only='REDUCE')
-                self.assertEqual(effects, [])
-                self.assertEqual(position['execution_reason'], 'EXTERNAL_ORDER_PRICE_CONFLICT')
-                projection = controller.target_projection(state, row)
-                self.assertEqual(projection['status'], 'BLOCKED')
-                self.assertEqual(projection['reason'], 'EXTERNAL_ORDER_PRICE_CONFLICT')
-                self.assertEqual(_exit_wait_reason(row, position, projection), 'EXTERNAL_ORDER_PRICE_CONFLICT')
+                # Standalone non-blocking principle: protective exit is NEVER blocked by EXTERNAL_ORDER_PRICE_CONFLICT.
+                self.assertEqual(len(effects), 1)
+                self.assertEqual(effects[0]['kind'], 'SEND')
+                self.assertEqual(effects[0]['quantity'], 2)
+                self.assertNotEqual(position.get('execution_reason'), 'EXTERNAL_ORDER_PRICE_CONFLICT')
             finally:
                 journal.close()
 

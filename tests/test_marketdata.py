@@ -8,9 +8,28 @@ from online_trader.contracts.codec import canonical_bytes,content_hash
 from online_trader.errors import TraderError
 from online_trader.marketdata import ReferenceStore,review_calendar
 from online_trader.scheduling.calendar import TradingCalendar
-from tests import test_online_dsv as fixtures
 
-day_calendar=fixtures.day_calendar
+
+def day_calendar(code='DCE.p2701'):
+    return TradingCalendar.from_record({
+        'schema_version': 'TRADING_CALENDAR/1',
+        'calendar_id': 'offline-dsv-day',
+        'calendar_version': '1',
+        'complete': True,
+        'coverage_from_utc': '2026-11-10T00:00:00Z',
+        'coverage_to_utc': '2026-11-10T08:00:00Z',
+        'contracts': [{
+            'contract_id': code,
+            'sessions': [{
+                'session_id': 'day',
+                'trading_day': '2026-11-10',
+                'open_utc': '2026-11-10T01:00:00Z',
+                'close_utc': '2026-11-10T07:00:00Z',
+                'is_opening_session': True,
+                'force_close_at_end': True,
+            }],
+        }],
+    })
 
 
 def package():
@@ -72,37 +91,3 @@ class ReferenceDataTests(unittest.TestCase):
     def test_missing_coverage_never_proves_day_reset(self):
         result=day_calendar().transition('DCE.p2701','2026-11-10T02:00:00Z','2026-11-11T02:00:00Z')
         self.assertFalse(result['complete']);self.assertIsNone(result['changed']);self.assertTrue(result['preserve_original_protection'])
-
-
-class ExtendedNativeHistoryTests(unittest.TestCase):
-    def setUp(self):self.case=fixtures.OnlineDsvTests();self.case.setUp()
-    def tearDown(self):self.case.tearDown()
-    def test_native_full_window_and_over_4096_history_rebuild_without_entry_replay(self):
-        from datetime import datetime,timedelta
-        x=self.case
-        first=datetime.fromisoformat('2026-11-10T01:00:00Z')
-        ticks=({'at': (first + timedelta(microseconds=index*85_500)).isoformat(), 'last': 1055}
-               for index in range(4200))
-        x.start(history=False, native_ticks=ticks, arm=False)
-        self.assertFalse(x.kernel._armed);self.assertEqual(x.api.inserted,[])
-        self.assertEqual(x.session.feed._accepted[(x.code,x.port.source_epoch)],4199)
-    def test_native_time_regression_cannot_fake_a_complete_path(self):
-        x=self.case;x.start();rows=x.api.serials[x.code].rows
-        rows[-1]['datetime']=rows[0]['datetime']-1000
-        with self.assertRaises(TraderError):x.session.feed.batches()
-
-    def test_day_change_latches_original_exit_barrier_without_clearing_protection(self):
-        from datetime import timedelta
-        record=day_calendar().to_record();record['coverage_to_utc']='2026-11-11T08:00:00Z'
-        period=copy.deepcopy(record['contracts'][0]['sessions'][0]);period.update(session_id='next-day',trading_day='2026-11-11',
-            open_utc='2026-11-11T01:00:00Z',close_utc='2026-11-11T07:00:00Z')
-        record['contracts'][0]['sessions'].append(period);calendar=TradingCalendar.from_record(record)
-        x=self.case
-        with patch.object(fixtures,'day_calendar',return_value=calendar):x.entered()
-        before=copy.deepcopy(x.cycle()['protection']);plan=copy.deepcopy(x.cycle()['plan']);calls=len(x.api.inserted)
-        x.clock.value+=timedelta(days=1)
-        self.assertTrue(x.session.check_day_transition());x.kernel.wait_idle()
-        self.assertFalse(x.kernel._armed);self.assertTrue(x.kernel.recovery_required)
-        self.assertEqual(x.cycle()['plan'],plan);self.assertEqual(x.cycle()['protection'],before);self.assertEqual(len(x.api.inserted),calls)
-        x.session.check_day_transition();x.kernel.wait_idle()
-        self.assertEqual(len(x.kernel.ledger.query("SELECT event_seq FROM event_journal WHERE event_type='ONLINE_DSV_DAY_CHANGE_REQUIRES_RECONCILIATION'")),1)

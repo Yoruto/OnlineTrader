@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
 from online_trader.dsv_runtime.order_risk import order_risk
-from online_trader.dsv_runtime.types import CloseBucket, PositionBuckets
+from online_trader.dsv_runtime.types import CloseBucket
 
 SPLIT_CLOSE_EXCHANGES = frozenset({'SHFE', 'INE'})
 
@@ -195,16 +195,6 @@ class CloseBudget:
     frozen_total: int = 0
     buckets_incomplete: bool = False
 
-    @property
-    def buckets(self) -> PositionBuckets:
-        return PositionBuckets(
-            today=self.today,
-            historical=self.historical,
-            total=self.total,
-            separated=self.separated,
-            buckets_incomplete=self.buckets_incomplete,
-        )
-
     def _used(self, bucket: str, position_id: str | None = None) -> int:
         return sum(item.quantity for item in self.reservations
                    if (bucket == 'combined' or item.bucket in {bucket, 'unknown'})
@@ -286,7 +276,10 @@ def close_budget(
     today = market.get(f'{side}_today')
     historical = market.get(f'{side}_historical')
     buckets_incomplete = False
-    if today is None or historical is None or today + historical != total:
+    if separated and market.get('position_buckets_inconsistent'):
+        buckets_incomplete = bool(known and total > 0)
+        today, historical = 0, 0
+    elif today is None or historical is None or today + historical != total:
         if market.get('standalone_external_model'):
             today = min(total, max(0, int(today or 0)))
             historical = max(0, total - today)

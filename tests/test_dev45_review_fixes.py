@@ -263,7 +263,8 @@ class ConvergenceCancelRecoveryAndPhaseTests(unittest.TestCase):
         controller.dispatch(state, effs_probe)
         self.assertEqual(order['cancel_attempt'], 5)
 
-        # DISARMED path (reconcile_stopped_convergence) also probes after 120s without SEND effects.
+        # USER_STOPPED path (reconcile_stopped_convergence) also probes after 120s without SEND effects.
+        state['auth_mode'] = 'USER_STOPPED'
         with journal.transaction():
             effs_stopped = controller.reconcile_stopped_convergence(state, {}, um, [], wall_time=1257.0)
             journal.save(state)

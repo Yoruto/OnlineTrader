@@ -237,24 +237,3 @@ class WorkbenchDingTalkTests(unittest.TestCase):
         sounds.observe(self.view(3) | {'cycles':[old,new]})
         self.settle(1)
         self.assertIn('DCE.l2701',self.sent[0][1])
-
-    def test_owner_projects_first_confirmed_native_average_before_later_partial_trade(self):
-        from online_trader.kernel.workbench import workbench_view
-        from test_online_dsv import OnlineDsvTests
-
-        owner = OnlineDsvTests()
-        owner.setUp()
-        try:
-            owner.start(trade={'entry_slip_abort':False})
-            owner.quote()
-            order_id = owner.api.inserted[0]['order_id']
-            owner.api.fill(order_id,1,1054,finish=False)
-            owner.api.fill(order_id,2,1055,finish=False)
-            owner.session.step()
-            proof = {'status':'CONFIRMED','quantity':3,'value':'3164'}
-            self.assertEqual(workbench_view(owner.kernel)['cycles'][0]['initial_open_confirmation'], proof)
-            owner.api.fill(order_id,2,1056)
-            owner.session.step()
-            self.assertEqual(workbench_view(owner.kernel)['cycles'][0]['initial_open_confirmation'], proof)
-        finally:
-            owner.tearDown()

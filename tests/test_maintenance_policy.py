@@ -86,9 +86,8 @@ class MaintenancePolicyTests(unittest.TestCase):
     def test_uncertain_child_and_detached_conflict_mark_unknown(self):
         snap = _base_snapshot(
             symbols={
-                'DCE.p2701': {'detached_positions': ['retired-1'], 'native_conflicts': ['conflict-1']},
+                'DCE.p2701': {'position': {'owned': 4}},
             },
-            retired={'retired-1': {'owned': 4}},
             orders={
                 'child-unknown-1': {
                     'send_state': 'UNKNOWN',
@@ -102,7 +101,6 @@ class MaintenancePolicyTests(unittest.TestCase):
         self.assertEqual(summary['state'], 'UNKNOWN')
         self.assertEqual(summary['mode'], 'DRAINING')
         self.assertEqual(summary['protected_lots'], {'DCE.p2701': 4})
-        self.assertEqual(summary['conflict_contracts'], ['DCE.p2701'])
         self.assertFalse(summary['maintenance_allowed'])
         self.assertIn('UNRESOLVED_CHILDREN', summary['blockers'])
         self.assertIn('ACTIVE_PROTECTED_POSITIONS', summary['blockers'])

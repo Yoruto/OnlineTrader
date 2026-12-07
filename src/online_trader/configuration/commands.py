@@ -3,9 +3,7 @@
 import json
 from pathlib import Path
 
-from online_trader.configuration.baseline import (
-    check_reference_profile, legacy_baseline_available, load_parameter_reference, load_reference_approval,
-)
+from online_trader.configuration.baseline import load_parameter_reference
 from online_trader.configuration.files import export_profile, load_profile
 from online_trader.errors import TraderError
 
@@ -17,16 +15,8 @@ def add_parameter_parser(commands):
         command = actions.add_parser(action)
         command.add_argument("--input", type=Path, required=action == "diff")
         command.add_argument("--dsv", action="store_true", help="只提取原DSV配置中的业务设置")
-        if action == "export":command.add_argument("--output", type=Path, required=True)
-    for action in ("register", "save", "history"):
-        command = actions.add_parser(action)
-        command.add_argument("--data-dir", type=Path, required=True)
-        command.add_argument("--account-key", required=True)
-        if action in {"register", "save"}:
-            command.add_argument("--input", type=Path, required=action == "save")
-            command.add_argument("--dsv", action="store_true")
-        if action == "save":
-            command.add_argument("--expected-revision", type=int, required=True)
+        if action == "export":
+            command.add_argument("--output", type=Path, required=True)
     actions.add_parser("desktop", help="打开离线参数预览窗口")
     calculator = actions.add_parser("calculate", help="从本地日线计算DSV偏移（只预览）")
     calculator.add_argument("--input", type=Path)
@@ -132,29 +122,6 @@ def run_parameters(args):
             result["exported"] = str(export_profile(applied, args.apply_output)); result["applied_profile_hash"] = applied.content_hash
     elif args.parameter_action in {"symbols-import", "symbols-export", "template-list", "template-save", "template-apply", "template-delete"}:
         result = _run_workspace(args)
-    elif args.parameter_action == "history":
-        from online_trader.kernel.configuration import read_catalog_file
-        result = read_catalog_file(args.data_dir / "ledger.db", args.account_key)
-    elif args.parameter_action in {"register", "save"}:
-        # Parse explicit input before opening a writer or creating a boot.
-        candidate = load_profile(args.input, dsv=args.dsv) if args.input is not None else None
-        ledger_path = args.data_dir / "ledger.db"
-        if args.parameter_action == "register":
-            if candidate is not None:
-                check_reference_profile(candidate, load_reference_approval())
-            elif not legacy_baseline_available():
-                from online_trader.kernel.configuration import read_catalog_file
-                if not ledger_path.is_file() or not read_catalog_file(ledger_path, args.account_key):
-                    raise TraderError("E_CONFIG_FILE", "Supply the confirmed original DSV profile with --input")
-        from online_trader.kernel.engine import Kernel
-        with Kernel(ledger_path, args.account_key) as kernel:
-            kernel.wait_idle()
-            if args.parameter_action == "register":
-                future = kernel.configurations.register_confirmed_baseline(candidate)
-            else:
-                future = kernel.configurations.save(candidate, expected_revision=args.expected_revision)
-            kernel.wait_idle()
-            result = future.result()
     else:
         baseline, approval = load_parameter_reference()
         candidate = load_profile(args.input, dsv=args.dsv) if args.input is not None else baseline

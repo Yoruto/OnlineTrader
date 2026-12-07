@@ -6,13 +6,21 @@ UTC timestamps describe sessions; they do not extend monotonic execution leases.
 """
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import re
 
 from online_trader.contracts.codec import canonical_bytes, strict_loads
 from online_trader.domain.values import identifier
 from online_trader.errors import TraderError
+
+
+CHINA_TIME = timezone(timedelta(hours=8))
+
+
+def is_night_session(moment: datetime) -> bool:
+    hour = moment.astimezone(CHINA_TIME).hour
+    return hour >= 18 or hour < 3
 
 
 SCHEMA_VERSION = "TRADING_CALENDAR/1"

@@ -3,12 +3,45 @@
 from collections.abc import Callable, Sequence
 from typing import Literal
 
-from PySide6.QtCore import QObject, Slot
+from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from online_trader.accounts import AccountStore
 from online_trader.configuration.dsv import DsvProfile
-from online_trader.desktop.startup import QuoteReferenceWorker
 from online_trader.errors import TraderError
+
+
+class QuoteReferenceWorker(QThread):
+    received = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, store, account_id, codes, parent, *, catalog=False, offset_query=None):
+        super().__init__(parent)
+        self.store, self.account_id, self.codes = store, account_id, codes
+        self.catalog = catalog
+        self.offset_query = offset_query
+        self.last_error_type: str | None = None
+        self.last_error_detail: str | None = None
+
+    def run(self):
+        from online_trader.runtime.startup_metadata import read_contract_catalog, read_startup_metadata
+
+        try:
+            if self.offset_query is not None:
+                from online_trader.runtime.startup_environment import fetch_offset_inputs
+
+                result = fetch_offset_inputs(self.store, self.account_id, *self.offset_query)
+            elif self.catalog:
+                result = read_contract_catalog(self.store, self.account_id)
+            else:
+                result = read_startup_metadata(self.store, self.account_id, self.codes, quote_preview=True)
+        except (TraderError, OSError, ValueError) as error:
+            self.last_error_type = getattr(error, 'cause_type', None) or type(error).__name__
+            self.last_error_detail = getattr(error, 'cause_detail', None) or f'{type(error).__name__}: {error}'
+            if not self.isInterruptionRequested():
+                self.failed.emit(getattr(error, 'code', 'E_STARTUP_METADATA'))
+        else:
+            if not self.isInterruptionRequested():
+                self.received.emit(result)
 
 ReadKind = Literal['reference', 'catalog', 'offset']
 OffsetQuery = tuple[DsvProfile, str, str]

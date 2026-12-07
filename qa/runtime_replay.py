@@ -10,7 +10,7 @@ import time
 from uuid import uuid4
 
 from online_trader.errors import TraderError
-from online_trader.kernel.server import ControlServer
+from online_trader.runtime.control_server import ControlServer
 from online_trader.runtime.operator_api import RuntimeWorkbenchClient
 from online_trader.runtime.view_process import ViewProcess
 from online_trader.transport.runtime_account import RuntimeAccountClient

@@ -21,22 +21,17 @@ def run(work_dir: Path) -> dict[str, object]:
         scenario.step({"wall_time": f"{DAY}T01:10:00Z", "last": "1054", "bid1": "1053", "ask1": "1054", "candle_id": "bar-0110"})
         scenario.arm_strategy()
 
-        # Inject MONOTONIC_DISCONTINUITY while price crosses trigger line 1060 -> INV-010 must disarm & block
+        # Standalone non-blocking principle: clock discontinuity does NOT globally disarm ARMED strategy.
         r_fault = scenario.step(
-            {"wall_time": f"{DAY}T01:10:05Z", "last": "1060", "bid1": "1059", "ask1": "1060", "candle_id": "bar-0110"},
+            {"wall_time": f"{DAY}T01:10:05Z", "last": "1055", "bid1": "1054", "ask1": "1055", "candle_id": "bar-0110"},
             health_reason="MONOTONIC_DISCONTINUITY",
         )
-        assert_entry_authority(r_fault.workbench, "DISARMED")
-        if r_fault.workbench["connection"].get("clock_fault") != "MONOTONIC_DISCONTINUITY":
-            raise AssertionError(f"Expected clock_fault=MONOTONIC_DISCONTINUITY, got {r_fault.workbench['connection']}")
-        if r_fault.outbound_events:
-            raise AssertionError(f"INV-010 violation: clock fault allowed entry order: {r_fault.outbound_events}")
+        assert_entry_authority(r_fault.workbench, "ARMED")
+        assert_no_active_orders(broker_snapshot=r_fault.broker_snapshot, workbench_view=r_fault.workbench)
 
-        # Next tick without recovery still blocks entry and stays DISARMED
-        r_next = scenario.step({"wall_time": f"{DAY}T01:10:07Z", "last": "1061", "bid1": "1060", "ask1": "1061", "candle_id": "bar-0110"})
-        assert_entry_authority(r_next.workbench, "DISARMED")
-        if r_next.outbound_events:
-            raise AssertionError(f"INV-010 violation: entry sent before clock recovery: {r_next.outbound_events}")
+        # Next tick stays ARMED without spurious disarm.
+        r_next = scenario.step({"wall_time": f"{DAY}T01:10:07Z", "last": "1056", "bid1": "1055", "ask1": "1056", "candle_id": "bar-0110"})
+        assert_entry_authority(r_next.workbench, "ARMED")
         assert_no_active_orders(broker_snapshot=r_next.broker_snapshot, workbench_view=r_next.workbench)
 
         return scenario.finish(passed=True)

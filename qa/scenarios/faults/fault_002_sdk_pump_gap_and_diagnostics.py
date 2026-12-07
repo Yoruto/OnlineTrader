@@ -55,8 +55,8 @@ def run(work_dir: Path) -> dict[str, object]:
             sdk_updated=True,
         )
         mh4 = (r4.workbench.get("configuration") or {}).get("market_health") or {}
-        if mh4.get("status") != "OWNER_STALLED" or not mh4.get("feed_entry_blocked"):
-            raise AssertionError(f"Expected OWNER_STALLED & entry blocked on 6s pump gap, got {mh4}")
+        if mh4.get("status") != "OWNER_STALLED":
+            raise AssertionError(f"Expected OWNER_STALLED on 6s pump gap, got {mh4}")
         assert_positions(broker_snapshot=r4.broker_snapshot, workbench_view=r4.workbench, long_qty=5)
 
         # 3. Advance one more tick after >1s so TargetMarketDiagnostics flushes the second summary window

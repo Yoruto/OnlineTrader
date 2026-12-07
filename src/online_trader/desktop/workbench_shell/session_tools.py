@@ -205,20 +205,7 @@ class WorkbenchSessionToolsCoordinator:
         )
 
     def open_legacy_daily_report(self) -> None:
-        host = self._host
-        host.open_reports()
-        reports = host._reports_window
-        if reports is None or reports.is_busy():
-            return
-        binding = None
-        if host.paired_launcher is not None:
-            binding = host.paired_launcher.packet / 'ledger.db', host.paired_account_key
-        elif host.store is not None and host.selected_account is not None:
-            account = host.selected_account
-            binding = host.store.ledger_path(account), account['account_key']
-        if binding is not None:
-            reports.bind_source(*binding)
-        reports.request_daily_export(allow_offline=binding is not None)
+        self.open_reports()
 
     def attach_selected(self) -> None:
         host = self._host
@@ -422,7 +409,7 @@ class WorkbenchSessionToolsCoordinator:
                 return
             now = clock.now()
         if scheduled['ends'] is None:
-            from online_trader.strategy.entry import CHINA_TIME
+            from online_trader.scheduling.calendar import CHINA_TIME
 
             local = now.astimezone(CHINA_TIME)
             scheduled['ends'] = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -445,31 +432,9 @@ class WorkbenchSessionToolsCoordinator:
             host.open_session(timed_trigger=trigger, now=now)
 
     def open_session(self, *, timed_trigger: Any = None, now: Any = None) -> None:
+        del timed_trigger, now
         host = self._host
-        if host.paired_launcher is not None:
-            if host._session_dialog is not None and host._session_dialog.scheduled_request is not None:
-                host._session_dialog.show()
-                host._session_dialog.raise_()
-                return
-            from online_trader.desktop.session import SessionDialog
-
-            host._session_dialog = SessionDialog(None, None, host, paired_launcher=host.paired_launcher)
-            host._session_dialog.show()
-            return
-        if host.store is None or host.selected_account is None:
-            host.notice_label.setText('请先通过本产品账户管理选择模拟账户。')
-            return
         if host.view is not None:
             host.start_strategy()
             return
-
-        def start_current() -> None:
-            from online_trader.desktop.startup import StrategyStarter
-
-            if host._strategy_starter is None:
-                host._strategy_starter = StrategyStarter(
-                    host.store, host.selected_account['account_id'], host.dashboard.parameters.profile, host,
-                )
-            host._strategy_starter.start(timed_trigger=timed_trigger, now=now)
-
-        host._action(start_current)
+        host.notice_label.setText('请先连接 Standalone Runtime 后再启动策略。')

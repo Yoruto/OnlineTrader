@@ -7,7 +7,6 @@ real temporary Journal / native-fact payloads.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal, NotRequired, TypedDict
 
@@ -32,8 +31,6 @@ class CancelCapability(StrEnum):
     READY = 'READY'
     IN_FLIGHT = 'IN_FLIGHT'
     IDENTITY_UNAVAILABLE = 'IDENTITY_UNAVAILABLE'
-    RETRIES_EXHAUSTED = 'RETRIES_EXHAUSTED'
-    RISK_REFUSED = 'RISK_REFUSED'
     NO_REMAINING_ORDER = 'NO_REMAINING_ORDER'
     FACT_CONFLICT = 'FACT_CONFLICT'
 
@@ -74,16 +71,14 @@ class ChildOrderRecord(TypedDict, total=False):
     local_order_id: str | None
     native_trading_day: str | None
     native_order_time_ns: str | None
-    broker_presence_observed: dict[str, Any] | None
     cancel_status: CancelStatus | str | None
     cancel_attempt: int
     cancel_seq: int
-    cancel_risk_blocked: bool
     convergence_order: bool
     local_send_rejection: dict[str, Any] | None
     local_cancel_rejection: dict[str, Any] | None
     last_cancel_dispatch: dict[str, Any] | None
-    cross_day_manual_resolution: dict[str, Any] | None
+    local_ttl_expiry: dict[str, Any] | None
     cross_day_local_expiry: dict[str, Any] | None
 
 
@@ -163,28 +158,3 @@ class PreparedEffectRecord(TypedDict):
     external_order: NotRequired[bool]
     throttle_mono_s: NotRequired[str]
     requested_wall_time: NotRequired[str]
-
-
-@dataclass(frozen=True, slots=True)
-class PositionBuckets:
-    """Immutable broker-proved position bucket capacities for one contract side."""
-
-    today: int
-    historical: int
-    total: int
-    separated: bool
-    buckets_incomplete: bool = False
-
-    def __post_init__(self) -> None:
-        if self.today < 0 or self.historical < 0 or self.total < 0:
-            raise ValueError('Position bucket quantities must be nonnegative')
-
-    def capacity_for(self, bucket: CloseBucket | str) -> int:
-        key = str(bucket)
-        if key == CloseBucket.TODAY:
-            return self.today
-        if key == CloseBucket.HISTORICAL:
-            return self.historical
-        if key == CloseBucket.COMBINED:
-            return self.total
-        return 0

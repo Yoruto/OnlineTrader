@@ -19,16 +19,15 @@ from online_trader.dsv_runtime.controller_reconciliation import (
     _bind_native,
     _native_id,
     _source_time_utc,
-    cross_day_unresolved_orders,
     tighten_target,
 )
 from online_trader.dsv_runtime.execution_planner import (
-    SymbolExecution, allow_cancel, cancel_elapsed_seconds, cancel_retry_due, external_may_cross, plan_execution_round,
-    plan_excess_cancellations, protection_priority,
+    SymbolExecution, allow_cancel, cancel_elapsed_seconds, cancel_retry_due, plan_execution_round,
+    plan_excess_cancellations,
 )
 from online_trader.dsv_runtime.order_diagnostics import OrderDiagnosticTracker
 from online_trader.dsv_runtime.order_risk import (
-    cancel_risk_blocked, execution_resolved, order_risk, terminal as terminal,
+    execution_resolved, locally_ttl_expired, order_risk, terminal as terminal,
 )
 from online_trader.dsv_runtime.target_execution import (
     account_target,
@@ -123,10 +122,7 @@ class ExplicitOrderController(
         return tracker
 
     def _is_standalone(self) -> bool:
-        return (
-            (getattr(self, 'scope', None) or {}).get('owner_mode') == 'STANDALONE'
-            or getattr(getattr(self, 'port', None), 'owner_mode', None) == 'STANDALONE'
-        )
+        return True
 
     @staticmethod
     def _disarm_all_entries(state) -> None:
@@ -184,8 +180,6 @@ class ExplicitOrderController(
         )
         return effect_record
 
-    _is_cancel_risk_blocked = staticmethod(cancel_risk_blocked)
-
     def new_manual_open(self, state: dict, command: dict) -> dict:
         child_id = 'child-' + uuid4().hex
         direction = 'BUY' if command['direction'] == 'LONG' else 'SELL'
@@ -203,12 +197,10 @@ class ExplicitOrderController(
     _cancel_elapsed_seconds = staticmethod(cancel_elapsed_seconds)
 
     def cancel(self, order, reason, *, retry_risk_refusal=False, wall_time=None, mono_time=None):
+        del retry_risk_refusal
         risk = order_risk(order)
         identity = risk.cancel_identity
-        if risk.cancel_capability != 'READY' and not (
-            retry_risk_refusal and risk.cancel_capability == 'RISK_REFUSED'
-            and identity is not None and not order.get('cancel_status')
-        ):
+        if risk.cancel_capability != 'READY':
             return None
         order['cancel_seq'] = order.get('cancel_seq', order.get('cancel_attempt', 0)) + 1
         order['cancel_attempt'] = order.get('cancel_attempt', 0) + 1
@@ -326,7 +318,11 @@ class ExplicitOrderController(
             routes = []
             remaining_need = needed
             if separated:
-                candidates = (('CLOSE', historical), ('CLOSETODAY', today))
+                candidates = (
+                    (('CLOSETODAY', today), ('CLOSE', historical))
+                    if position.get('open_day') == day
+                    else (('CLOSE', historical), ('CLOSETODAY', today))
+                )
             else:
                 candidates = (('CLOSE', total_qty),)
             for offset, cap_qty in candidates:
@@ -408,74 +404,6 @@ class ExplicitOrderController(
             return [], f'CLOSE_BUDGET_EXHAUSTED({detail})'
         return routes, None
 
-    def plan_detached(self, state, row, market, wall_time):
-        if (row.get('native_conflicts') or market.get('tick') is None
-                or market.get('external_orders') and not market.get('standalone_external_model')
-                or not market.get('allow_protective_exit', market.get('allow_new_order', True))):
-            return []
-        positions = [state['retired_positions'][identity] for identity in row['detached_positions']]
-        if row['position'] is not None:
-            positions.append(row['position'])
-        effects = []
-        for position in sorted(positions, key=protection_priority):
-            target = position.get('reviewed_exit_target')
-            if position is row['position'] and target is None:
-                target = position['exit_target']
-            if target is None or target >= position['owned']:
-                continue
-            accounting = self.target_accounting(state, position, 'REDUCE')
-            if accounting.needed_qty <= 0:
-                continue
-            old = self.child_orders(state, position, 'REDUCE')
-            if old and execution_resolved(old[-1]) and old[-1]['filled_qty'] < old[-1]['original_qty']:
-                last = old[-1]
-                newer_target = position.get('exit_revision', 0) > last.get('exit_revision', 0)
-                rejected_retry = self._retry_broker_exit_failure(
-                    position, last, market, newer_target, wall_time=wall_time)
-                if not rejected_retry and not self._retry_unsent_exit(last, market, newer_target) and (
-                        last['broker_state'] != 'CANCELLED' or not newer_target):
-                    continue
-            routes, _ = self._reduction_routes_with_reason(
-                state, position, market, accounting.needed_qty, positions=positions,
-            )
-            desired = self._desired(position, market, 'REDUCE', wall_time)
-            close_direction = 'SELL' if position['direction'] == 'LONG' else 'BUY'
-            crossing_external = (
-                []
-                if self._is_standalone()
-                else (
-                    [
-                        str(order.get('native_order_id') or '')
-                        for order in market.get('external_order_reservations', ())
-                        if external_may_cross(order, close_direction, desired)
-                    ]
-                    if desired is not None else []
-                )
-            )
-            block_key = ('controller', market['contract_id'], f"DETACHED_REDUCE:{position['id']}")
-            if routes and desired is not None and not crossing_external:
-                self._diag().observe_block(
-                    block_key, active=False, contract_id=market['contract_id'],
-                    position_id=position['id'], effect='REDUCE',
-                )
-                route = routes[0]
-                effects.append(self.new_order(state, position, market, 'REDUCE',
-                                              min(route['quantity'], market.get('max_order_qty', 2_147_483_647)),
-                                              desired, route['native_offset']))
-            elif crossing_external:
-                block_detail = (
-                    f"manual_cancel_required={','.join(oid for oid in crossing_external if oid) or 'EXTERNAL_ORDER'}"
-                )
-                position['execution_reason'] = 'EXTERNAL_ORDER_PRICE_CONFLICT'
-                self._diag().observe_block(
-                    block_key, active=True, contract_id=market['contract_id'],
-                    position_id=position['id'], effect='REDUCE',
-                    reason='EXTERNAL_ORDER_PRICE_CONFLICT', detail=block_detail,
-                    dedupe_signature=('EXTERNAL_ORDER_PRICE_CONFLICT', block_detail),
-                    needed_qty=accounting.needed_qty,
-                )
-        return effects
-
     @staticmethod
     def _has_fresh_quote_for_order(order, market):
         tick = market['tick']
@@ -487,9 +415,23 @@ class ExplicitOrderController(
         return quote_at is not None and (
             previous is None or datetime.fromisoformat(quote_at) > datetime.fromisoformat(previous))
 
+    _REDUCE_MANUAL_BUCKET_HOLD_NS = 8_000_000_000
+
     @classmethod
     def _retry_unsent_exit(cls, order, market, newer_target):
-        if order['effect'] != 'REDUCE' or order['send_state'] != 'DEFINITELY_NOT_SENT' or not terminal(order):
+        if order['effect'] != 'REDUCE':
+            return False
+        if locally_ttl_expired(order):
+            if newer_target:
+                return True
+            manual_same_side = market.get('manual_long' if order['direction'] == 'SELL' else 'manual_short', 0)
+            if manual_same_side > 0:
+                raw_exp = (order.get('local_ttl_expiry') or {}).get('expired_at_mono_ns')
+                if isinstance(raw_exp, str) and raw_exp.isdecimal():
+                    if time.monotonic_ns() - int(raw_exp) < cls._REDUCE_MANUAL_BUCKET_HOLD_NS:
+                        return False
+            return cls._has_fresh_quote_for_order(order, market)
+        if order['send_state'] != 'DEFINITELY_NOT_SENT' or not terminal(order):
             return False
         if newer_target:
             return True
@@ -547,20 +489,15 @@ class ExplicitOrderController(
                 attempt=position.get('consecutive_exit_rejections', 0),
             )
         count = position.get('consecutive_exit_rejections', 0)
-        standalone = self._is_standalone()
         if category == 'STRUCTURAL':
-            if standalone:
-                failed_at = order.get('exit_failure_at')
-                if wall_time is not None and failed_at is not None and float(wall_time) - float(failed_at) < 15.0:
-                    position['execution_reason'] = 'EXIT_TRANSIENT_RETRY_BACKOFF'
-                    return False
-                fresh = self._has_fresh_quote_for_order(order, market)
-                if not fresh:
-                    position['execution_reason'] = 'EXIT_WAIT_FRESH_QUOTE'
-                return fresh
-            position['exit_manual_takeover'] = True
-            position['execution_reason'] = 'EXIT_MANUAL_TAKEOVER_REQUIRED'
-            return False
+            failed_at = order.get('exit_failure_at')
+            if wall_time is not None and failed_at is not None and float(wall_time) - float(failed_at) < 15.0:
+                position['execution_reason'] = 'EXIT_TRANSIENT_RETRY_BACKOFF'
+                return False
+            fresh = self._has_fresh_quote_for_order(order, market)
+            if not fresh:
+                position['execution_reason'] = 'EXIT_WAIT_FRESH_QUOTE'
+            return fresh
         if detail == 'BROKER_MARKET_PHASE':
             failed_at = order.get('exit_failure_at')
             if wall_time is not None and failed_at is not None and float(wall_time) - float(failed_at) < 5.0:
@@ -570,27 +507,8 @@ class ExplicitOrderController(
             if not fresh:
                 position['execution_reason'] = 'EXIT_WAIT_FRESH_QUOTE'
             return fresh
-        if category == 'TRANSIENT':
-            if count > 20 and not standalone:
-                position['exit_manual_takeover'] = True
-                position['execution_reason'] = 'EXIT_MANUAL_TAKEOVER_REQUIRED'
-                return False
-            schedule = (0, 1, 2, 4, 8, 15, 30)
-            delay = schedule[min(max(0, count - 1), len(schedule) - 1)]
-            failed_at = order.get('exit_failure_at')
-            if wall_time is not None and failed_at is not None and float(wall_time) - float(failed_at) < delay:
-                position['execution_reason'] = 'EXIT_TRANSIENT_RETRY_BACKOFF'
-                return False
-            fresh = self._has_fresh_quote_for_order(order, market)
-            if not fresh:
-                position['execution_reason'] = 'EXIT_WAIT_FRESH_QUOTE'
-            return fresh
-        if count >= 3 and not standalone:
-            position['exit_manual_takeover'] = True
-            position['execution_reason'] = 'EXIT_MANUAL_TAKEOVER_REQUIRED'
-            return False
         schedule = (0, 1, 2, 4, 8, 15, 30)
-        delay = schedule[min(max(0, count - 1), len(schedule) - 1)] if standalone else (0 if count <= 1 else 1)
+        delay = schedule[min(max(0, count - 1), len(schedule) - 1)]
         failed_at = order.get('exit_failure_at')
         if wall_time is not None and failed_at is not None and float(wall_time) - float(failed_at) < delay:
             position['execution_reason'] = 'EXIT_TRANSIENT_RETRY_BACKOFF'
@@ -682,10 +600,7 @@ class ExplicitOrderController(
         reducing = self.target_accounting(state, position, 'REDUCE')
         uncertain = opening.uncertain_children + reducing.uncertain_children
         cancelling = opening.cancel_pending_children + reducing.cancel_pending_children
-        sync_pending = (state.get('sync_pending_by_contract') or {}).get(position['contract_id'])
-        if row.get('native_conflicts') or row.get('detached_positions') or sync_pending:
-            status, reason = 'BLOCKED', 'BROKER_FACTS_INCOMPLETE'
-        elif uncertain:
+        if uncertain:
             status, reason = 'RECONCILING', 'SEND_RESULT_UNKNOWN'
         elif cancelling:
             status = 'CANCELLING'
@@ -696,8 +611,7 @@ class ExplicitOrderController(
             status, reason = 'CANCELLING', 'TARGET_REDUCED'
         elif (opening.needed_qty or reducing.needed_qty) and position.get('execution_reason') in {
                 'POSITION_CHANGED', 'NO_LEGAL_PRICE', 'EXIT_MANUAL_TAKEOVER_REQUIRED',
-                'E_ENTRY_PRICE_CAP', 'REDUCTION_ROUTE_UNAVAILABLE',
-                'EXTERNAL_ORDER_PRICE_CONFLICT'}:
+                'E_ENTRY_PRICE_CAP', 'REDUCTION_ROUTE_UNAVAILABLE'}:
             status, reason = 'BLOCKED', position['execution_reason']
         elif opening.pending_qty or reducing.pending_qty:
             status, reason = 'WORKING', 'WORKING_ORDER_COVERS_TARGET'
@@ -738,16 +652,10 @@ class ExplicitOrderController(
         def request(order):
             return self.cancel(order, reason, wall_time=wall_time, mono_time=mono_time)
 
-        missing_by_contract = state.get('sync_pending_by_contract') or {}
-        missing_ids = frozenset(
-            child_id
-            for contract_id in {order['contract_id'] for order in orders}
-            for child_id in missing_by_contract.get(contract_id, ())
-        )
         effects = []
         prepared_cancel_ids = set()
         for order in orders:
-            risk = order_risk(order, sync_missing=order['child_order_id'] in missing_ids)
+            risk = order_risk(order)
             if not risk.cancel_retry_eligible or not cancel_retry_due(
                 order, diag=self._diag(), contract_id=order['contract_id'], identity=risk.child_order_id,
                 external=False, wall_time=wall_time, mono_time=mono_time,
@@ -765,16 +673,22 @@ class ExplicitOrderController(
                 order['cancel_status'] = prior_status
         effects.extend(plan_excess_cancellations(
             orders, excess_qty=excess_qty, allow_cancel=permitted, request=request,
-            sync_missing_ids=missing_ids, prepared_cancel_ids=prepared_cancel_ids,
+            prepared_cancel_ids=prepared_cancel_ids,
         ))
         return effects
 
     def plan_maintenance(self, state, row, market, *, wall_time=None, mono_time=None) -> list[dict]:
         """Plan cancellations independently of market pricing and settlement."""
+        position = row['position']
+        if (
+            not state.get('running')
+            and state.get('auth_mode') == 'NOT_STARTED'
+            and (position is None or position.get('awaiting_start_arm'))
+        ):
+            return []
         permitted = allow_cancel(market)
         if not permitted:
             return []
-        position = row['position']
         contract = market['contract_id']
         orders = [
             order for order in state['orders'].values()
@@ -784,28 +698,16 @@ class ExplicitOrderController(
         ]
         current = [] if position is None else self.child_orders(state, position)
         prior = [order for order in orders if position is None or order['position_id'] != position['id']]
-        # A detached exit may remain authorized after its original cycle was retired.
-        detached = state.get('retired_positions', {})
-        retire = [
-            order for order in prior if order['effect'] == 'OPEN'
-            or detached.get(order['position_id'], {}).get('reviewed_exit_target') is None
-        ]
         effects = self._plan_owned_cancellations(
-            state, retire, excess_qty=sum(order_risk(order).reservation_qty for order in retire), permitted=permitted,
+            state, prior, excess_qty=sum(order_risk(order).reservation_qty for order in prior), permitted=permitted,
             wall_time=wall_time, mono_time=mono_time,
         )
-        reviewed = [order for order in prior if order not in retire]
-        effects.extend(self._plan_owned_cancellations(
-            state, reviewed, excess_qty=0, permitted=permitted, wall_time=wall_time, mono_time=mono_time,
-        ))
         if position is None:
             return effects
         for effect in ('OPEN', 'REDUCE'):
             candidates = [order for order in current if order['effect'] == effect]
             accounting = self.target_accounting(state, position, effect)
-            excess = accounting.excess_pending_qty
-            if row.get('native_conflicts') or (effect == 'OPEN' and (prior or row.get('detached_positions'))):
-                excess = accounting.pending_qty
+            excess = accounting.pending_qty if (effect == 'OPEN' and prior) else accounting.excess_pending_qty
             requests = self._plan_owned_cancellations(
                 state, candidates, excess_qty=excess, permitted=permitted, wall_time=wall_time, mono_time=mono_time,
             )
@@ -823,12 +725,14 @@ class ExplicitOrderController(
                                         mono_time=item.mono_time, only='OPEN')
 
     def plan_priced_effects(self, state, row, market, wall_time, *, mono_time=None, only=None):
-        if row.get('native_conflicts'):
-            return []
-        if row.get('detached_positions'):
-            return [] if only == 'OPEN' else self.plan_detached(state, row, market, wall_time)
         position = row['position']
         if position is None:
+            return []
+        if (
+            not state.get('running')
+            and state.get('auth_mode') == 'NOT_STARTED'
+            and position.get('awaiting_start_arm')
+        ):
             return []
         effects = []
         for effect in (('REDUCE', 'OPEN') if only is None else (only,)):
@@ -838,10 +742,7 @@ class ExplicitOrderController(
             block_key = ('controller', contract_id, effect)
             accounting = self.target_accounting(state, position, effect)
             block_detail = None
-            standalone = self._is_standalone()
-            if not standalone and (state.get('sync_pending_by_contract') or {}).get(contract_id):
-                block_detail = 'SYNCHRONIZE_PENDING_CHILDREN_MISSING'
-            elif opening:
+            if opening:
                 if not state.get('running'):
                     block_detail = 'ENTRY_NOT_ARMED'
                 elif market.get('feed_entry_blocked'):
@@ -849,14 +750,6 @@ class ExplicitOrderController(
                     block_detail = f'FEED_HEALTH_BLOCK:{feed_status}' if feed_status else 'FEED_HEALTH_BLOCK'
                 elif not market.get('allow_new_entry', market.get('allow_new_order', True)):
                     block_detail = market.get('quote_fresh_reason') or 'ALLOW_NEW_ENTRY_FALSE'
-                elif not standalone and any(
-                    order['contract_id'] == contract_id and not order.get('convergence_order')
-                    and order_risk(order).reservation_qty
-                    and (order['position_id'] != position['id']
-                         or order['native_trading_day'] != state['trading_day'])
-                    for order in state['orders'].values()
-                ):
-                    block_detail = 'UNRESOLVED_ORDER_EXPOSURE'
             elif not market.get('allow_protective_exit', market.get('allow_new_order', True)):
                 block_detail = 'ALLOW_PROTECTIVE_EXIT_FALSE'
             if block_detail is None and market.get('tick') is None:
@@ -1039,11 +932,6 @@ class ExplicitOrderController(
                 old = previous[-1]
                 allowed_retry = old['cancel_reason'] in {'REPRICE', 'TARGET_REDUCED'}
                 rolled_exit = not opening and old['native_trading_day'] != state['trading_day']
-                cross_day_resolved_exit = (
-                    rolled_exit
-                    and bool(old.get('cross_day_manual_resolution'))
-                    and execution_resolved(old)
-                )
                 newer_target = not opening and position.get('exit_revision', 0) > old.get('exit_revision', 0)
                 local_retry = self._retry_unsent_open(old, market) if opening else self._retry_unsent_exit(old, market, newer_target)
                 local_reason = (old.get('local_send_rejection') or {}).get('rejection_reason')
@@ -1061,7 +949,6 @@ class ExplicitOrderController(
                 if (
                     not rejected_retry
                     and not local_retry
-                    and not cross_day_resolved_exit
                     and (
                         old['broker_state'] != 'CANCELLED'
                         or not (allowed_retry or newer_target or rolled_exit and old['cancel_reason'] != 'USER_CANCEL')
@@ -1131,20 +1018,7 @@ class ExplicitOrderController(
                         int(position.get('target_revision', 1)),
                     )
             else:
-                close_direction = 'SELL' if position['direction'] == 'LONG' else 'BUY'
-                crossing_external = (
-                    []
-                    if self._is_standalone()
-                    else [
-                        str(order.get('native_order_id') or '')
-                        for order in market.get('external_order_reservations', ())
-                        if external_may_cross(order, close_direction, desired)
-                    ]
-                )
-                if crossing_external:
-                    routes, route_reason = [], 'EXTERNAL_ORDER_PRICE_CONFLICT'
-                else:
-                    routes, route_reason = self._reduction_routes_with_reason(state, position, market, needed)
+                routes, route_reason = self._reduction_routes_with_reason(state, position, market, needed)
                 if routes:
                     diag.observe_block(block_key, active=False, contract_id=contract_id,
                                        position_id=position['id'], effect=effect)
@@ -1155,13 +1029,8 @@ class ExplicitOrderController(
                     effects.append(self.new_order(state, position, market, effect,
                                                   min(route['quantity'], maximum), desired, route['native_offset']))
                 else:
-                    block_reason = (
-                        'EXTERNAL_ORDER_PRICE_CONFLICT' if crossing_external else 'REDUCTION_ROUTE_UNAVAILABLE'
-                    )
-                    block_detail = (
-                        f"manual_cancel_required={','.join(oid for oid in crossing_external if oid) or 'EXTERNAL_ORDER'}"
-                        if crossing_external else (route_reason or 'EMPTY_CLOSE_ROUTES')
-                    )
+                    block_reason = 'REDUCTION_ROUTE_UNAVAILABLE'
+                    block_detail = route_reason or 'EMPTY_CLOSE_ROUTES'
                     position['execution_reason'] = block_reason
                     diag.observe_block(
                         block_key, active=True, contract_id=contract_id,
@@ -1176,7 +1045,7 @@ class ExplicitOrderController(
 
     def settle(self, state, row):
         position = row['position']
-        if position is None or row.get('native_conflicts') or 'close_request_at' in position:
+        if position is None or 'close_request_at' in position:
             return
         if position['owned'] == 0 and position['entry_stopped'] and not position['children']:
             row['position'] = None
@@ -1284,7 +1153,6 @@ class ExplicitOrderController(
                     if prior_cancel is None:
                         order['cancel_attempt'] = max(0, int(order.get('cancel_attempt') or 1) - 1)
                     if details.get('error_code') == 'E_DSV_SDK_CANCEL_RISK':
-                        order['cancel_risk_blocked'] = True
                         if effect.get('throttle_mono_s') is not None:
                             order['cancel_throttled_mono_s'] = str(effect['throttle_mono_s'])
                         if effect.get('requested_wall_time') is not None:
@@ -1294,7 +1162,6 @@ class ExplicitOrderController(
                 else:
                     order.pop('prior_cancel_status', None)
                     order['cancel_status'] = result
-                    order['cancel_risk_blocked'] = False
                     if effect.get('throttle_mono_s') is not None:
                         order['cancel_throttled_mono_s'] = str(effect['throttle_mono_s'])
                     if effect.get('requested_wall_time') is not None:

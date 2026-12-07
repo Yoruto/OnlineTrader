@@ -474,6 +474,7 @@ class ReferenceOracle:
                 for row in runtime_orders
                 if not row.get("terminal_confirmed")
                 and row.get("send_state") != "DEFINITELY_NOT_SENT"
+                and not row.get("local_ttl_expiry")
                 and row.get("broker_state") not in {"CANCELLED", "FILLED", "REJECTED"}
             }
             # Note: SEND_REQUESTED (UNKNOWN) orders may exist in Runtime before Broker assigns native_order_id.
@@ -620,10 +621,10 @@ class ReferenceOracle:
                             round_seq=round_seq, frame_id=frame_id,
                         )
                 elif broker_status == "ABSENT":
-                    if send_state != "DEFINITELY_NOT_SENT":
+                    if send_state != "DEFINITELY_NOT_SENT" and not rt_order.get("local_ttl_expiry"):
                         raise OracleViolation(
                             "INV-015",
-                            f"Order {cid} ABSENT expected send_state='DEFINITELY_NOT_SENT', got {send_state!r}",
+                            f"Order {cid} ABSENT expected send_state='DEFINITELY_NOT_SENT' or local_ttl_expiry, got {send_state!r}",
                             round_seq=round_seq, frame_id=frame_id,
                         )
                 elif broker_status in {"ALIVE", "FILLED", "CANCELLED", "REJECTED"}:
@@ -659,7 +660,11 @@ class ReferenceOracle:
                         round_seq=round_seq, frame_id=frame_id,
                     )
 
-            broker_trade_ids = set(state.trades.keys())
+            current_day = broker_snapshot.get("trading_day")
+            broker_trade_ids = {
+                tid for tid, t in state.trades.items()
+                if current_day is None or t.get("fill_day", t.get("trading_day", current_day)) == current_day
+            }
             if broker_trade_ids != seen_runtime_trade_ids:
                 raise OracleViolation(
                     "INV-015",
@@ -671,7 +676,8 @@ class ReferenceOracle:
             runtime_trades_by_id = {
                 str(t.get("native_trade_id")): t for t in runtime_trades if t.get("native_trade_id")
             }
-            for tid, broker_trade in state.trades.items():
+            for tid in broker_trade_ids:
+                broker_trade = state.trades[tid]
                 rt_trade = runtime_trades_by_id[tid]
                 expected_dir = _strategy_direction(
                     str(broker_trade["direction"]), str(broker_trade["native_offset"])

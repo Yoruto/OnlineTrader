@@ -367,6 +367,13 @@ class TradingScenario:
             session_close=session_close,
         )
         self.assembler.roll_trading_day(new_trading_day)
+        self.oracle.expected_entry_authority = "DISARMED"
+        snap = self._raw_broker.snapshot()
+        pos_by_c = snap.get("positions_by_contract") or {self.contract: snap["positions"]}
+        for cid, pos in pos_by_c.items():
+            lq, sq = int(pos.get("long_qty", 0)), int(pos.get("short_qty", 0))
+            if lq or sq:
+                self.oracle.set_unowned_position(cid, long_qty=lq, short_qty=sq)
         self.trading_day = new_trading_day
         self.trace.record("TRADING_DAY_ROLLED", trading_day=new_trading_day)
 

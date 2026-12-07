@@ -207,7 +207,7 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
         _account_scope(scope)
         allowed_params = {
             'requested_scope', 'position_cycle_id', 'clock_recovery_id',
-            'cross_day_manual_resolve', 'startup_recovery_refresh', 'startup_pending_dispose',
+            'startup_recovery_refresh', 'startup_pending_dispose',
         }
         if set(parameters) - allowed_params:
             raise TraderError('E_AUTH', 'Legacy evidence import is not a target-owner reconciliation command')
@@ -226,55 +226,6 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
             return common | {'action': 'REFRESH_STARTUP_EVIDENCE', 'contract_ids': cids}
         if 'startup_pending_dispose' in parameters:
             raise TraderError('E_REVISION_CONFLICT', '待核对处置命令已退役，请刷新工作台后选择实际持仓平仓')
-        manual_resolve = parameters.get('cross_day_manual_resolve')
-        if manual_resolve is not None:
-            if (snapshot.get('scope') or {}).get('owner_mode') == 'STANDALONE':
-                raise TraderError('E_AUTH', 'Standalone 模式已启用跨交易日自动恢复，不再支持跨日人工结案')
-            if type(manual_resolve) is not dict:
-                raise TraderError('E_SCHEMA', 'Cross-day manual resolution requires an object payload')
-            allowed_resolve_keys = {
-                'child_order_ids', 'expected_order_days', 'operator_confirmed', 'resolution_note',
-            }
-            if set(manual_resolve) - allowed_resolve_keys:
-                raise TraderError('E_SCHEMA', 'Cross-day manual resolution contains unexpected fields')
-            child_ids = manual_resolve.get('child_order_ids')
-            if type(child_ids) is not list or not child_ids or len(set(child_ids)) != len(child_ids):
-                raise TraderError('E_SCHEMA', 'Cross-day manual resolution requires unique child_order_ids')
-            validated_ids = [identifier(cid) for cid in child_ids]
-            expected_days = manual_resolve.get('expected_order_days')
-            if type(expected_days) is not dict or set(expected_days) != set(validated_ids):
-                raise TraderError('E_SCHEMA', 'Cross-day manual resolution requires expected_order_days for every child')
-            if manual_resolve.get('operator_confirmed') is not True:
-                raise TraderError('E_SCHEMA', 'Cross-day manual resolution requires operator_confirmed=true')
-            note = manual_resolve.get('resolution_note')
-            if note is not None and (type(note) is not str or len(note) > 256):
-                raise TraderError('E_SCHEMA', 'Cross-day resolution note must be a string up to 256 characters')
-            return common | {
-                'action': 'RESOLVE_CROSS_DAY_ORDERS',
-                'child_order_ids': validated_ids,
-                'expected_order_days': {cid: str(expected_days[cid]) for cid in validated_ids},
-                'operator_confirmed': True,
-                'resolution_note': note,
-            }
-        if snapshot.get('clock_recovery_required'):
-            has_unreconciled_orders = any(
-                not execution_resolved(order)
-                and (
-                    order.get('send_state') != 'NATIVE_SEEN'
-                    or order.get('cancel_status') == 'UNKNOWN'
-                    or order.get('terminal_conflict')
-                    or order.get('reported_fill_qty') != order.get('filled_qty')
-                )
-                for order in (snapshot.get('orders') or {}).values()
-                if isinstance(order, dict)
-            )
-            has_sync_isolation = bool(snapshot.get('sync_pending_by_contract'))
-            if not snapshot.get('clock_native_reconciled') and (has_unreconciled_orders or has_sync_isolation):
-                return common | {'action': 'RECONCILE'}
-            return common | {
-                'action': 'CLOCK_RECOVER',
-                'clock_recovery_id': parameters.get('clock_recovery_id') or snapshot.get('clock_recovery_id'),
-            }
         return common | {'action': 'RECONCILE'}
     raise TraderError('E_AUTH', 'The target-execution owner does not support this Workbench operation')
 

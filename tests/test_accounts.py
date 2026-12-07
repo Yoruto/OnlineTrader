@@ -3,13 +3,10 @@ import tempfile
 import unittest
 import uuid
 
-from online_trader.accounts import AccountStore,WindowsVault,account_identity
+from online_trader.accounts import AccountStore, WindowsVault
 from online_trader.errors import TraderError
-from online_trader.kernel import Kernel
-from online_trader.runtime.instance import AccountLock
 from online_trader.gateway.tqkq import credentials
-from qa.crash_worker import seed_position
-from qa.recording_port import RecordingPort
+from online_trader.runtime.instance import AccountLock
 
 
 class MemoryVault:
@@ -56,15 +53,6 @@ class AccountsTests(unittest.TestCase):
                 with self.subTest(operation=operation),self.assertRaises(TraderError):
                     self.store.change(operation,expected_revision=1,account_id=self.a['account_id'],alias='不得编辑')
             with self.assertRaises(TraderError):self.store.forget_credentials(self.a['account_id'])
-    def test_stopped_but_held_ledger_blocks_switch_and_delete(self):
-        self.store.change('select',expected_revision=1,account_id=self.a['account_id'])
-        state=self.store.change('add',expected_revision=2,alias='账户B',username='offline-user-B')
-        b=state['accounts'][1];path=self.store.ledger_path(self.a);path.parent.mkdir(parents=True)
-        with Kernel(path,self.a['account_key'],development=True,port=RecordingPort(),risk_budget='1000') as kernel:
-            seed_position(kernel)
-        with self.assertRaises(TraderError):self.store.change('select',expected_revision=3,account_id=b['account_id'])
-        with self.assertRaises(TraderError):self.store.change('delete',expected_revision=3,account_id=self.a['account_id'])
-        self.assertTrue(path.exists());self.assertEqual(self.store.read()['selected_id'],self.a['account_id'])
     def test_safe_switch_preserves_both_account_identities(self):
         self.store.change('select',expected_revision=1,account_id=self.a['account_id'])
         state=self.store.change('add',expected_revision=2,alias='B',username='offline-user-B');b=state['accounts'][1]

@@ -10,7 +10,6 @@ from online_trader.dsv_runtime.order_risk import (
     CANCEL_RECOVERY_PROBE_INTERVAL_SECONDS,
     CANCEL_RETRY_INTERVAL_SECONDS,
     MAX_CANCEL_ATTEMPTS,
-    MAX_CANCEL_TOTAL_ATTEMPTS,
     order_risk,
 )
 

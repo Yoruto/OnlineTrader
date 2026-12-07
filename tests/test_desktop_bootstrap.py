@@ -1,17 +1,15 @@
 import copy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from online_trader.accounts import AccountStore
 from online_trader.configuration.baseline import load_confirmed_baseline
-from online_trader.contracts.codec import canonical_bytes, strict_loads
+from online_trader.contracts.codec import canonical_bytes
 from online_trader.errors import TraderError
-from online_trader.runtime.desktop_bootstrap import build_start_request, compile_start_scope, run_desktop_start, timed_start_trigger
-from online_trader.runtime.instance import AccountLock
+from online_trader.runtime.desktop_bootstrap import build_start_request, compile_start_scope, timed_start_trigger
 from tests.test_accounts import MemoryVault
 
 
@@ -72,13 +70,7 @@ class DesktopBootstrapTests(unittest.TestCase):
         missing = copy.deepcopy(evidence)
         for entry in missing['calendar']['contracts']:
             entry['sessions'].pop(0)
-        self.assertIsNone(timed_start_trigger(self.profile,self.now,metadata=missing))
-        path = self.save_request(request)
-        with (patch('online_trader.runtime.desktop_bootstrap.AccountStore',return_value=self.store),
-              patch('online_trader.runtime.startup_metadata.read_metadata',return_value=evidence),
-              patch('online_trader.runtime.desktop_bootstrap.dsv_simulation.run',return_value=0) as run):
-            self.assertEqual(run_desktop_start(path,self.root/'scheduled',now=self.now),0)
-        run.assert_called_once()
+        self.assertIsNone(timed_start_trigger(self.profile, self.now, metadata=missing))
 
     def test_scope_uses_live_multipliers_per_contract_limits_and_original_zero_repair(self):
         request = self.request()
@@ -138,100 +130,6 @@ class DesktopBootstrapTests(unittest.TestCase):
         self.store.change('select', expected_revision=state['revision'], account_id=other['account_id'])
         with self.assertRaises(TraderError):
             compile_start_scope(request, self.store, self.metadata(request), now=self.now)
-
-    def test_bootstrap_delegates_to_original_owner_after_metadata_connection_is_closed(self):
-        request = self.request(); path = self.save_request(request)
-        metadata = self.metadata(request)
-        def metadata_read(reference, codes, **kwargs):
-            with self.assertRaises(TraderError):
-                AccountLock(self.row['account_key'])
-            return metadata
-        def original_run(scope, reference, profile, calendar, output, **kwargs):
-            lease = kwargs.pop('_execution_lock')
-            self.assertTrue(lease.matches(self.row['account_key']))
-            with self.assertRaises(TraderError):
-                AccountLock(self.row['account_key'])
-            self.assertEqual(kwargs, {'pipe': self.store.pipe_name(self.row), 'arm': True})
-            self.assertEqual(strict_loads(Path(scope).read_bytes())['account_fingerprint'], self.row['account_key'].split(':')[-1])
-            self.assertNotIn('password', Path(scope).read_text('utf-8'))
-            return 0
-        with (patch('online_trader.runtime.desktop_bootstrap.AccountStore', return_value=self.store),
-              patch('online_trader.runtime.startup_metadata.read_metadata', side_effect=metadata_read) as read,
-              patch('online_trader.runtime.desktop_bootstrap.dsv_simulation.run', side_effect=original_run) as run):
-            self.assertEqual(run_desktop_start(path, self.root / 'run', now=self.now), 0)
-        read.assert_called_once(); run.assert_called_once()
-        self.assertFalse(self.store.ledger_path(self.row).exists())
-        self.assertEqual(strict_loads((self.root / 'run' / 'phase-002-bootstrap.json').read_bytes())['phase'], 'STARTUP_PREPARED')
-
-    def test_expired_or_changed_requests_fail_before_metadata_and_owner(self):
-        request = self.request(); request['profile_hash'] = '0' * 64
-        cases = [(request, self.now), (self.request(), self.now + timedelta(minutes=11))]
-        with (patch('online_trader.runtime.desktop_bootstrap.AccountStore', return_value=self.store),
-              patch('online_trader.runtime.startup_metadata.read_metadata') as read,
-              patch('online_trader.runtime.desktop_bootstrap.dsv_simulation.run') as run):
-            for index, (request, instant) in enumerate(cases):
-                path = self.save_request(request); output = self.root / f'invalid-{index}'
-                self.assertEqual(run_desktop_start(path, output, now=instant), 2)
-                self.assertEqual(strict_loads((output / 'startup-failure.json').read_bytes())['error_code'], 'E_DESKTOP_START_REQUEST')
-        read.assert_not_called(); run.assert_not_called()
-
-    def test_same_confirmation_cannot_create_second_connection_or_scope(self):
-        request = self.request(); path = self.save_request(request)
-        with (patch('online_trader.runtime.desktop_bootstrap.AccountStore', return_value=self.store),
-              patch('online_trader.runtime.startup_metadata.read_metadata', return_value=self.metadata(request)) as read,
-              patch('online_trader.runtime.desktop_bootstrap.dsv_simulation.run', return_value=0) as run):
-            self.assertEqual(run_desktop_start(path, self.root / 'first', now=self.now), 0)
-            self.assertEqual(run_desktop_start(path, self.root / 'duplicate', now=self.now), 2)
-        read.assert_called_once(); run.assert_called_once()
-        failure = strict_loads((self.root / 'duplicate' / 'startup-failure.json').read_bytes())
-        self.assertEqual(failure['error_code'], 'E_DESKTOP_START_REPLAY')
-
-    def test_existing_closed_cycle_demands_original_scope_before_any_connection(self):
-        request = self.request(); path = self.save_request(request)
-        ledger = self.store.ledger_path(self.row); ledger.parent.mkdir(parents=True)
-        connection = sqlite3.connect(ledger)
-        connection.execute('CREATE TABLE position_cycles(cycle_id TEXT)')
-        connection.execute("INSERT INTO position_cycles VALUES('old-cycle')")
-        connection.commit(); connection.close()
-        with (patch('online_trader.runtime.desktop_bootstrap.AccountStore', return_value=self.store),
-              patch.object(self.store, '_settled'),
-              patch('online_trader.runtime.startup_metadata.read_metadata') as read,
-              patch('online_trader.runtime.desktop_bootstrap.dsv_simulation.run') as run):
-            self.assertEqual(run_desktop_start(path, self.root / 'recovery', now=self.now), 2)
-        read.assert_not_called(); run.assert_not_called()
-        failure = strict_loads((self.root / 'recovery' / 'startup-failure.json').read_bytes())
-        self.assertEqual(failure['error_code'], 'E_DESKTOP_START_RECOVERY')
-
-    def test_metadata_error_is_reported_without_credentials_or_owner_start(self):
-        request = self.request(); path = self.save_request(request)
-        with (patch('online_trader.runtime.desktop_bootstrap.AccountStore', return_value=self.store),
-              patch('online_trader.runtime.startup_metadata.read_metadata', side_effect=RuntimeError('credential-secret')),
-              patch('online_trader.runtime.desktop_bootstrap.dsv_simulation.run') as run):
-            self.assertEqual(run_desktop_start(path, self.root / 'failed', now=self.now), 2)
-        run.assert_not_called()
-        self.assertNotIn('credential-secret', (self.root / 'failed' / 'startup-failure.json').read_text('utf-8'))
-
-    def test_native_runner_accepts_only_live_same_account_lease_and_releases_on_prelogin_failure(self):
-        from online_trader.runtime.dsv_simulation import run
-        request = self.request()
-        grant, profile, calendar, _ = compile_start_scope(request, self.store, self.metadata(request), now=self.now)
-        files = []
-        for name, value in (('scope', grant.value), ('profile', profile.to_record()), ('calendar', calendar.to_record())):
-            path = self.root / (name + '.json'); path.write_bytes(canonical_bytes(value)); files.append(path)
-        reference = self.store.credential_reference(self.row['account_id'])
-        with AccountLock('offline-wrong-account') as wrong, patch('online_trader.runtime.dsv_simulation.Thread') as clock:
-            with self.assertRaises(TraderError):
-                run(files[0], reference, files[1], files[2], self.root / 'wrong', _execution_lock=wrong)
-            clock.assert_not_called()
-        lease = AccountLock(self.row['account_key'])
-        with (patch('online_trader.runtime.dsv_simulation.Thread'),
-              patch('online_trader.runtime.dsv_simulation.strategy_port') as port):
-            port.return_value.connect.side_effect = TraderError('E_GATEWAY_CONNECT', 'Offline connection failure')
-            self.assertEqual(run(files[0], reference, files[1], files[2], self.root / 'connection-failure', _execution_lock=lease), 2)
-        self.assertFalse(lease.matches(self.row['account_key']))
-        with AccountLock(self.row['account_key']):
-            pass
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -358,7 +358,7 @@ class TargetOwnerRuntimeTests(unittest.TestCase):
         self.assertEqual(view['configuration']['rule_set_id'], 'DSV_TARGET_EXECUTION')
         self.assertEqual({row['policy_kind'] for row in view['policies']}, {'AUTHORITY', 'EXECUTION'})
         ops = {row['operation'] for row in view['capabilities']['operations']}
-        self.assertEqual(len(ops), 11)
+        self.assertEqual(len(ops), 12)
         self.assertTrue(view['configuration']['live_parameter_save'])
         self.assertIn('SAVE_DSV_PARAMETERS', ops)
         self.assertIn('SAFE_STOP_FOR_MAINTENANCE', ops)
@@ -968,27 +968,19 @@ class TargetOwnerExecutionReliabilityTests(unittest.TestCase):
             journal.save(state)
         child_id = effect['child_order_id']
         controller.dispatch(state, [effect])
-        adapter._record_unknown_snapshots(state)
         self.assertEqual(state['orders'][child_id]['send_state'], 'UNKNOWN')
         self.assertEqual(controller.target_accounting(state, pos, 'REDUCE').needed_qty, 0)
 
-        # Same epoch disconnect cannot falsely clear UNKNOWN.
-        DsvSession._mark_unsynchronized(state)
-        same_epoch_absent = adapter._absent_unknown_orders(
-            state, {}, {}, [], reconcile=True, snapshot_complete=True)
-        self.assertEqual(same_epoch_absent, [])
+        # First observation at t=0 starts the 8s Standalone TTL window (not immediately absent).
+        absent_t0 = adapter._reconcile_unconfirmed_orders(
+            state, {}, {}, [], day=DAY, day_held=False, snapshot_complete=True, reconcile=False,
+        )
+        self.assertEqual(absent_t0, [])
 
         runtime = DsvSession.__new__(DsvSession)
         runtime._controller = controller
         runtime._journal = journal
         runtime._scope = controller.scope
-        pending = {child_id}
-        runtime._synchronize(state, {'native': [], 'sync_orders': [],
-                                     'market': [{'contract_id': CONTRACT, 'long_qty': 5, 'short_qty': 0,
-                                                 'long_today': 5, 'long_historical': 0,
-                                                 'short_today': 0, 'short_historical': 0}]}, pending)
-        self.assertEqual(state.get('sync_pending_by_contract'), {CONTRACT: [child_id]})
-
         # Fail-closed validation: absent_orders without broker_order_snapshot_complete is rejected.
         bad_frame = {
             'id': 'f-bad', 'sequence': 1, 'session_id': 's1', 'wall_time': f'{DAY}T01:10:01Z',
@@ -1003,10 +995,11 @@ class TargetOwnerExecutionReliabilityTests(unittest.TestCase):
             runtime._validate_frame(bad_frame)
         self.assertEqual(bad_err.exception.code, 'E_DSV_ROUND')
 
-        # Reconnect advances source_epoch and complete snapshot proves absence -> confirm_absent + sync.
+        # Reconnect advances source_epoch and complete snapshot proves absence -> confirm_absent via local_ttl_expiry!
         adapter.connection.source_epoch = 2
-        absent = adapter._absent_unknown_orders(
-            state, {}, {}, [], reconcile=True, snapshot_complete=True)
+        absent = adapter._reconcile_unconfirmed_orders(
+            state, {}, {}, [], day=DAY, day_held=False, snapshot_complete=True, reconcile=True,
+        )
         self.assertEqual(absent, [child_id])
         reconcile_frame = {
             'id': 'f-reconcile', 'sequence': 2, 'session_id': 's2',
@@ -1022,11 +1015,13 @@ class TargetOwnerExecutionReliabilityTests(unittest.TestCase):
         with journal.transaction():
             for absent_id in reconcile_frame['absent_orders']:
                 controller.confirm_absent(state, absent_id, frame=reconcile_frame)
-            runtime._synchronize(state, reconcile_frame, pending)
+            runtime._synchronize(state, reconcile_frame, {child_id})
             journal.save(state)
         self.assertTrue(state['synchronized'])
-        self.assertEqual(state['orders'][child_id]['send_state'], 'DEFINITELY_NOT_SENT')
-        self.assertTrue(terminal(state['orders'][child_id]))
+        # Stage 03: confirm_absent sets local_ttl_expiry without forging DEFINITELY_NOT_SENT.
+        self.assertEqual(state['orders'][child_id]['send_state'], 'UNKNOWN')
+        from online_trader.dsv_runtime.order_risk import execution_resolved
+        self.assertTrue(execution_resolved(state['orders'][child_id]))
         self.assertEqual(controller.target_accounting(state, pos, 'REDUCE').needed_qty, 5)
         event_row = journal._db.execute(
             "SELECT payload FROM events WHERE kind='UNKNOWN_NEGATIVE_RECONCILED'").fetchone()
@@ -1102,9 +1097,11 @@ class TargetOwnerExecutionReliabilityTests(unittest.TestCase):
             blocked = controller2.plan(state2, row2, market, 2000.0)
             journal2.save(state2)
         self.assertEqual(blocked, [])
-        self.assertTrue(pos2.get('exit_manual_takeover'))
-        self.assertEqual(pos2.get('execution_reason'), 'EXIT_MANUAL_TAKEOVER_REQUIRED')
-        self.assertEqual(controller2.target_projection(state2, row2)['status'], 'BLOCKED')
+        # Standalone non-blocking principle: STRUCTURAL exit reject enters bounded 15s retry backoff
+        # rather than permanently locking into exit_manual_takeover.
+        self.assertFalse(pos2.get('exit_manual_takeover', False))
+        self.assertEqual(pos2.get('execution_reason'), 'EXIT_TRANSIENT_RETRY_BACKOFF')
+        self.assertEqual(controller2.target_projection(state2, row2)['status'], 'READY')
 
         # 3. Unclassified rejection preserves 3-attempt threshold.
         _tmp3, state3, journal3, _adapter3, controller3 = self._make_controller()
@@ -1133,9 +1130,11 @@ class TargetOwnerExecutionReliabilityTests(unittest.TestCase):
                 eff3 = res[0]
                 self.assertFalse(pos3.get('exit_manual_takeover', False))
             else:
+                # Standalone non-blocking principle: unclassified exit rejection enters bounded retry backoff
+                # instead of permanently locking into exit_manual_takeover.
                 self.assertEqual(res, [])
-                self.assertTrue(pos3.get('exit_manual_takeover'))
-                self.assertEqual(pos3.get('execution_reason'), 'EXIT_MANUAL_TAKEOVER_REQUIRED')
+                self.assertFalse(pos3.get('exit_manual_takeover', False))
+                self.assertEqual(pos3.get('execution_reason'), 'EXIT_TRANSIENT_RETRY_BACKOFF')
 
     def test_reduction_route_unavailable_sets_explicit_block_reason_and_diagnostics_log(self):
         tmp, state, journal, _adapter, controller = self._make_controller()
@@ -1494,7 +1493,7 @@ class TargetOwnerWorkbenchProjectionTests(unittest.TestCase):
                 patch('online_trader.runtime.target_owner_startup.create_standalone_owner',
                       return_value=fake_owner),
                 patch('online_trader.runtime.target_owner_startup.BrokerHistoryWriter',
-                      return_value=SimpleNamespace(close=lambda: None)),
+                      return_value=SimpleNamespace(close=lambda: None, submit_history_batch=lambda *_a, **_kw: None)),
                 patch('online_trader.runtime.target_owner_startup.ControlServer', _FakeControlServer),
             ):
                 rc = run_target_owner(
@@ -1519,7 +1518,7 @@ class TargetOwnerWorkbenchProjectionTests(unittest.TestCase):
                 patch('online_trader.runtime.target_owner_startup.create_standalone_owner',
                       return_value=fake_owner),
                 patch('online_trader.runtime.target_owner_startup.BrokerHistoryWriter',
-                      return_value=SimpleNamespace(close=lambda: None)),
+                      return_value=SimpleNamespace(close=lambda: None, submit_history_batch=lambda *_a, **_kw: None)),
                 patch('online_trader.runtime.target_owner_startup.ControlServer', _FakeControlServer),
             ):
                 rc_two = run_target_owner(
@@ -2288,21 +2287,8 @@ class TargetOwnerMaintenanceTests(unittest.TestCase):
                         health=lambda _sample: {'reference_status': 'TRUSTED_UTC', 'reason': None},
                     )
                     owner.step(trading_day='2026-11-13', complete=True)
-                    self.assertFalse(session._state['running'])
-                    self.assertTrue(env.adapter.clock_resume_pending)
-                    self.assertEqual(owner.strategy_intent, 'RUNNING')
-
-                    # Clock recovers: adapter auto-resumes entries and strategy_intent stays RUNNING.
-                    clock_ok['ready'] = True
-                    owner.step(trading_day='2026-11-13', complete=True)
+                    # Standalone non-blocking principle: NTP/clock entry_ready=False never disarms running=True.
                     self.assertTrue(session._state['running'])
-                    self.assertFalse(env.adapter.clock_resume_pending)
-                    self.assertEqual(owner.strategy_intent, 'RUNNING')
-
-                    # Pause again, then issue explicit user STOP: clears clock_resume_pending and intent.
-                    clock_ok['ready'] = False
-                    owner.step(trading_day='2026-11-13', complete=True)
-                    self.assertTrue(env.adapter.clock_resume_pending)
                     self.assertEqual(owner.strategy_intent, 'RUNNING')
 
                     owner.command({

@@ -177,10 +177,11 @@ class RunnerDiagnosticKeyIsolationTests(unittest.TestCase):
             }
             session._synchronize(state, frame, set())
 
-        self.assertIn(('synchronize_position', 'DCE.p2701'), tracker._active_blocks)
+        # Standalone non-blocking principle: broker position difference never blocks synchronize.
+        self.assertTrue(state['synchronized'])
         self.assertNotIn(('synchronize_orders', 'DCE.p2701'), tracker._active_blocks)
         pos_blocks = [e for e in events if e['event'] == 'ORDER_BLOCKED' and e['reason'] == 'SYNCHRONIZE_POSITION_MISMATCH']
-        self.assertEqual(len(pos_blocks), 1)
+        self.assertEqual(pos_blocks, [])
 
 
 class WorkbenchTableBatchPerformanceTests(unittest.TestCase):

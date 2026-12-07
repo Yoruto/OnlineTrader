@@ -30,7 +30,7 @@ from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
 from online_trader.dsv_runtime.standalone_projection import workbench_view
 from online_trader.dsv_storage.journal import Journal
 from online_trader.errors import TraderError
-from online_trader.kernel.server import ControlServer
+from online_trader.runtime.control_server import ControlServer
 from online_trader.online_scope import DsvSimulationGrant
 from online_trader.runtime.owner_tick import classify_owner_tick_error
 from online_trader.runtime.startup_metadata import SDK_VERSION, build_metadata

@@ -52,7 +52,7 @@
 ## 4. 演进现状与开放路线图
 
 ### 已落地核心能力
-- **Standalone Trading Runtime（含 P0–P3 非阻塞与二元归属简化）**：单 Owner/单 Sender/临时 Journal、非存储异常不全局撤防、8 秒短超时防重与迟到回报重绑、跨日自动清理旧未结子单、本机人工 vs 非人工二元归属、统一账户级持仓快照与非配置合约推断盘段、有界控制面调度（`25ms`/`15ms`）与异步热增合约、Named Pipe `_PipeHandleOwner` 与 Win32 进程身份校验。
+- **Standalone Trading Runtime（唯一生产路径，已完成全局减法治理）**：已退役 Legacy Kernel / Replacement 双轨生产代码；单 Owner/单 Sender/临时 Journal、`NOT_STARTED / TRADING / USER_STOPPED / MAINTENANCE` 最小权限模型（冷启动与跨日换日零自动交易）、统一 `_plan_side_close()` 收敛与平仓循环、4 层订单模型与 8 秒短超时 `local_ttl_expiry` 防重及迟到重绑、本机人工 vs 非人工二元归属、统一账户级持仓快照与非配置合约推断盘段、有界控制面调度（`25ms`/`15ms`）与异步热增合约、Named Pipe `_PipeHandleOwner` 与 Win32 进程身份校验。
 - **账户历史与本机来源**：`ManualOrderOrigins`（MachineGuid 摘要 SQLite）、单并发 `AccountHistorySyncWorker` + `--ctp-settlement-worker` SimNow 近 5 日结算单同步、`account-history.db` WAL 一致性只读导出与统一 `CredentialProvider`。
 - **桌面工作台组件化与壳层重构**：`desktop/workbench_shell/` + `desktop/workbench_ui/`（含后台日志/导出 Worker、纯视图状态、布局防抖动与 `UiHangMonitor`）。
 - **可选扩展模块**：只读 CTP 双行情源 P0–P2（`TQ_ONLY`/`DUAL_OBSERVE`、有界录制、`MarketFeedMonitorPanel`）；可选算法执行 Phase 0–2（`DIRECT`/`TWAP`、`Adaptive` 定价、`AlgoExecutionPanel`、默认排除出包）。
@@ -63,7 +63,6 @@
 2. **可选算法 `VWAP` / `POV`**：接口已预留但校验拒绝，需在成交量数据覆盖验收后推进，并补齐模拟账户端到端签收；详见 [optional-algorithmic-execution.md](plans/optional-algorithmic-execution.md)。
 3. **账户历史同步 UI 触发**：后端 `AccountHistorySyncWorker` 已实现 `request_range_sync()` / `request_full_sync()`，工作台 `AccountHistoryPanel` 当前仅展示同步状态与启动近 5 日自动同步，手动区间/全量回溯按钮尚未接入 IPC/UI。
 4. **中期架构治理余项**：
-   - Legacy Kernel 与旧路径退场清理（待明确授权与迁移验收后执行）；
    - 控制面全异步 Command Ledger（解除 `WorkbenchEndpoint` 对临时 `ledger.db` 的只读查询，将非热增命令进一步异步化）；
    - 交付数字签名、版本升级配置兼容性自动预检与属性/变异测试扩展。
 
@@ -73,10 +72,10 @@
 
 | 现象 / 错误码 | 原因与排查方向 |
 | --- | --- |
-| 启动后未自动下单 | Standalone 默认以 `DISARMED` 启动（同步事实与 Plan B 预览），需在 Workbench 显式点击启动策略（`ARMED`）。 |
+| 启动后未自动下单 | Standalone 默认以 `NOT_STARTED`（`DISARMED`）启动（同步事实与 Plan B 预览，零自动开平撤），需在 Workbench 显式点击启动策略（`TRADING`/`ARMED`）。 |
 | `E_STARTUP_METADATA` / 启动失败 | 查看 `<runtime-root>/diagnostics/startup-failure.json`，通常为配置存在过期合约、非 `FUTURE` 合约或合约元数据查询失败。 |
-| 本机未确认子单短暂占量 | Standalone 对 `UNKNOWN`/`CALL_RETURNED` 保留 8 秒防重窗口，若柜台实时快照无该委托则自动释放（事件 `LOCAL_ORDER_TTL_AUTO_RELEASED`），迟到回报到达时允许自动重绑。 |
-| 跨交易日有残余持仓或旧未结子单 | Standalone 换日 `_roll_day()` 自动作废旧未结子单（`CROSS_DAY_ORDER_AUTO_EXPIRED`）并将残余昨仓目标设为 `0`（`ARMED` 后自动清仓）。注：`CROSS_DAY_MANUAL_REVIEW_REQUIRED`、`RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT` 与 `EXTERNAL_ORDER_PRICE_CONFLICT` 仅属于 Replacement/Legacy 对照路径。 |
+| 本机未确认子单短暂占量 | Standalone 对 `UNKNOWN`/`CALL_RETURNED`/`SEND_POSSIBLE` 保留 8 秒防重窗口，若柜台实时快照无该委托则通过 `local_ttl_expiry` 自动释放（含 60 秒开仓冷却与 8 秒人工仓保护），迟到回报到达时允许自动重绑。 |
+| 跨交易日有残余持仓或旧未结子单 | Standalone 换日 `_roll_day()` 自动作废旧未结子单（`CROSS_DAY_ORDER_AUTO_EXPIRED`）并重置为 `NOT_STARTED`（零自动平仓/撤单）；待用户点击启动策略后由统一收敛一并清理隔夜昨仓与非策略挂单。 |
 | 界面提示 `STALE` vs `QUOTE_AGE` | `STALE` 是 Workbench 与 Runtime 投影未及时刷新（降风险操作仍经 `OWNER_RECHECK_OPERATIONS` 放行，含手动平仓与撤单）；`QUOTE_AGE` / `FEED_HEALTH_BLOCK` 是 Owner 侧行情超龄或断流（仅门禁新开仓，不阻断保护平仓与撤单）。 |
 | 账号历史显示 `UNAVAILABLE` | `TQKQ` 快期模拟无跨日结算单接口，诚实标记 `UNAVAILABLE`；SimNow 历史回溯失败请检查 `openctp-ctp` 与 `--ctp-settlement-worker` 诊断日志。 |
 | 界面疑似卡死 | 检查 `<runtime-root>/diagnostics/ui-hang-diagnostics.jsonl` 与 `ui-hang-faulthandler.log`（`UiHangMonitor` 5 秒阈值自动抓取全线程堆栈）。 |

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QMessageBox
 from online_trader.desktop.runtime_client.state import OWNER_RECHECK_OPERATIONS
 from online_trader.desktop.workbench_shell.host import RuntimeBridgeHost
 from online_trader.errors import TraderError
-from online_trader.runtime.market_monitor import append_latency
+from online_trader.runtime.market_latency import append_latency
 from online_trader.transport.status_client import StatusClient
 from online_trader.transport.workbench_snapshot import MAX_AGE_NS, read_workbench_publication
 
@@ -84,8 +84,7 @@ class WorkbenchRequest(QThread):
             elif self.action == 'close_positions':
                 value = client.workbench_positions(self.args[1])
             elif self.action == 'recover':
-                from online_trader.desktop.recovery import recover_workbench
-                value = recover_workbench(client, *self.args, self.isInterruptionRequested)
+                raise TraderError('E_UNSUPPORTED', 'Legacy recovery path has been retired')
             else:
                 if self.args[0] != 'ARM_ENTRIES':
                     value = client.command(*self.args)

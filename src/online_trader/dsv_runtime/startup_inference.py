@@ -247,7 +247,7 @@ def _evaluate_side_plan_b(
     cum_low = min(b['low'] for b in prefix_bars)
     lines = trigger_prices(cum_high, cum_low, open_offset)
     geom = geometry_limit(open_offset, stop_offset)
-    if geom > 0 and (cum_high - cum_low) > geom:
+    if geom > 0 and (cum_high - cum_low) >= geom:
         return 0, None, 'UNPROVED_SIGNAL_MISMATCH'
 
     open_bar = bars[open_bar_idx]
@@ -297,13 +297,21 @@ def _evaluate_side_plan_b(
         'exit_target': None,
     }
     # Extremes in the entry minute may precede or follow the fill.
+    # Only compare protection-relevant state; peak alone does not change behavior unless trailing stop is enabled.
+    trailing_on = float(trade_settings.get('trailing_activate_ratio') or 0) > 0
+
+    def _state_sig(pos: dict) -> tuple:
+        base = (pos['owned'], pos['protected'], pos['half_stage'], pos.get('exit_target'))
+        return (*base, pos['peak']) if trailing_on else base
+
     entry_paths = [(open_bar['close'],), (open_bar['high'], open_bar['close']),
                    (open_bar['low'], open_bar['close']),
                    (open_bar['high'], open_bar['low'], open_bar['close']),
                    (open_bar['low'], open_bar['high'], open_bar['close'])]
     outcomes = [_replay_protection_prices(sim_pos, path, trade_settings, spec) for path in entry_paths]
     sim_pos, exit_reason = outcomes[0]
-    if any(reason != exit_reason or (reason is None and position != sim_pos) for position, reason in outcomes):
+    base_sig = _state_sig(sim_pos)
+    if any(reason != exit_reason or (reason is None and _state_sig(position) != base_sig) for position, reason in outcomes):
         return 0, None, 'UNPROVED_INTRABAR_PROTECTION_ORDER'
     for bar in bars[open_bar_idx + 1:]:
         if exit_reason is not None:
@@ -314,7 +322,7 @@ def _evaluate_side_plan_b(
         low_first, low_exit = _replay_protection_prices(
             sim_pos, (bar['open'], bar['low'], bar['high'], bar['close']), trade_settings, spec,
         )
-        if high_exit != low_exit or (high_exit is None and high_first != low_first):
+        if high_exit != low_exit or (high_exit is None and _state_sig(high_first) != _state_sig(low_first)):
             return 0, None, 'UNPROVED_INTRABAR_PROTECTION_ORDER'
         sim_pos, exit_reason = high_first, high_exit
         if exit_reason is not None:
@@ -328,7 +336,7 @@ def _evaluate_side_plan_b(
             'day_stop_triggered': (
                 (exit_reason == 'TAKE_PROFIT' and bool(trade_settings.get('stop_day_on_profit', True)))
                 or (exit_reason == 'TRAILING_STOP' and bool(trade_settings.get('stop_day_on_trailing')))
-                or (exit_reason == 'PROTECTED_FLOOR' and bool(trade_settings.get('protect_stop_day')))
+                or (exit_reason in {'PROTECTION_ACTIVATED', 'PROTECTED_FLOOR'} and bool(trade_settings.get('protect_stop_day')))
             ),
         }, 'PROVED_SHOULD_HAVE_EXITED'
 
@@ -349,6 +357,115 @@ def _evaluate_side_plan_b(
         'entry_ms': str(int(t_open.timestamp() * 1000)),
         'entry_at': str(t_open.timestamp()),
     }, 'PROVED_OPEN_MATCH'
+
+
+def summarize_today_trades(
+    *,
+    contract_id: str,
+    spec: dict,
+    trade_settings: dict,
+    today_trades: list[dict] | None,
+) -> dict:
+    """Lightweight FIFO summary of today's broker trades for intraday business statistics."""
+    parsed_trades = []
+    unconfirmed_count = 0
+    for idx, tr in enumerate(today_trades or ()):
+        attribution = tr.get('attribution') or TRADE_ATTRIBUTION_CONFIRMED_TODAY
+        if attribution == TRADE_ATTRIBUTION_CONFIRMED_OTHER_DAY:
+            continue
+        direction = tr.get('direction')
+        offset = tr.get('offset')
+        qty = int(tr.get('quantity') or 0)
+        if direction not in {'BUY', 'SELL'} or offset not in {'OPEN', 'CLOSE', 'CLOSETODAY', 'CLOSEYESTERDAY'}:
+            continue
+        if qty <= 0 or price_value(tr.get('price')) is None:
+            continue
+        if attribution == TRADE_ATTRIBUTION_UNCONFIRMED:
+            unconfirmed_count += 1
+            continue
+        parsed_trades.append({
+            'seq': idx,
+            'target_id': tr.get('target_id'),
+            'locally_booked': bool(tr.get('locally_booked')),
+            'order_id': str(tr.get('order_id') or tr.get('native_order_id') or idx),
+            'direction': direction,
+            'offset': offset,
+            'qty': qty,
+            'price': Decimal(str(tr['price'])),
+            'time': _trade_time_utc(tr),
+        })
+    parsed_trades.sort(key=lambda r: (r['time'] or datetime.min.replace(tzinfo=timezone.utc), r['seq']))
+
+    open_lots: dict[str, list[dict]] = {'LONG': [], 'SHORT': []}
+    open_targets: set[tuple[str, str]] = set()
+    external_opens: set[tuple[str, str]] = set()
+    target_count = 0
+    external_loss = Decimal(0)
+    net_loss = Decimal(0)
+    stop_streak = 0
+    day_stop = False
+    day_stop_reason = None
+    profit_offset = Decimal(str(spec.get('profit_offset') or 0))
+    stop_offset = Decimal(str(spec.get('stop_offset') or 0))
+
+    for tr in parsed_trades:
+        if tr['offset'] == 'OPEN':
+            side = 'LONG' if tr['direction'] == 'BUY' else 'SHORT'
+            identity = (side, tr['target_id'] or tr['order_id'])
+            if not tr['locally_booked']:
+                external_opens.add(identity)
+            if identity not in open_targets:
+                open_targets.add(identity)
+                target_count += 1
+            open_lots[side].append({'qty': tr['qty'], 'price': tr['price']})
+        else:
+            side = 'SHORT' if tr['direction'] == 'BUY' else 'LONG'
+            if tr['offset'] == 'CLOSEYESTERDAY' or (
+                contract_id.partition('.')[0] in {'INE', 'SHFE'} and tr['offset'] == 'CLOSE'
+            ):
+                continue
+            rem = tr['qty']
+            lots = open_lots[side]
+            matched_pnl = Decimal(0)
+            matched_qty = 0
+            while rem > 0 and lots:
+                head = lots[0]
+                take = min(rem, head['qty'])
+                diff = (tr['price'] - head['price']) if side == 'LONG' else (head['price'] - tr['price'])
+                matched_pnl += diff * take
+                matched_qty += take
+                rem -= take
+                head['qty'] -= take
+                if head['qty'] <= 0:
+                    lots.pop(0)
+            if matched_qty > 0:
+                avg_move = matched_pnl / Decimal(matched_qty)
+                net_loss -= avg_move
+                if not tr['locally_booked']:
+                    external_loss -= avg_move
+                stop_streak = stop_streak + 1 if avg_move < 0 else 0
+                if profit_offset > 0 and avg_move >= profit_offset and trade_settings.get('stop_day_on_profit', True):
+                    day_stop = True
+                    day_stop_reason = '止盈触发'
+
+    max_daily = int(trade_settings.get('max_daily_orders') or 0)
+    if max_daily > 0 and target_count >= max_daily:
+        day_stop = True
+        day_stop_reason = day_stop_reason or 'DAILY_TARGET_LIMIT'
+    max_stops = Decimal(str(trade_settings.get('max_net_loss_stops') or 0))
+    if max_stops > 0 and stop_offset > 0 and net_loss >= stop_offset * max_stops:
+        day_stop = True
+        day_stop_reason = day_stop_reason or 'NET_LOSS_STOP'
+    return {
+        'external_open_count': len(external_opens),
+        'external_net_loss': decimal_text(external_loss),
+        'target_count': target_count,
+        'net_loss': decimal_text(net_loss),
+        'stop_streak': stop_streak,
+        'day_stop': day_stop,
+        'day_stop_reason': day_stop_reason,
+        'unconfirmed_trade_count': unconfirmed_count,
+    }
 
 
 def infer_startup_symbol_state(
@@ -491,6 +608,7 @@ def infer_startup_symbol_state(
     parsed_trades.sort(key=lambda r: (r['time'] or datetime.min.replace(tzinfo=timezone.utc), r['seq']))
 
     open_lots: dict[str, list[dict]] = {'LONG': [], 'SHORT': []}
+    active_open_identity: dict[str, tuple[str, str] | None] = {'LONG': None, 'SHORT': None}
     open_targets = set()
     target_count = 0
     external_opens = set()
@@ -512,7 +630,13 @@ def infer_startup_symbol_state(
                 if tr_hour >= 18 or tr_hour < 3:
                     night_had_open_fill = True
             side = 'LONG' if tr['direction'] == 'BUY' else 'SHORT'
-            identity = (side, tr['target_id'] or tr['order_id'])
+            if tr['target_id']:
+                identity = (side, tr['target_id'])
+            elif open_lots[side] and active_open_identity[side] is not None:
+                identity = active_open_identity[side]
+            else:
+                identity = (side, tr['order_id'])
+            active_open_identity[side] = identity
             if not tr['locally_booked']:
                 external_opens.add(identity)
             if identity not in open_targets:
@@ -549,6 +673,8 @@ def infer_startup_symbol_state(
                 head['qty'] -= take
                 if head['qty'] <= 0:
                     lots.pop(0)
+            if not lots:
+                active_open_identity[side] = None
             if matched_qty > 0:
                 avg_move = matched_pnl / Decimal(matched_qty)
                 net_loss -= avg_move

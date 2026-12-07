@@ -437,8 +437,6 @@ class StandaloneDsvOwner:
             }
         bar_reader = getattr(adapter, 'minute_chart_bars', None)
         minute_bars = bar_reader() if callable(bar_reader) else {}
-        probe_reader = getattr(adapter, 'probe_status_summary', None)
-        reconciliation_probe = probe_reader() if callable(probe_reader) else None
         return {
             'profile_hash': self.profile.content_hash,
             'calendar_hash': adapter.grant.value['calendar_hash'],
@@ -446,7 +444,6 @@ class StandaloneDsvOwner:
             'adapter_synchronized': bool(adapter.synchronized),
             'clock_health': copy.deepcopy(getattr(adapter, '_health', None)),
             'market_health': copy.deepcopy(getattr(adapter, 'market_health', None)),
-            'reconciliation_probe': copy.deepcopy(reconciliation_probe),
             'schedule_display': _schedule_display(adapter, snapshot.get('trading_day'), contracts),
             'dispatch_market': dispatch_copy,
             'unconfigured_dispatch_market': unconfigured_dispatch,
@@ -583,18 +580,16 @@ class StandaloneDsvOwner:
             receipt = self._save_parameters(command)
         else:
             receipt = self.adapter.command(self.session, command)
-        if command['action'] in {
-            'RECONCILE', 'RESOLVE_CROSS_DAY_ORDERS', 'REFRESH_STARTUP_EVIDENCE',
-        }:
+        if command['action'] in {'RECONCILE', 'REFRESH_STARTUP_EVIDENCE'}:
             self._history_sync_requested = True
         if command['action'] == 'START':
             self.strategy_intent = 'RUNNING'
             self.has_start_pending = False
             self.config_recovery_notice = None
-        elif command['action'] in {'STOP', 'FLATTEN_STOP', 'RESOLVE_CROSS_DAY_ORDERS'}:
+        elif command['action'] in {'STOP', 'FLATTEN_STOP'}:
             self.strategy_intent = 'STOPPED'
             self.has_start_pending = False
-        if command['action'] in {'START', 'STOP', 'FLATTEN_STOP', 'RESOLVE_CROSS_DAY_ORDERS'}:
+        if command['action'] in {'START', 'STOP', 'FLATTEN_STOP'}:
             self._authority_generation += 1
         if command['action'] == 'FLATTEN_STOP':
             self._shutdown_after_flatten = True
@@ -1078,15 +1073,7 @@ class StandaloneDsvOwner:
                 decisions, dsv_receipt.get('effects', ()), state)
         elif body['operation'] == 'REQUEST_RECONCILIATION':
             decision_reasons = {item.get('reason') for item in decisions if isinstance(item, dict)}
-            if 'BROKER_RECONCILE_PROBE_STARTED' in decision_reasons:
-                receipt_status = 'COMMITTED'
-                receipt_reason = '已受理并在后台启动独立柜台核对（核对尚未完成，正常合约继续运行，请等待核对结果）。'
-            elif 'BROKER_RECONCILE_PROBE_IN_PROGRESS' in decision_reasons:
-                receipt_status = 'COMMITTED'
-                receipt_reason = '后台独立柜台核对正在进行中（核对尚未完成，正常合约继续运行，请稍候查看结果）。'
-            elif 'CROSS_DAY_ORDERS_MANUALLY_RESOLVED' in decision_reasons:
-                receipt_reason = '跨交易日异常委托已完成人工核对结案（策略保持停开，请核对持仓后再决定是否启动）。'
-            elif 'CLOCK_RECOVERED' in decision_reasons:
+            if 'CLOCK_RECOVERED' in decision_reasons:
                 receipt_reason = '时钟异常核对已完成（策略保持停开，请核对行情与持仓后再决定是否启动）。'
             elif 'STARTUP_EVIDENCE_REFRESHED' in decision_reasons:
                 recovery = state.get('startup_recovery') or {}
@@ -1094,7 +1081,7 @@ class StandaloneDsvOwner:
                 pending = [code for code in sorted(symbols)
                            if recovery.get(code, {}).get('status') not in {'PROVED', 'UNPROVED'}]
                 unproved = [code for code in sorted(symbols) if recovery.get(code, {}).get('status') == 'UNPROVED']
-                if not state.get('synchronized') or state.get('sync_pending_by_contract') or not symbols:
+                if not state.get('synchronized') or not symbols:
                     receipt_status = 'COMMITTED'
                     receipt_reason = '刷新请求已受理，正在等待柜台快照同步。'
                 elif pending:
@@ -1184,8 +1171,7 @@ class StandaloneDsvOwner:
 
 
 def create_standalone_owner(database, *, binding, connection, profile, calendar, clock,
-                            configuration_revision, algo_supervisor=None, market_feed_manager=None,
-                            broker_snapshot_probe=None):
+                            configuration_revision, algo_supervisor=None, market_feed_manager=None):
     binding.validate()
     grant = getattr(connection, 'grant', None)
     schema = None if grant is None else grant.value.get('schema_version')
@@ -1206,9 +1192,8 @@ def create_standalone_owner(database, *, binding, connection, profile, calendar,
     adapter = DsvSdkAdapter(
         connection.api, connection.account, account_key=binding.account_key,
         profile=profile, calendar=calendar, sdk_version=installed,
-        _connection=connection, clock=clock, owner_mode='STANDALONE',
-        market_feed_manager=market_feed_manager,
-        broker_snapshot_probe=broker_snapshot_probe)
+        _connection=connection, clock=clock,
+        market_feed_manager=market_feed_manager)
     session = DsvSession(
         database, profile=profile, port=adapter, _execution_lock=binding.account_lock,
         _owner_binding=binding, account_key=binding.account_key, provider=binding.provider,

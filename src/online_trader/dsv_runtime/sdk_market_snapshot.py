@@ -15,7 +15,7 @@ from typing import Any
 from online_trader.configuration.rollover import expiry_date
 from online_trader.domain.values import decimal_text
 from online_trader.dsv_core.transition import price_value
-from online_trader.dsv_runtime.order_risk import execution_resolved, order_risk
+from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.dsv_runtime.sdk_native_facts import (
     BEIJING,
     CLOSE_FROZEN_FIELDS,
@@ -33,8 +33,8 @@ from online_trader.gateway.native_days import (
     classify_trading_day_attribution,
 )
 from online_trader.gateway.tqkq import number
-from online_trader.scheduling.clock import ClockSample, quote_age_quality, source_age_ns, source_fraction_tail
-from online_trader.strategy.entry import is_night_session
+from online_trader.scheduling.clock import ClockSample, quote_age_quality, source_age_ns, source_fraction_tail, utc_text
+from online_trader.scheduling.calendar import is_night_session
 
 
 def observe_quote(
@@ -63,11 +63,7 @@ def observe_quote(
         session = source_phase['session']
     raw_age = None if source is None else source_age_ns(sample.utc, source, raw)
     quality, reason = 'UNKNOWN', 'QUOTE_UNAVAILABLE'
-    standalone_model = getattr(adapter, 'owner_mode', None) == 'STANDALONE'
-    if not adapter._protection_clock_ready() and not standalone_model:
-        quality, reason = 'CLOCK_UNVERIFIED', 'CLOCK_PROTECTION_WINDOW_EXPIRED'
-        source = None
-    elif malformed:
+    if malformed:
         quality, reason = 'SOURCE_ANOMALY', 'QUOTE_TIMESTAMP_INVALID'
     elif source is not None:
         precise_time = source, source_fraction_tail(raw)
@@ -173,34 +169,42 @@ def build_market(
     position = None if use_unified_snapshot else adapter.api.get_position(code, account=adapter.account)
     quote = adapter.quotes[code]
     tick = adapter._tick(code, quote, session, quote_time) if active else None
-    standalone_model = getattr(adapter, 'owner_mode', None) == 'STANDALONE'
     active_ext = bool(external if external_active is None else external_active)
+    sample_for_perm = (
+        sample
+        if sample is not None
+        else ClockSample(utc_text(now), str(time.monotonic_ns()), getattr(adapter, '_clock_epoch', None))
+    )
+    has_valid_quote = bool(
+        tick is not None
+        and (
+            observation is None
+            or observation.get('age_quality') == 'VALID'
+            or (
+                observation.get('age_quality') == 'CLOCK_UNVERIFIED'
+                and observation.get('reason') == 'QUOTE_LEADS_LOCAL_UTC'
+            )
+        )
+    )
     result: dict[str, Any] = {
         'contract_id': code,
         'session_open': session['open_utc'],
         'session_close': session['close_utc'],
         'opening_session': session['is_opening_session'],
         'ticks': [] if tick is None else [tick],
-        'external_orders': active_ext if standalone_model else bool(external),
+        'external_orders': active_ext,
+        'standalone_external_model': True,
+        'external_active_orders': active_ext,
         'native_coverage': window['complete'],
         'market_session_active': active,
-    }
-    if standalone_model:
-        result['standalone_external_model'] = True
-        result['external_active_orders'] = active_ext
-        sample_for_perm = (
-            sample
-            if sample is not None
-            else ClockSample(utc(now), str(time.monotonic_ns()), getattr(adapter, '_clock_epoch', None))
-        )
-        has_valid_quote = bool(tick is not None and (observation is None or observation.get('age_quality') == 'VALID'))
-        result['market_permission'] = adapter._current_permission(
+        'market_permission': adapter._current_permission(
             code,
             sample_for_perm,
             quote_time=quote_time,
             calendar_phase=window,
             has_valid_quote=has_valid_quote,
-        )
+        ),
+    }
     prof = getattr(adapter, 'profile', None)
     if prof is not None:
         result['limit_fallback_ratio'] = str(prof.to_record()['settings']['trade'].get('limit_fallback_ratio', '0.01'))
@@ -238,20 +242,16 @@ def build_market(
                     result[field] = position_entry[field]
             if not position_entry.get('buckets_consistent', True):
                 result['position_buckets_inconsistent'] = True
-                if standalone_model:
-                    for side in ('long', 'short'):
-                        total_qty = int(result[f'{side}_qty'])
-                        today_qty = min(total_qty, max(0, int(result[f'{side}_today'])))
-                        result[f'{side}_today'] = today_qty
-                        result[f'{side}_historical'] = max(0, total_qty - today_qty)
-                else:
-                    result['position_known'] = False
+                for side in ('long', 'short'):
+                    total_qty = int(result[f'{side}_qty'])
+                    today_qty = min(total_qty, max(0, int(result[f'{side}_today'])))
+                    result[f'{side}_today'] = today_qty
+                    result[f'{side}_historical'] = max(0, total_qty - today_qty)
         else:
             result.update(ZERO_POSITION_FIELDS)
             if (
                 position_snapshot.get('read_failed')
                 or code in (position_snapshot.get('invalid_contracts') or ())
-                or (not position_snapshot.get('raw_complete', False) and not standalone_model)
             ):
                 result['position_known'] = False
     else:
@@ -293,17 +293,7 @@ def build_market(
     risk = number(funds.risk_ratio)
     if risk is not None and -1 < Decimal(risk) < 10**16:
         result['risk_ratio'] = decimal_text(Decimal(risk).quantize(Decimal('0.000000000001'), rounding=ROUND_FLOOR))
-    # SDK frozen margin covers native-acknowledged children; calls still
-    # invisible to the SDK reserve local margin until they are reconciled.
-    # In Standalone mode, do not nullify global pending_margin for all contracts
-    # due to a single unconfirmed order (per-contract short TTL handles anti-duplicate).
-    pending: str | None = '0'
-    if not standalone_model:
-        for order in orders.values():
-            if order['effect'] == 'OPEN' and order['send_state'] != 'NATIVE_SEEN' and order_risk(order).reservation_qty:
-                pending = None
-                break
-    result['pending_margin'] = pending
+    result['pending_margin'] = '0'
     expiry = expiry_date(getattr(quote, 'expire_datetime', None))
     if expiry is not None and now is not None:
         midnight = datetime.combine(expiry, datetime.min.time(), tzinfo=BEIJING)
@@ -527,7 +517,7 @@ def projection_market_snapshot(
         if mtick is not None and mtick.get('last') is not None:
             dispatch_copy[contract]['last_price'] = mtick.get('last')
         dispatch_copy[contract].update({key: market[key] for key in
-            ('manual_long', 'manual_short', 'manual_force_close', 'manual_origin_pending', 'position_known')
+            ('manual_long', 'manual_short', 'manual_force_close', 'position_known')
             if key in market})
         sym = (symbols_state or {}).get(contract) or {}
         tick = sym.get('tick') or {}

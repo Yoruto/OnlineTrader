@@ -23,6 +23,7 @@ from online_trader.dsv_runtime.startup_inference import (
     STARTUP_VERDICT_PROVED,
     STARTUP_VERDICT_UNPROVED,
     infer_startup_symbol_state,
+    summarize_today_trades,
 )
 from online_trader.dsv_runtime.target_execution import contract_pending_summary, account_position_target
 
@@ -31,19 +32,21 @@ class RunnerPreviewMixin:
     """Startup target inference and convergence preview methods for DsvSession."""
 
     def _update_external_statistics(self, state, frame, day):
+        market_by_code = {m['contract_id']: m for m in frame.get('market', ())}
         for code, facts in frame.get('account_trade_statistics', {}).items():
             row = state['symbols'][code]
             active = (state['startup_recovery'].get(code) or {}).get('locked_by_boot')
             if not active:
                 continue
-            signature = content_hash([day, facts['today_trades'], facts['evidence'], frame.get('account_positions_complete')])
+            pos_known = market_by_code.get(code, {}).get('position_known', True)
+            signature = content_hash([day, facts['today_trades'], facts['evidence'], pos_known])
             if row.get('statistics_signature') == signature:
                 continue
             row['statistics_signature'] = signature
-            incomplete = facts['evidence']['invalid_trade_count'] or not frame.get('account_positions_complete')
-            stats = infer_startup_symbol_state(
-                contract_id=code, spec=self._symbols[code], trade_settings=self._trade, trading_day=day,
-                market={}, today_trades=facts['today_trades'], session_windows=facts['session_windows'],
+            incomplete = bool(facts['evidence']['invalid_trade_count']) or pos_known is False
+            stats = summarize_today_trades(
+                contract_id=code, spec=self._symbols[code], trade_settings=self._trade,
+                today_trades=facts['today_trades'],
             )
             row['trade_statistics_pending'] = False
             if incomplete or stats['unconfirmed_trade_count']:
@@ -370,7 +373,7 @@ class RunnerPreviewMixin:
                         if (
                             (reason == 'TAKE_PROFIT' and bool(self._trade.get('stop_day_on_profit', True)))
                             or (reason == 'TRAILING_STOP' and bool(self._trade.get('stop_day_on_trailing')))
-                            or (reason == 'PROTECTED_FLOOR' and bool(self._trade.get('protect_stop_day')))
+                            or (reason in {'PROTECTION_ACTIVATED', 'PROTECTED_FLOOR'} and bool(self._trade.get('protect_stop_day')))
                         ):
                             row['day_stop'] = True
                             row['day_stop_reason'] = reason
@@ -443,21 +446,6 @@ class RunnerPreviewMixin:
             if m.get('position_known') is False:
                 st_name = 'DEFERRED_FACTS_INCOMPLETE'
                 st_wait = 'POSITION_FACTS_UNAVAILABLE'
-            elif (
-                (rec := (state.get('startup_recovery') or {}).get(cid) or {}).get('status')
-                == STARTUP_VERDICT_EVIDENCE_PENDING
-                and not active_startup_disposals(rec, 'AUTHORIZE_CONVERGENCE', trading_day=state.get('trading_day'))
-            ):
-                if (
-                    active_startup_disposals(rec, 'MANUAL_CLOSE', trading_day=state.get('trading_day'))
-                    and (pending['close_long'] or pending['close_short'])
-                ):
-                    st_name = 'CONVERGING_FILL_PENDING'
-                    st_wait = None
-                else:
-                    pend_reasons = rec.get('pending_reasons') or ()
-                    st_name = 'DEFERRED_STARTUP_EVIDENCE_PENDING'
-                    st_wait = pend_reasons[0] if pend_reasons else (rec.get('reason') or 'STARTUP_EVIDENCE_PENDING')
             elif ex_long or ex_short or has_ext:
                 st_name = 'PREVIEW_NEEDS_CONVERGENCE'
                 st_wait = perm.get('wait_reason')

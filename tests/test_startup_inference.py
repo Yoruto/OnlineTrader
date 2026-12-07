@@ -163,7 +163,7 @@ class StartupInferencePlanBTests(unittest.TestCase):
         # Bar 1: breaks up to 1062 -> BUY OPEN 5 @ 1060 matches strategy rule
         bars = _bars([
             (1025, 1030, 1020, 1028),
-            (1028, 1062, 1027, 1061),
+            (1058, 1062, 1055, 1061),
             (1061, 1065, 1059, 1063),
         ])
         trades = [{
@@ -218,7 +218,7 @@ class StartupInferencePlanBTests(unittest.TestCase):
         spec, trade = _spec_and_trade()
         bars = _bars([
             (1025, 1030, 1020, 1028),
-            (1028, 1062, 1027, 1061),
+            (1058, 1062, 1055, 1061),
             # Subsequent bar drops to 1051 <= 1060 - 8 (1052) -> STOP_LOSS triggered!
             (1061, 1062, 1051, 1054),
         ])
@@ -240,7 +240,7 @@ class StartupInferencePlanBTests(unittest.TestCase):
         # profit=20, half_close_ratio=0.5 -> half close triggers at 1060 + 10 = 1070
         bars = _bars([
             (1025, 1030, 1020, 1028),
-            (1028, 1062, 1027, 1061),
+            (1058, 1062, 1055, 1061),
             (1061, 1071, 1060, 1070),
         ])
         trades = [{
@@ -295,7 +295,7 @@ class StartupInferencePlanBTests(unittest.TestCase):
         bars = [
             {'bar_id': 'prior-day', 'time_utc': '2026-11-12T06:55:00Z', 'open': 900, 'high': 1500, 'low': 900, 'close': 1025},
             {'bar_id': 'night-1', 'time_utc': '2026-11-12T13:05:00Z', 'open': 1025, 'high': 1030, 'low': 1020, 'close': 1028},
-            {'bar_id': 'night-2', 'time_utc': '2026-11-12T16:10:00Z', 'open': 1028, 'high': 1062, 'low': 1027, 'close': 1061},
+            {'bar_id': 'night-2', 'time_utc': '2026-11-12T16:10:00Z', 'open': 1058, 'high': 1062, 'low': 1055, 'close': 1061},
         ]
         trades = [{
             'trade_id': 't-night', 'order_id': 'o-night', 'direction': 'BUY', 'offset': 'OPEN',
@@ -315,7 +315,7 @@ class StartupInferencePlanBTests(unittest.TestCase):
         trade = trade | {'max_daily_orders': 1}
         bars = _bars([
             (1025, 1030, 1020, 1028),
-            (1028, 1062, 1027, 1061),
+            (1058, 1062, 1055, 1061),
             (1061, 1065, 1059, 1063),
         ])
         # Single 5-lot strategy open target filled across 2 repriced native order_ids (2 + 3 = 5).
@@ -342,7 +342,7 @@ class StartupInferencePlanBTests(unittest.TestCase):
         spec, trade = _spec_and_trade()
         bars = _bars([
             (1025, 1030, 1020, 1028),
-            (1028, 1062, 1027, 1061),
+            (1058, 1062, 1055, 1061),
             (1061, 1065, 1059, 1063),
         ])
         trades = [
@@ -393,7 +393,7 @@ class StartupInferencePlanBTests(unittest.TestCase):
         spec, trade = _spec_and_trade()
         bars = _bars([
             (1025, 1030, 1020, 1028),
-            (1028, 1062, 1027, 1061),
+            (1058, 1062, 1055, 1061),
             (1061, 1065, 1059, 1063),
         ])
         trades = [
@@ -655,7 +655,7 @@ class StartupInferencePlanBTests(unittest.TestCase):
         spec, trade = _spec_and_trade()
         bars = _bars([
             (1025, 1030, 1020, 1028),
-            (1028, 1062, 1027, 1061),
+            (1058, 1062, 1055, 1061),
             (1061, 1065, 1059, 1063),
         ])
         res = infer_startup_symbol_state(
@@ -721,7 +721,7 @@ class StartupInferencePlanBTests(unittest.TestCase):
         spec, trade = _spec_and_trade()
         bars = _bars([
             (1025, 1030, 1020, 1028),
-            (1028, 1062, 1027, 1061),
+            (1058, 1062, 1055, 1061),
             (1061, 1065, 1059, 1063),
         ])
         trades = [{

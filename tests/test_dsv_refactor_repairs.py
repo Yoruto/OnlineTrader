@@ -177,8 +177,9 @@ class DispatchBoundaryTests(unittest.TestCase):
         DsvSession._mark_unsynchronized(self.state)
         self.adapter._local_returns.clear()
         self.assertNotIn('local_order_id', self.order())
-        with self.assertRaises(TraderError):
-            self.adapter._order_facts({identity: local}, {identity: self.order()})
+        # Standalone emits LOCAL_ORDER without claiming broker acceptance or raising TraderError.
+        local_facts = self.adapter._order_facts({identity: local}, {identity: self.order()})
+        self.assertEqual([fact['kind'] for fact in local_facts], ['LOCAL_ORDER'])
 
     def test_duplicate_effect_does_not_get_unsent_proof(self):
         self.adapter._seen_effects.add(self.effect['id'])
@@ -205,7 +206,8 @@ class DispatchBoundaryTests(unittest.TestCase):
         self.dispatch()
         self.reload()
         self.synchronize()
-        self.assertFalse(self.state['synchronized'])
+        # Standalone does not block global synchronize on UNKNOWN order; reservation stays intact until terminal/TTL.
+        self.assertTrue(self.state['synchronized'])
         self.assertFalse(terminal(self.order()))
         self.assertEqual(self.order()['original_qty'] - self.order()['filled_qty'], 2)
 

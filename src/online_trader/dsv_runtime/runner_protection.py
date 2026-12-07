@@ -20,7 +20,7 @@ from online_trader.dsv_runtime.execution_planner import SymbolExecution
 from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.errors import TraderError
 from online_trader.scheduling.clock import NS_PER_SECOND
-from online_trader.strategy.entry import is_night_session
+from online_trader.scheduling.calendar import is_night_session
 
 
 def _utc(value):
@@ -188,62 +188,35 @@ class RunnerProtectionMixin:
         return expired
 
     def _roll_day(self, state, day, *, expire_prior_orders: bool = True):
-        old_day = state.get('trading_day')
         self._mark_unsynchronized(state)
         state['trading_day'] = day
+        state['auth_mode'] = 'NOT_STARTED'
+        state['running'] = False
+        state.pop('cross_day_cleanup', None)
+        state.pop('sync_pending_by_contract', None)
         inferred = state.get('startup_inference')
         recovery = state.get('startup_recovery')
         is_standalone = bool(getattr(self, '_standalone_convergence', False))
         journal = getattr(self, '_journal', None)
-        if is_standalone:
-            state['cross_day_cleanup'] = {
-                'active': True,
-                'from_day': old_day,
-                'trading_day': day,
-                'status': 'ACTIVE',
-                'started_at_sequence': int(state.get('sequence') or 0),
-                'completed_at_sequence': None,
-                'contracts': {},
-            }
-            if journal is not None:
-                journal.event('CROSS_DAY_ROLLOVER_CLEANUP_ACTIVATED', {
-                    'from_day': old_day,
-                    'trading_day': day,
-                })
-            if expire_prior_orders:
-                self._expire_prior_day_local_orders(state, day)
-                state.pop('sync_pending_by_contract', None)
+        if is_standalone and expire_prior_orders:
+            self._expire_prior_day_local_orders(state, day)
         for contract, row in state['symbols'].items():
             position, last_stop = row['position'], row['last_stop']
             history = row.get('stop_days', [])
             month = row.get('month_stop')
-            reviews = {} if is_standalone else {key: row[key] for key in ('detached_positions', 'native_conflicts') if row.get(key)}
+            reviews = {}
             if 'expiry_days_checked' in row:
                 reviews['expiry_days_checked'] = row['expiry_days_checked']
             if cooldown := row.get('timers', {}).get('stop_cooldown'):
                 reviews['timers'] = {'stop_cooldown': cooldown}
             prev_rec = recovery.get(contract) if isinstance(recovery, dict) else None
-            if isinstance(prev_rec, dict) and (
-                active_startup_disposals(prev_rec, 'MANUAL_CLOSE')
-                or active_startup_disposals(prev_rec, 'AUTHORIZE_CONVERGENCE')
-            ):
+            if isinstance(prev_rec, dict) and active_startup_disposals(prev_rec, 'MANUAL_CLOSE'):
                 if journal is not None:
                     journal.event('STARTUP_DISPOSAL_EXPIRED_ON_ROLL_DAY', {
                         'contract_id': contract,
                         'trading_day': day,
                     })
-            has_unresolved_strategy_orders = any(
-                o.get('contract_id') == contract
-                and not o.get('convergence_order')
-                and not execution_resolved(o)
-                for o in (state.get('orders') or {}).values()
-            )
-            has_position_conflicts = bool(row.get('detached_positions') or row.get('native_conflicts'))
-            if (
-                is_standalone
-                and position is not None
-                and (True if is_standalone else (not has_unresolved_strategy_orders and not has_position_conflicts))
-            ):
+            if is_standalone and position is not None:
                 if journal is not None:
                     journal.event('CROSS_DAY_RESIDUAL_POSITION_RESET', {
                         'contract_id': contract,
@@ -259,32 +232,6 @@ class RunnerProtectionMixin:
                 position.update(entry_stopped=True, preserve_open_on_stop=False)
                 for key in ('close_started', 'close_refresh', 'close_mode'):
                     position.pop(key, None)
-                if is_standalone and int(position.get('owned') or 0) > 0 and position.get('exit_target') != 0:
-                    tighten_target(position, 0)
-                    position['target_reason'] = 'CROSS_DAY_RESIDUAL_FLATTEN'
-                    position['awaiting_start_arm'] = True
-                if isinstance(recovery, dict):
-                    base_rec = dict(prev_rec) if isinstance(prev_rec, dict) else {}
-                    base_rec.pop('authorized_convergence_to_zero', None)
-                    base_rec.pop('manual_close_request', None)
-                    base_rec.update({
-                        'contract_id': contract,
-                        'trading_day': day,
-                        'status': 'EVIDENCE_PENDING',
-                        'lifecycle_state': 'ACTIVE_IN_BOOT',
-                        'reason': 'CROSS_DAY_RESIDUAL_FLATTEN',
-                        'pending_reasons': ['CROSS_DAY_RESIDUAL_FLATTEN'],
-                        'unconfirmed_trade_count': 0,
-                        'unconfirmed_trades': [],
-                        'evidence_complete': False,
-                        'fact_signature': None,
-                        'locked_by_boot': True,
-                        'last_refresh_seq': int(state.get('startup_recovery_refresh_seq') or 0),
-                        'authorized_convergence_requests': {},
-                        'manual_close_requests': {},
-                        'recovery_deferred_by_disposal': False,
-                    })
-                    recovery[contract] = base_rec
             else:
                 if isinstance(inferred, dict):
                     inferred.pop(contract, None)

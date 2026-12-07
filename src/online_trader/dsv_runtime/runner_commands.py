@@ -87,8 +87,7 @@ class RunnerCommandsMixin:
     def _position_sensitive_activity(state):
         if any(not execution_resolved(order) for order in state['orders'].values()):
             return True
-        return any(row.get('position') is not None or row.get('detached_positions')
-                   or row.get('native_conflicts') or row.get('ownership_conflict')
+        return any(row.get('position') is not None or row.get('ownership_conflict')
                    for row in state['symbols'].values())
 
     def command(self, command, *, broker_positions_by_contract=None):
@@ -143,7 +142,7 @@ class RunnerCommandsMixin:
         )
         if (
             order.get('cancel_status') is None
-            and self._controller._is_cancel_risk_blocked(order)
+            and (order.get('local_cancel_rejection') or {}).get('error_code') == 'E_DSV_SDK_CANCEL_RISK'
             and has_prior_throttle
         ):
             if elapsed is None or elapsed < CANCEL_RETRY_INTERVAL_SECONDS:
@@ -203,13 +202,19 @@ class RunnerCommandsMixin:
                                                   'entry_authority': 'DISARMED'})
             return [{'reason': 'CLOCK_RECOVERED', 'rule_ids': ['D06', 'I02']}], []
         if action in {'START', 'STOP'}:
-            if action == 'START' and state.get('clock_recovery_required'):
-                raise TraderError('E_DSV_SDK_CLOCK', 'Recover the clock explicitly before enabling entries')
             if action == 'START' and state.get('owner_fault_code'):
                 raise TraderError('E_DSV_SYNC', 'Reconcile the owner fault before enabling entries')
             if action == 'START' and self._sdk_port is not None:
                 self._sdk_port.check_start(state)
-            state['running'] = action == 'START'
+            if action == 'START':
+                state['auth_mode'] = 'TRADING'
+                state['running'] = True
+            else:
+                if state.get('auth_mode') == 'TRADING' or state.get('running'):
+                    state['auth_mode'] = 'USER_STOPPED'
+                else:
+                    state.setdefault('auth_mode', 'NOT_STARTED')
+                state['running'] = False
             if action == 'START':
                 recovery = state.get('startup_recovery') or {}
                 for cid, row in state['symbols'].items():
@@ -237,21 +242,6 @@ class RunnerCommandsMixin:
                                     wall_time=stop_now, mono_time=stop_mono)
                                 if request:
                                     effects.append(request)
-                for cid, rec in (state.get('startup_recovery') or {}).items():
-                    if not isinstance(rec, dict):
-                        continue
-                    auth_map = startup_disposal_map(rec, 'AUTHORIZE_CONVERGENCE')
-                    for side, auth in list(auth_map.items()):
-                        if isinstance(auth, dict):
-                            auth['status'] = 'CANCELLED'
-                            rec['last_disposal'] = dict(auth)
-                            rec.setdefault('last_disposals', {})[side] = dict(auth)
-                            self._journal.event('STARTUP_DISPOSAL_CANCELLED_ON_STOP', {
-                                'contract_id': cid,
-                                'command_id': auth.get('command_id'),
-                                'side': side,
-                            })
-                        auth_map.pop(side, None)
             return [{'reason': action, 'rule_ids': ['D14']}], effects
         if action == 'CANCEL':
             if not state['synchronized']:
@@ -306,8 +296,6 @@ class RunnerCommandsMixin:
                     or command.get('expected_target_revision', position.get('target_revision', 1))
                     != position.get('target_revision', 1)):
                 raise TraderError('E_DSV_OWNERSHIP', 'The strategy target changed before the reduction command')
-            if row.get('detached_positions') or row.get('native_conflicts'):
-                raise TraderError('E_DSV_OWNERSHIP', 'Late fill from another cycle requires ownership review')
             prior_exit = position['exit_target']
             target = position['owned'] - qty
             if prior_exit is not None:
@@ -335,12 +323,8 @@ class RunnerCommandsMixin:
                        if row['position'] is not None
                        and (action == 'FLATTEN_STOP' or row['position']['owned'])}
             unresolved_orders = any(not execution_resolved(order) for order in state['orders'].values())
-            conflicts = any(
-                row.get('native_conflicts') or row.get('detached_positions')
-                for row in state['symbols'].values()
-            )
             if not state['synchronized'] and (
-                action == 'REDUCE_ALL' or current or unresolved_orders or conflicts
+                action == 'REDUCE_ALL' or current or unresolved_orders
             ):
                 raise TraderError('E_DSV_SYNC', 'A complete broker snapshot is required before flattening owned targets')
             requested = command.get('position_ids')
@@ -376,11 +360,16 @@ class RunnerCommandsMixin:
                     }
             if not requested and not inventory_rows:
                 if action == 'FLATTEN_STOP':
+                    if state.get('auth_mode') == 'TRADING' or state.get('running'):
+                        state['auth_mode'] = 'USER_STOPPED'
                     state['running'] = False
                 return [{'reason': 'NO_OWNED_TARGETS', 'rule_ids': ['I01', 'I02']}], []
             decisions = [{'reason': 'INVENTORY_CLOSE_ACCEPTED'}] if inventory_rows else []
             effects = []
-            state['running'] = False if action == 'FLATTEN_STOP' else state['running']
+            if action == 'FLATTEN_STOP':
+                if state.get('auth_mode') == 'TRADING' or state.get('running'):
+                    state['auth_mode'] = 'USER_STOPPED'
+                state['running'] = False
             started_stamp = (str(_utc(state['time_sample']['now_utc']).timestamp())
                              if state.get('time_sample') and state['time_sample'].get('now_utc') else None)
             recovery = state.get('startup_recovery') or {}
@@ -415,10 +404,9 @@ class RunnerCommandsMixin:
                                   'remaining': 0, 'rule_ids': ['I01', 'I02']})
             return decisions, effects
         if action == 'RECONCILE':
-            if not state['synchronized'] or state.get('sync_pending_by_contract'):
+            if not state['synchronized']:
                 raise TraderError('E_DSV_SYNC', 'Broker reconciliation is still waiting for a complete native frame')
-            if any(row.get('ownership_conflict') or row.get('native_conflicts') or row.get('detached_positions')
-                   for row in state['symbols'].values()):
+            if any(row.get('ownership_conflict') for row in state['symbols'].values()):
                 raise TraderError('E_DSV_OWNERSHIP', 'Resolve native position or late-fill conflicts before clearing fault')
             state['owner_fault_code'] = None
             state['owner_fault_detail'] = None
@@ -427,7 +415,7 @@ class RunnerCommandsMixin:
             return [{'reason': 'BROKER_FACTS_RECONCILED', 'sequence': state['sequence'],
                      'rule_ids': ['I01', 'I02']}], []
         if action == 'REFRESH_STARTUP_EVIDENCE':
-            if not state['synchronized'] or state.get('sync_pending_by_contract'):
+            if not state['synchronized']:
                 raise TraderError('E_DSV_SYNC', '刷新启动证据前需要等待柜台快照同步完成。')
             next_seq = int(state.get('startup_recovery_refresh_seq') or 0) + 1
             state['startup_recovery_refresh_seq'] = next_seq
@@ -448,7 +436,7 @@ class RunnerCommandsMixin:
             if qty > inventory['remaining_quantity'] or not state['synchronized'] or state.get('owner_fault_code'):
                 raise TraderError('E_DSV_OWNERSHIP', '当前可处置持仓不足或尚未同步')
             rec = state.setdefault('startup_recovery', {}).setdefault(cid, {})
-            if any(active_startup_disposals(rec, mode) for mode in ('MANUAL_CLOSE', 'AUTHORIZE_CONVERGENCE')):
+            if active_startup_disposals(rec, 'MANUAL_CLOSE'):
                 raise TraderError('E_NOT_READY', '该合约已有未结束的人工处置')
             startup_disposal_map(rec, 'MANUAL_CLOSE')[side] = {
                 'command_id': command['id'], 'mode': 'MANUAL_CLOSE', 'trading_day': state['trading_day'],
@@ -457,25 +445,6 @@ class RunnerCommandsMixin:
                 'inventory_id': inventory['position_cycle_id'],
             }
             return [{'reason': 'INVENTORY_CLOSE_ACCEPTED', 'contract_id': cid, 'side': side, 'max_close': qty}], []
-        if action == 'RESOLVE_CROSS_DAY_ORDERS':
-            if getattr(self, '_standalone_convergence', False):
-                raise TraderError('E_AUTH', 'Standalone 模式已启用跨交易日自动恢复，不再支持跨日人工结案')
-            resolved = self._controller.resolve_cross_day_manual(
-                state,
-                child_order_ids=command['child_order_ids'],
-                expected_order_days=command['expected_order_days'],
-                operator_confirmed=command.get('operator_confirmed') is True,
-                command_id=command['id'],
-                resolution_note=command.get('resolution_note'),
-                broker_positions_by_contract=broker_positions_by_contract,
-            )
-            return [{
-                'reason': 'CROSS_DAY_ORDERS_MANUALLY_RESOLVED',
-                'child_order_ids': [item['child_order_id'] for item in resolved],
-                'resolved_on_day': state['trading_day'],
-                'entry_authority': 'DISARMED',
-                'rule_ids': ['I01', 'I02'],
-            }], []
         if action == 'SAVE_PARAMETERS':
             candidate = self._parameter_save_candidate(state, command)
             if candidate is None:

@@ -139,7 +139,8 @@ class WorkbenchLayout:
                        window.funds_label, window.notice_label, window.cycles, window.refresh_button,
                        window.pause_button):
             widget.setParent(window)
-        original.deleteLater()
+        if original is not None:
+            original.deleteLater()
         panel = QWidget()
         panel.setObjectName('tradingWorkspace')
         panel.setStyleSheet(STYLE)
@@ -180,7 +181,6 @@ class WorkbenchLayout:
                     self.buttons['cancel'],
                     self.buttons['cancel_entries'],
                     self.buttons['cancel_account'],
-                    self.buttons['resolve_cross_day'],
                 ),
             ),
         )

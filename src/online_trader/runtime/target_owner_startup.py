@@ -18,7 +18,7 @@ from online_trader.dsv_runtime.standalone_owner import create_standalone_owner
 from online_trader.dsv_runtime.target_diagnostics import TargetMarketDiagnostics
 from online_trader.errors import TraderError, exception_record
 from online_trader.gateway.simnow import SimNowDsvPort, strategy_port
-from online_trader.kernel.server import ControlServer
+from online_trader.runtime.control_server import ControlServer
 from online_trader.runtime.account_cache import BrokerHistoryWriter
 from online_trader.runtime.history_sync import AccountHistorySyncWorker, SimNowCtpHistorySource
 from online_trader.runtime.identity import runtime_identity
@@ -259,46 +259,12 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                         'detail': str(aux_error)[:240],
                     },
                 )
-        def _probe_broker_order_ids() -> dict:
-            active_grant = getattr(getattr(owner, 'adapter', None), 'grant', None) or grant
-            active_cal = getattr(getattr(owner, 'adapter', None), 'calendar', None) or calendar
-            reader = strategy_port(active_grant).connect(credentials, active_grant, clock, read_only=True)
-            try:
-                if callable(getattr(reader, 'configure_calendar', None)):
-                    reader.configure_calendar(active_cal)
-                snap = reader.snapshot()
-                orders = reader.api.get_order(account=reader.account) or {}
-                trades = reader.api.get_trade(account=reader.account) or {}
-                captured_ns = time.monotonic_ns()
-                order_ids = frozenset(str(oid) for oid in orders.keys())
-                trade_order_ids = frozenset(
-                    str(getattr(t, 'order_id', '')) for t in trades.values() if getattr(t, 'order_id', None)
-                )
-                is_complete = bool(
-                    reader.broker_connected
-                    and reader.complete()
-                    and snap.get('complete') is True
-                    and snap.get('account_key') == active_grant.account_key
-                    and snap.get('trading_day') is not None
-                )
-                return {
-                    'order_ids': order_ids,
-                    'trade_order_ids': trade_order_ids,
-                    'trading_day': snap.get('trading_day'),
-                    'account_key': snap.get('account_key'),
-                    'complete': is_complete,
-                    'captured_ns': captured_ns,
-                }
-            finally:
-                reader.close()
-
         owner = create_standalone_owner(
             session_storage.ledger, binding=binding, connection=connection,
             profile=profile, calendar=calendar, clock=clock,
             configuration_revision=configuration_revision,
             algo_supervisor=algo_supervisor,
-            market_feed_manager=market_feed_manager,
-            broker_snapshot_probe=_probe_broker_order_ids)
+            market_feed_manager=market_feed_manager)
         market_feed_owned_by_owner = True
         if diagnostic_sink is not None:
             trackers = (

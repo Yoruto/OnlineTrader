@@ -13,7 +13,7 @@ from online_trader.configuration.files import publish_new_bytes
 from online_trader.configuration.symbol_csv import FIELDS, HEADERS, import_symbols
 from online_trader.domain.values import decimal_text
 from online_trader.errors import TraderError
-from online_trader.reconciliation_export import tabular_workbook
+from online_trader.runtime.xlsx import tabular_workbook
 
 
 MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"

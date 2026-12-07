@@ -19,10 +19,8 @@ FEED_HEALTH_STATES = frozenset({
 })
 
 FEED_ENTRY_BLOCKED_STATES = frozenset({
-    'FEED_SUSPECTED_STALLED',
     'RECONNECTING',
     'RESYNCHRONIZING',
-    'OWNER_STALLED',
 })
 
 SYMBOL_HEALTH_STATES = frozenset({
@@ -120,7 +118,10 @@ def evaluate_market_health(
             tentative[code] = 'SESSION_MISMATCH'
         elif not market.get('ticks') and obs.get('source_time_raw') is None:
             tentative[code] = 'WAITING_FIRST_QUOTE'
-        elif quality == 'VALID' and market.get('ticks'):
+        elif (
+            quality == 'VALID'
+            or (quality == 'CLOCK_UNVERIFIED' and reason == 'QUOTE_LEADS_LOCAL_UTC')
+        ) and market.get('ticks'):
             if age_limit_ns > 0 and age_ns is not None and age_ns > age_limit_ns:
                 tentative[code] = 'STALE'
             else:

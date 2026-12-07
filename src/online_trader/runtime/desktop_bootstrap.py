@@ -5,11 +5,9 @@ process acquires read-only market metadata, closes that reader, and derives the
 bounded internal files before entering the original strategy execution path.
 Request construction is entirely offline and does not read the credential vault.
 """
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-import sqlite3
 import uuid
 
 from online_trader.accounts import AccountStore
@@ -20,9 +18,9 @@ from online_trader.contracts.codec import canonical_bytes, content_hash, strict_
 from online_trader.domain.values import decimal_text, decimal_value, identifier
 from online_trader.errors import TraderError, exception_record
 from online_trader.online_scope import DsvSimulationGrant
-from online_trader.runtime import dsv_simulation
+from online_trader.runtime.dsv_inputs import validate_inputs
 from online_trader.runtime.instance import AccountLock, ClockActivity
-from online_trader.scheduling.calendar import TradingCalendar, _utc
+from online_trader.scheduling.calendar import CHINA_TIME, TradingCalendar, _utc
 from online_trader.scheduling.holdover import ProtectionClockAnchor
 from online_trader.scheduling.reference import CalibratedClock
 
@@ -92,17 +90,27 @@ def _selected(store, account_id):
     return row
 
 
+def _scheduled_minute(schedule, local):
+    if not schedule['enabled']:
+        return None
+    minute = local.hour * 60 + local.minute
+    for label in ('night', 'day'):
+        hour, minutes = map(int, schedule[f'{label}_start_time'].split(':'))
+        target = hour * 60 + minutes
+        if target <= minute <= target + schedule['catch_up_minutes']:
+            return f'{local.date()}_{label}'
+    return None
+
+
 def timed_start_trigger(profile, now, *, on_launch=False, metadata=None):
     """Select the DSV local trigger and, when given SDK evidence, verify its session."""
-    from online_trader.runtime.launch import scheduled_minute
-    from online_trader.strategy.entry import CHINA_TIME
     settings = profile.to_record()['settings']
     local = now.astimezone(CHINA_TIME)
     saturday_night_tail = on_launch and local.weekday() == 5 and (local.hour, local.minute) <= (2, 35)
     if (local.weekday() >= 5 and not saturday_night_tail) or local.date().isoformat() in settings['trade']['holidays']:
         return None
     trigger = 'AUTO_START_ON_LAUNCH' if on_launch and settings['trade']['auto_start_on_launch'] else (
-        scheduled_minute(settings['schedule'], local))
+        _scheduled_minute(settings['schedule'], local))
     if trigger and metadata is not None:
         calendar = TradingCalendar.from_record(metadata['calendar'])
         sessions = [calendar.query(code, _stamp(now)) for code in metadata['instruments']]
@@ -190,64 +198,6 @@ def _request(path, instant=None):
         raise TraderError('E_DESKTOP_START_REQUEST', ERROR_MESSAGES['E_DESKTOP_START_REQUEST']) from None
 
 
-def _check_existing_ledger(store, row):
-    ledger = store.ledger_path(row)
-    if not ledger.exists():
-        return
-    try:
-        store._settled(row)
-        connection = sqlite3.connect(ledger.as_uri() + '?mode=ro', uri=True, timeout=1)
-        with closing(connection):
-            pending = connection.execute("""
-                SELECT 1 FROM child_orders AS child
-                LEFT JOIN send_attempts AS attempt USING (child_order_id)
-                LEFT JOIN cancel_actions AS cancel USING (child_order_id)
-                WHERE (attempt.send_state IS NULL OR attempt.send_state NOT IN ('CONFIRMED','DEFINITELY_NOT_SENT')
-                    OR child.terminal_evidence_json IS NULL
-                    OR json_extract(child.terminal_evidence_json,'$.confirmed_fill_qty') IS NOT child.confirmed_fill_qty
-                    OR (cancel.status IS NOT NULL AND cancel.status NOT IN ('CONFIRMED','REJECTED','NOT_NEEDED')))
-                LIMIT 1
-                """).fetchone()
-            if pending:
-                raise TraderError('E_FACT_BARRIER', 'Prior orders or cancellations still need reconciliation')
-    except sqlite3.Error:
-        raise TraderError('E_DESKTOP_START_RECOVERY', ERROR_MESSAGES['E_DESKTOP_START_RECOVERY']) from None
-    except TraderError as error:
-        if error.code != 'E_FACT_BARRIER':
-            raise
-        raise TraderError('E_DESKTOP_START_RECOVERY', ERROR_MESSAGES['E_DESKTOP_START_RECOVERY']) from None
-
-
-def _original_scope(store, row):
-    ledger = store.ledger_path(row).resolve()
-    try:
-        with closing(sqlite3.connect(ledger.as_uri() + '?mode=ro', uri=True, timeout=1)) as connection:
-            approvals = connection.execute("""
-                SELECT DISTINCT approval.approval_record_id, approval.manifest_hash
-                FROM position_cycles AS cycle
-                JOIN protection_plans AS plan USING (position_cycle_id)
-                JOIN approval_manifests AS approval
-                  ON approval.approval_record_id = json_extract(plan.plan_json, '$.approval_record_id')
-                WHERE cycle.lifecycle != 'CLOSED'
-            """).fetchall()
-        if len(approvals) != 1:
-            raise ValueError()
-        grant_id, manifest_hash = approvals[0]
-        identifier(grant_id)
-        if not grant_id.startswith('desktop-'):
-            raise ValueError()
-        original = store.directory / 'desktop-starts' / grant_id / 'run'
-        paths = tuple(original / name for name in ('scope.json', 'profile.json', 'calendar.json'))
-        grant, profile, calendar = dsv_simulation.load_inputs(*paths)
-        if (grant.content_hash != manifest_hash or grant.value['grant_id'] != grant_id
-                or grant.account_key != row['account_key'] or grant.provider != row['provider']
-                or Path(grant.value['ledger_path']).resolve() != ledger or grant.replacement):
-            raise ValueError()
-        return grant, profile, calendar
-    except (OSError, sqlite3.Error, ValueError, TraderError):
-        raise TraderError('E_DESKTOP_START_RECOVERY', ERROR_MESSAGES['E_DESKTOP_START_RECOVERY']) from None
-
-
 def compile_start_scope(request, store, metadata, *, now=None, ledger_path=None):
     """Compile supplied native facts; no connection, time guesses, or writes."""
     instant = _now(now)
@@ -314,7 +264,7 @@ def compile_start_scope(request, store, metadata, *, now=None, ledger_path=None)
         value['opening_attempts'] = value.pop('daily_targets_per_contract')
         value['allow_external_allocation'] = False
     grant = DsvSimulationGrant.parse(canonical_bytes(value))
-    dsv_simulation.validate_inputs(grant, effective, calendar)
+    validate_inputs(grant, effective, calendar)
     details = {'request_hash': content_hash(request), 'source_profile_hash': source_profile.content_hash,
         'effective_profile_hash': effective.content_hash, 'calendar_hash': calendar.content_hash,
         'trading_day': day, 'provider': row['provider'], 'nominal_risk_ceiling': risk_budget,
@@ -369,7 +319,6 @@ def run_confirmed_start(request_path, output, *, now=None, configured_store=None
                 )
         phase(0, 'STARTUP_CHECKING')
         with ClockActivity(), AccountLock(row['account_key']) as lease:
-            runtime_options = {}
             if configured_store is not None:
                 if execution_ledger is None or history_cache is None:
                     raise TraderError('E_SCOPE', 'Standalone Runtime requires session storage and a broker history cache')
@@ -380,36 +329,18 @@ def run_confirmed_start(request_path, output, *, now=None, configured_store=None
                 if (session_storage is None or session_storage.ledger != Path(execution_ledger).resolve()
                         or session_storage.boot_id != runtime_boot_id):
                     raise TraderError('E_STORAGE', 'Standalone startup requires its current temporary session store')
-                if _STANDALONE_EXECUTION_CORE == 'LEGACY_KERNEL':
-                    configured_store.initialize_session_ledger(row, lease, execution_ledger)
-                elif _STANDALONE_EXECUTION_CORE == 'DSV_TARGET':
-                    target_ledger = Path(execution_ledger).resolve()
-                    if target_ledger != session_storage.ledger or target_ledger.name != 'ledger.db' or target_ledger.exists():
-                        raise TraderError('E_STORAGE', 'Target Runtime requires a new temporary Journal path')
-                    target_ledger.parent.mkdir(parents=True, exist_ok=True)
-                else:
+                if _STANDALONE_EXECUTION_CORE != 'DSV_TARGET':
                     raise TraderError('E_RUNTIME_CONFIG', 'This build selects an unknown Standalone execution core')
-                runtime_options.update(_existing_ledger=False, _trusted_control_pid=trusted_control_pid or -1,
-                                       _history_cache=history_cache, _configured_store=configured_store)
+                target_ledger = Path(execution_ledger).resolve()
+                if target_ledger != session_storage.ledger or target_ledger.name != 'ledger.db' or target_ledger.exists():
+                    raise TraderError('E_STORAGE', 'Target Runtime requires a new temporary Journal path')
+                target_ledger.parent.mkdir(parents=True, exist_ok=True)
                 if not use_portable_profile_file:
                     source_profile = configured_store.effective_profile(row, source_profile)
                     request.update(profile=source_profile.to_record(), profile_hash=source_profile.content_hash)
-            recovering = request.get('recover_original', False) and configured_store is None
-            if configured_store is None and not recovering:
-                try:
-                    _check_existing_ledger(store, row)
-                except TraderError as error:
-                    if error.code != 'E_DESKTOP_START_RECOVERY' or 'timed_trigger' in request:
-                        raise
-                    recovering = True
-            if recovering:
-                grant, effective, calendar = _original_scope(store, row)
-                anchor = ProtectionClockAnchor(grant.value['ledger_path'], row['account_key'])
-                clock = CalibratedClock(recovery_anchor=anchor, recovering=True)
-            else:
-                anchor = (ProtectionClockAnchor(execution_ledger, row['account_key'])
-                          if execution_ledger is not None else None)
-                clock = CalibratedClock(recovery_anchor=anchor) if now is None else None
+            anchor = (ProtectionClockAnchor(execution_ledger, row['account_key'])
+                      if execution_ledger is not None else None)
+            clock = CalibratedClock(recovery_anchor=anchor) if now is None else None
             instant = clock.now() if clock is not None else _now(now)
             if not _utc(request['created_at_utc']) - timedelta(seconds=60) <= instant < _utc(request['expires_at_utc']):
                 raise TraderError('E_DESKTOP_START_REQUEST', ERROR_MESSAGES['E_DESKTOP_START_REQUEST'])
@@ -419,15 +350,6 @@ def run_confirmed_start(request_path, output, *, now=None, configured_store=None
             publish_new_bytes(canonical_bytes({'request_hash': content_hash(request),
                 'output': str(directory), 'created_at_utc': _stamp(instant)}), claim)
             publish_new_bytes(canonical_bytes(request), directory / 'confirmed-request.json')
-            if recovering:
-                for name, record in (('scope.json', grant.value), ('profile.json', effective.to_record()),
-                                     ('calendar.json', calendar.to_record())):
-                    publish_new_bytes(canonical_bytes(record), directory / name)
-                phase(1, 'STARTUP_RECOVERING', account_key=row['account_key'],
-                      trading_day=grant.value['trading_day'], pipe=store.pipe_name(row))
-                return dsv_simulation.run(directory / 'scope.json', store.credential_reference(row['account_id']),
-                    directory / 'profile.json', directory / 'calendar.json', directory, pipe=store.pipe_name(row), arm=False,
-                    _execution_lock=lease, _reference=clock, **runtime_options)
             phase(1, 'STARTUP_READING_MARKET')
             from online_trader.runtime.startup_metadata import read_metadata
             codes = [symbol['code'] for symbol in source_profile.to_record()['settings']['symbols']]
@@ -448,22 +370,20 @@ def run_confirmed_start(request_path, output, *, now=None, configured_store=None
             phase(2, 'STARTUP_PREPARED', account_key=row['account_key'],
                   trading_day=grant.value['trading_day'], pipe=store.pipe_name(row))
             # The metadata connection has closed. Transfer the still-held
-            # account lease to the original owner so another window cannot
+            # account lease to the target owner so another window cannot
             # switch accounts or race a second login between these phases.
             row = _selected(store, request['account_id'])
-            if configured_store is not None and _STANDALONE_EXECUTION_CORE == 'DSV_TARGET':
-                from online_trader.runtime.target_owner_startup import run_target_owner
-                return run_target_owner(
-                    grant=grant, profile=effective, calendar=calendar, credentials=reference,
-                    output=directory, pipe=store.pipe_name(row), session_storage=session_storage,
-                    runtime_lock=runtime_lock, account_lock=lease, clock=clock,
-                    trusted_control_pid=trusted_control_pid or -1, history_cache=history_cache,
-                    arm=request['arm'], configuration_revision='1', configured_store=configured_store,
-                    diagnostic_sink=diagnostic_sink,
-                    diagnostic_report_request=diagnostic_report_request)
-            return dsv_simulation.run(directory / 'scope.json', reference, directory / 'profile.json',
-                directory / 'calendar.json', directory, pipe=store.pipe_name(row), arm=request['arm'],
-                _execution_lock=lease, **({'_reference': clock} if clock is not None else {}), **runtime_options)
+            if configured_store is None:
+                raise TraderError('E_RUNTIME_CONFIG', 'Standalone Trading Runtime requires a configured store')
+            from online_trader.runtime.target_owner_startup import run_target_owner
+            return run_target_owner(
+                grant=grant, profile=effective, calendar=calendar, credentials=reference,
+                output=directory, pipe=store.pipe_name(row), session_storage=session_storage,
+                runtime_lock=runtime_lock, account_lock=lease, clock=clock,
+                trusted_control_pid=trusted_control_pid or -1, history_cache=history_cache,
+                arm=request['arm'], configuration_revision='1', configured_store=configured_store,
+                diagnostic_sink=diagnostic_sink,
+                diagnostic_report_request=diagnostic_report_request)
     except Exception as error:
         code = error.code if isinstance(error, TraderError) else 'E_DESKTOP_START'
         runtime_failure = directory / 'runtime-failure.json'

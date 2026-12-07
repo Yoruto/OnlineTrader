@@ -199,13 +199,14 @@ def evaluate_market_permissions(
     if isinstance(broker_phase_override, dict):
         override_phase = broker_phase_override.get('phase')
         if override_phase in MARKET_PHASES and override_phase != 'CONTINUOUS':
-            market_phase = override_phase
-            continuous_matching = False
             can_open = False
-            can_close = False
-            if not broker_phase_override.get('can_cancel', False):
-                can_cancel = False
-            status_source = 'BROKER_REJECTION_OVERRIDE'
+            if not broker_phase_override.get('open_only'):
+                market_phase = override_phase
+                continuous_matching = False
+                can_close = False
+                if not broker_phase_override.get('can_cancel', False):
+                    can_cancel = False
+                status_source = 'BROKER_REJECTION_OVERRIDE'
 
     wait_reason = _wait_reason_for(
         market_phase,

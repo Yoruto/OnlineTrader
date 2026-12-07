@@ -26,7 +26,7 @@ from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
 from online_trader.dsv_runtime.standalone_projection import format_minute_chart_bars
 from online_trader.dsv_runtime.target_diagnostics import TargetMarketDiagnostics
 from online_trader.gateway.tq_wait import _pinned_sdk_available, wait_update_slice
-from online_trader.kernel.server import ControlServer
+from online_trader.runtime.control_server import ControlServer
 from online_trader.runtime.startup_metadata import SDK_VERSION
 from online_trader.scheduling.clock import NS_PER_SECOND
 from qa.target_owner.offline_runtime import OfflineTargetRuntime, profile as single_contract_profile
@@ -355,7 +355,9 @@ class MarketHealthClassificationTests(unittest.TestCase):
             max_quote_age_seconds=2,
         )
         self.assertEqual(stalled_health['status'], 'FEED_SUSPECTED_STALLED')
-        self.assertTrue(stalled_health['feed_entry_blocked'])
+        # Stage 03: FEED_SUSPECTED_STALLED is monitoring-only (never blocks opens);
+        # RECONNECTING / RESYNCHRONIZING still block new opens.
+        self.assertFalse(stalled_health['feed_entry_blocked'])
 
     def test_zero_max_quote_age_flags_disabled_but_keeps_feed_health_gate(self):
         health = evaluate_market_health(
@@ -365,13 +367,14 @@ class MarketHealthClassificationTests(unittest.TestCase):
                 'DCE.p2701': _market_payload(active=True, age_quality='VALID', age_ns=1_000_000_000, silence_ns=5_500_000_000),
             },
             clock_health={'reference_status': 'TRUSTED_UTC', 'reason': None, 'protection_ready': True},
-            synchronized=True,
-            connection_complete=True,
+            synchronized=False,
+            connection_complete=False,
             sdk_pump_gap_ns=10_000_000,
             sdk_updated=False,
             max_quote_age_seconds=0,
         )
         self.assertTrue(health['age_filter_disabled'])
+        self.assertEqual(health['status'], 'RECONNECTING')
         self.assertTrue(health['feed_entry_blocked'])
 
         session = object.__new__(DsvSession)

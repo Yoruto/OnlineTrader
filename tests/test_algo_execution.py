@@ -950,7 +950,7 @@ class AlgoControllerAndRuntimeIntegrationTests(unittest.TestCase):
             'limit_price': '5000', 'trading_day': DAY,
         }
 
-        with patch('online_trader.dsv_runtime.sdk_adapter._phase_query', return_value=phase_win):
+        with patch('online_trader.dsv_runtime.sdk_adapter._session_phase_query', return_value=phase_win):
             # 1. Native (non-PASSIVE) rejects passive bid1='5000' when live ask1='5001'
             res_active = _make_adapter(live_tick_ok).send(dict(base_effect))
             self.assertIsInstance(res_active, SendNotAttempted)

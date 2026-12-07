@@ -8,14 +8,15 @@ package = root / 'src/online_trader'
 # Ledger boot and DSV configuration fingerprints use the exact source bytes.
 # PyInstaller's PYZ contains bytecode, so keep these files beside their modules.
 fingerprinted_sources = (
-    'accounting/book.py', 'accounting/report.py', 'contracts/validation.py',
-    'dsv_core/business_statistics.py', 'dsv_core/entry_rules.py', 'dsv_core/price_rules.py',
-    'dsv_core/protection_rules.py', 'dsv_core/sizing_rules.py',
-    'execution/policy.py', 'kernel/dsv_strategy.py', 'kernel/engine.py',
-    'kernel/execution.py', 'kernel/money.py', 'kernel/scheduler.py',
-    'kernel/statistics.py', 'protection/reducer.py', 'scheduling/calendar.py',
-    'scheduling/clock.py', 'statement_workflow.py', 'strategy/entry.py',
-    'strategy/plan.py', 'strategy/risk.py', 'strategy/statistics.py', 'strategy/stops.py',
+    'contracts/validation.py',
+    'dsv_core/business_statistics.py',
+    'dsv_core/entry_rules.py',
+    'dsv_core/price_rules.py',
+    'dsv_core/protection_rules.py',
+    'dsv_core/sizing_rules.py',
+    'execution/policy.py',
+    'scheduling/calendar.py',
+    'scheduling/clock.py',
 )
 # The original five-symbol DSV fixture stays with the source. The immutable
 # approval and schema resources are sufficient to validate saved ledgers.

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from online_trader.dsv_runtime.order_risk import execution_resolved
+from online_trader.dsv_runtime.order_risk import order_risk
 
 
 _CONVERGENCE_IN_FLIGHT = frozenset({'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'})
@@ -35,22 +35,16 @@ def evaluate_responsibility(
     """
     orders = snapshot.get('orders') or {}
     symbols = snapshot.get('symbols') or {}
-    retired = snapshot.get('retired_positions') or {}
     convergence_cancels = snapshot.get('convergence_cancels') or {}
 
-    unresolved_children = sorted(
-        str(child_id) for child_id, order in orders.items() if not execution_resolved(order)
-    )
-    uncertain_children = sorted(
-        str(child_id)
-        for child_id, order in orders.items()
-        if not execution_resolved(order)
-        and (
-            order.get('send_state') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
-            or order.get('cancel_status') in {'SEND_POSSIBLE', 'CALL_RETURNED', 'UNKNOWN'}
-            or bool(order.get('terminal_conflict'))
-        )
-    )
+    unresolved_children: list[str] = []
+    uncertain_children: list[str] = []
+    for child_id, order in sorted(orders.items()):
+        risk = order_risk(order)
+        if not risk.execution_resolved:
+            unresolved_children.append(str(child_id))
+            if risk.send_uncertain or risk.cancel_pending or risk.fact_conflict:
+                uncertain_children.append(str(child_id))
     unresolved_convergence_cancels = sorted(
         str(native_id)
         for native_id, rec in convergence_cancels.items()
@@ -64,19 +58,7 @@ def evaluate_responsibility(
     for contract, row in sorted(symbols.items()):
         if not isinstance(row, dict):
             continue
-        has_conflict = bool(
-            row.get('native_conflicts')
-            or row.get('detached_positions')
-            or row.get('ownership_conflict')
-        )
-        if row.get('detached_positions'):
-            detached_qty = sum(
-                int((retired.get(key) or {}).get('owned') or 0)
-                for key in row.get('detached_positions', ())
-            )
-            if detached_qty > 0:
-                protected_lots[contract] = protected_lots.get(contract, 0) + detached_qty
-        if has_conflict:
+        if row.get('ownership_conflict'):
             conflict_contracts.append(contract)
         position = row.get('position')
         if not isinstance(position, dict):
@@ -95,7 +77,6 @@ def evaluate_responsibility(
 
     synchronized = bool(snapshot.get('synchronized', False))
     storage_failed = bool(snapshot.get('storage_failed', False))
-    clock_fault = snapshot.get('clock_recovery_required')
     owner_fault = snapshot.get('owner_fault_code')
 
     blockers: list[str] = []

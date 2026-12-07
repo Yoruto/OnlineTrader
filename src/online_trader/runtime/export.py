@@ -23,7 +23,7 @@ from online_trader.configuration.files import publish_new_bytes
 from online_trader.contracts.codec import strict_loads
 from online_trader.domain.values import decimal_text, decimal_value, identifier
 from online_trader.errors import TraderError
-from online_trader.reconciliation_export import tabular_workbook
+from online_trader.runtime.xlsx import tabular_workbook
 from online_trader.runtime.account_cache import SCHEMA as HISTORY_SCHEMA
 
 

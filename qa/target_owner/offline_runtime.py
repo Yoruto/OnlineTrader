@@ -17,7 +17,7 @@ from online_trader.dsv_runtime.market_health import evaluate_market_health
 from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
 from online_trader.dsv_runtime.runner import DsvSession
 from online_trader.dsv_runtime.standalone_owner import StandaloneDsvOwner
-from online_trader.kernel.server import ControlServer
+from online_trader.runtime.control_server import ControlServer
 from online_trader.runtime.session_storage import RuntimeSessionStorage
 from qa.recording_port import RecordingPort
 

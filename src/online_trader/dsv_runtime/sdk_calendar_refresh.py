@@ -20,8 +20,6 @@ from online_trader.scheduling.clock import utc_text
 
 
 def needs_standalone_calendar_refresh(adapter: Any, sample: Any) -> bool:
-    if getattr(adapter, 'owner_mode', None) != 'STANDALONE':
-        return False
     if adapter.grant is None or adapter.calendar is None or not adapter.contracts:
         return False
     if not callable(getattr(adapter.api, 'get_trading_calendar', None)):
@@ -238,8 +236,6 @@ def resolve_calendar_trading_day(adapter: Any, current_day: str | None, now: Any
     active_days = {window['session'].get('trading_day') for window in active_windows if window['session'].get('trading_day')}
     if not active_days:
         return current_day
-    if len(active_days) > 1 and getattr(adapter, 'owner_mode', None) != 'STANDALONE':
-        raise TraderError('E_DSV_SCOPE', 'Active contracts disagree on cabinet trading day')
     candidate = max(active_days)
     if candidate and (not current_day or candidate >= current_day):
         return candidate

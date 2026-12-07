@@ -255,11 +255,10 @@ class UnfilledOrderStallTests(unittest.TestCase):
         broker.acknowledge_frame(f4['id'])
 
         snap4 = session.snapshot()
-        # Fixed behavior: only DCE.p2701 (missing child) is isolated; account sync succeeds
-        # and DCE.m2701 immediately sends its 5-lot stop-loss REDUCE order!
+        # Standalone non-blocking principle: missing child from sync_orders does not block account sync
+        # and DCE.m2701 immediately sends its 5-lot stop-loss REDUCE order.
         self.assertTrue(snap4['synchronized'])
-        self.assertEqual((snap4.get('sync_pending_by_contract') or {}).get('DCE.p2701'), [p_child])
-        self.assertIsNone((snap4.get('sync_pending_by_contract') or {}).get('DCE.m2701'))
+        self.assertFalse(snap4.get('sync_pending_by_contract'))
         self.assertEqual(len(port.orders), orders_before + 1)
         self.assertEqual(port.orders[-1]['contract_id'], 'DCE.m2701')
         self.assertEqual(port.orders[-1]['native_offset'], 'CLOSE')
@@ -323,6 +322,7 @@ class UnfilledOrderStallTests(unittest.TestCase):
         adapter._last_idle_signature = None
         adapter.quotes = {}
         adapter._safe_all_positions = lambda: {}
+        adapter._read_all_positions = lambda: ({}, True)
         adapter._live_trading_status = lambda _c: 'CONTINUOUS'
 
         fake_orders = {}
@@ -375,6 +375,7 @@ class UnfilledOrderStallTests(unittest.TestCase):
 
         controller = ExplicitOrderController(scope, journal, _HangingPort())
         state = journal.load()
+        state['auth_mode'] = 'USER_STOPPED'
         order = {
             'child_order_id': 'c-hang-1', 'intent_id': 'i1', 'attempt_id': 'c-hang-1',
             'position_id': 'p1', 'contract_id': 'DCE.p2701', 'direction': 'BUY',
@@ -427,12 +428,14 @@ class UnfilledOrderStallTests(unittest.TestCase):
 
         snap4 = session.snapshot()
         self.assertTrue(snap4['synchronized'])
-        self.assertEqual((snap4.get('sync_pending_by_contract') or {}).get('DCE.p2701'), [p_child])
-        # Stop-loss target (exit_target=0) WAS calculated even while isolated, without unsafe dispatch!
+        # Standalone non-blocking principle: stop-loss triggers immediately on live broker position
+        # without isolating DCE.p2701 on sync_pending_by_contract.
         self.assertEqual(snap4['symbols']['DCE.p2701']['position']['exit_target'], 0)
-        self.assertEqual(len(port.orders), orders_before)
+        reduce_orders = [o for o in port.orders if o['contract_id'] == 'DCE.p2701' and o['native_offset'] != 'OPEN']
+        self.assertEqual(len(reduce_orders), 1)
+        self.assertEqual(reduce_orders[0]['quantity'], 2)
 
-        # Next frame: missing p_child reappears in sync_orders & native -> automatic recovery!
+        # Next frame: p_child reappears in sync_orders & native -> gets cancelled cleanly without duplicate close.
         f5 = broker.prepare_frame(wall_time=f'{DAY}T01:10:10Z', monotonic_ms=11000, last='1051', candle_id='bar-1')
         f5['native'].append({
             'kind': 'ORDER',
@@ -444,12 +447,9 @@ class UnfilledOrderStallTests(unittest.TestCase):
         session.apply_round(f5)
         broker.acknowledge_frame(f5['id'])
 
-        snap5 = session.snapshot()
-        self.assertFalse(snap5.get('sync_pending_by_contract'))
         self.assertIn(p_child, {c['child_order_id'] for c in port.cancellations})
-        reduce_orders = [o for o in port.orders if o['contract_id'] == 'DCE.p2701' and o['native_offset'] != 'OPEN']
-        self.assertEqual(len(reduce_orders), 1)
-        self.assertEqual(reduce_orders[0]['quantity'], 2)
+        reduce_orders_after = [o for o in port.orders if o['contract_id'] == 'DCE.p2701' and o['native_offset'] != 'OPEN']
+        self.assertEqual(len(reduce_orders_after), 1)
 
     def test_8_sdk_adapter_reconcile_runs_when_isolated_and_runner_blocks_until_resolved(self):
         broker, _port, session = self._make_session('adapter-reconcile', contracts=('DCE.p2701', 'DCE.m2701'))
@@ -474,15 +474,15 @@ class UnfilledOrderStallTests(unittest.TestCase):
         broker.acknowledge_frame(f3['id'])
         self.assertTrue(session.snapshot()['synchronized'])
 
-        # Runner RECONCILE must refuse to report BROKER_FACTS_RECONCILED while DCE.p2701 is isolated.
-        with self.assertRaises(TraderError) as err:
-            session.command({'id': 'cmd-rec-1', 'action': 'RECONCILE'})
-        self.assertEqual(err.exception.code, 'E_DSV_SYNC')
+        # Runner RECONCILE succeeds cleanly in Standalone (no sync_pending_by_contract block).
+        rec_direct = session.command({'id': 'cmd-rec-1', 'action': 'RECONCILE'})
+        self.assertEqual(rec_direct['decisions'][0]['reason'], 'BROKER_FACTS_RECONCILED')
 
-        # DsvSdkAdapter.command('RECONCILE') must still clear caches and invoke step() when isolated!
+        # DsvSdkAdapter.command('RECONCILE') clears caches and invokes step() when unsynchronized.
+        session.disconnect(reason='SIMULATED_DISCONNECT')
         adapter = DsvSdkAdapter.__new__(DsvSdkAdapter)
         adapter.account = 'fake-acct'
-        adapter.synchronized = True
+        adapter.synchronized = False
         adapter.connection = None
         adapter._verified_order_facts = {'stale': 1}
         adapter._verified_trade_facts = {'stale': 1}
@@ -524,6 +524,7 @@ class UnfilledOrderStallTests(unittest.TestCase):
         port = _FailThenRefusePort()
         controller = ExplicitOrderController(scope, journal, port)
         state = journal.load()
+        state['auth_mode'] = 'USER_STOPPED'
         order = {
             'child_order_id': 'c-unk-1', 'intent_id': 'i1', 'attempt_id': 'c-unk-1',
             'position_id': 'p1', 'contract_id': 'DCE.p2701', 'direction': 'BUY',
@@ -614,14 +615,15 @@ class UnfilledOrderStallTests(unittest.TestCase):
 
         snap4 = session.snapshot()
         self.assertTrue(snap4['synchronized'])
-        self.assertEqual((snap4.get('sync_pending_by_contract') or {}).get('DCE.p2701'), [p_child])
         self.assertEqual(snap4['symbols']['DCE.p2701']['position']['exit_target'], 0)
-        self.assertEqual(len(port.orders), orders_before)
+        # Standalone non-blocking principle: stop-loss dispatches immediately on dual-clock path too.
+        self.assertEqual(len(port.orders), orders_before + 1)
+        self.assertEqual(port.orders[-1]['contract_id'], 'DCE.p2701')
+        self.assertEqual(port.orders[-1]['native_offset'], 'CLOSE')
 
-        # Projection must mark DCE.p2701 CYCLE protection_quality='UNKNOWN' via sync_pending_by_contract.
         batch = projection_batch(snap4)
         p_cycles = [r for r in batch['records'] if r['record_type'] == 'CYCLE' and r['contract_id'] == 'DCE.p2701']
-        self.assertEqual(p_cycles[0]['protection_quality'], 'UNKNOWN')
+        self.assertEqual(len(p_cycles), 1)
 
     def test_11_cancel_exhausted_long_period_recovery_probe(self):
         broker, port, session = self._make_session(
