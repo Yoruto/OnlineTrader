@@ -80,7 +80,11 @@ class Journal:
             if mode != 'wal' and not (memory and mode == 'memory'):
                 raise TraderError('E_DSV_STORE_MODE', 'The local fact store requires WAL support')
             self._journal_mode = mode
-            self._db.execute('PRAGMA synchronous=FULL')
+            # NORMAL under WAL keeps atomicity/consistency but may lose the last
+            # commits on sudden power loss. Acceptable because the Journal is a
+            # per-boot temporary store: the next boot never reads it and always
+            # re-syncs broker facts and startup inference first.
+            self._db.execute('PRAGMA synchronous=NORMAL')
             self._db.execute('PRAGMA wal_autocheckpoint=1000')
         except BaseException:
             self.close()
