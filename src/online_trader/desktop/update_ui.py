@@ -109,6 +109,7 @@ def run_startup_update_check(root, current):
     timer.setInterval(50)
     timer.timeout.connect(poll)
     dialog.canceled.connect(on_cancel)
+    dialog.rejected.connect(on_cancel)
     Thread(target=worker, name='OnlineTraderStartupUpdate', daemon=True).start()
     timer.start()
     loop.exec()

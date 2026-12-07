@@ -687,11 +687,7 @@ class ExplicitOrderController(
     def plan_maintenance(self, state, row, market, *, wall_time=None, mono_time=None) -> list[dict]:
         """Plan cancellations independently of market pricing and settlement."""
         position = row['position']
-        if (
-            not state.get('running')
-            and state.get('auth_mode') == 'NOT_STARTED'
-            and (position is None or position.get('awaiting_start_arm'))
-        ):
+        if not state.get('running') and state.get('auth_mode') == 'NOT_STARTED':
             return []
         permitted = allow_cancel(market)
         if not permitted:
@@ -735,11 +731,7 @@ class ExplicitOrderController(
         position = row['position']
         if position is None:
             return []
-        if (
-            not state.get('running')
-            and state.get('auth_mode') == 'NOT_STARTED'
-            and position.get('awaiting_start_arm')
-        ):
+        if not state.get('running') and state.get('auth_mode') == 'NOT_STARTED':
             return []
         effects = []
         for effect in (('REDUCE', 'OPEN') if only is None else (only,)):

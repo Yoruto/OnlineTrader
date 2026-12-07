@@ -118,6 +118,30 @@ def read_added_contract_quotes(
     return quotes, multipliers, schedules
 
 
+def cached_trading_calendar_dates(
+    adapter: Any,
+    cal_start: date,
+    cal_end: date,
+) -> dict[date, bool]:
+    """Return market-wide trading-day flags for ``[cal_start, cal_end]``, reusing cached dates."""
+    cache = getattr(adapter, '_trading_date_cache', None)
+    if not isinstance(cache, dict):
+        cache = {}
+        try:
+            adapter._trading_date_cache = cache
+        except (AttributeError, TypeError):
+            pass
+    span = (cal_end - cal_start).days + 1
+    if span > 0 and all((cal_start + timedelta(days=offset)) in cache for offset in range(span)):
+        return {cal_start + timedelta(days=offset): cache[cal_start + timedelta(days=offset)] for offset in range(span)}
+    get_calendar = getattr(adapter.api, 'get_trading_calendar', None)
+    if not callable(get_calendar):
+        raise TraderError('E_CALENDAR_INCOMPLETE', '新增合约缺少交易日历信息，请检查行情连接或重启服务后再试。')
+    fetched = _calendar_dates(get_calendar(cal_start, cal_end), cal_start, cal_end)
+    cache.update(fetched)
+    return fetched
+
+
 def merge_added_calendar(
     adapter: Any,
     state: dict[str, Any],
@@ -129,15 +153,12 @@ def merge_added_calendar(
     missing = [code for code in added if not periods_map.get(code)]
     if not missing:
         return adapter.calendar, adapter.periods, adapter.trading_days
-    get_calendar = getattr(adapter.api, 'get_trading_calendar', None)
-    if not callable(get_calendar):
-        raise TraderError('E_CALENDAR_INCOMPLETE', '新增合约缺少交易日历信息，请检查行情连接或重启服务后再试。')
     target_days = sorted({period['trading_day'] for sessions in periods_map.values() for period in sessions})
     if not target_days:
         raise TraderError('E_CALENDAR_INCOMPLETE', '当前运行会话缺少已确认的交易日历。')
     cal_start = date.fromisoformat(target_days[0]) - timedelta(days=14)
     cal_end = date.fromisoformat(target_days[-1])
-    calendar_dates = _calendar_dates(get_calendar(cal_start, cal_end), cal_start, cal_end)
+    calendar_dates = cached_trading_calendar_dates(adapter, cal_start, cal_end)
     trading_date_list = sorted(day for day, trading in calendar_dates.items() if trading)
     sample = adapter._clock_sample()
     local_day = sample.utc.astimezone(BEIJING).date()

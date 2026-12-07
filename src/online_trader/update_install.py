@@ -16,7 +16,6 @@ import time
 import zipfile
 
 from online_trader.accounts import AccountStore
-from online_trader.configuration.files import publish_replace_bytes
 from online_trader.errors import TraderError
 from online_trader.runtime.instance import AccountLock, RuntimeLock
 from online_trader.updates import (Candidate, MAX_BUNDLE, PAYLOAD_MARKER, SHA256, UpdateError, atomic_json,
@@ -211,15 +210,12 @@ def pending_candidate(root, current, *, quarantine_corrupt: bool = False):
 
 
 def apply_pending(root, current, *, rollback_backup=None):
+    del rollback_backup
     candidate = pending_candidate(root, current, quarantine_corrupt=True)
     if candidate is None:
         return current
     cache = root / 'updates'
     archive = cache / f'{candidate.version}-{candidate.sha256}.zip'
-    runtime_store = None
-    defaults_path = None
-    defaults_before = None
-    defaults_replaced = False
     with runtime_lease(root, exclusive=True), quiescent_installation(root):
         try:
             with archive.open('rb') as stream:
@@ -239,29 +235,8 @@ def apply_pending(root, current, *, rollback_backup=None):
                         raise UpdateError('目标版本目录已有不同制品')
                 else:
                     staged.rename(target)
-            runtime_store = _managed_runtime_store(root, current)
-            candidate_defaults = next(
-                (path for path in (target / 'runtime' / 'OnlineTrader-parameters.json',
-                                   target / 'OnlineTrader-parameters.json')
-                 if path.is_file()),
-                None,
-            )
-            if runtime_store is not None and candidate_defaults is not None:
-                runtime_store.profile_with_defaults(candidate_defaults)
-                defaults_path = runtime_store.directory / 'OnlineTrader-parameters.json'
-                defaults_before = defaults_path.read_bytes()
-                publish_replace_bytes(candidate_defaults.read_bytes(), defaults_path)
-                defaults_replaced = True
             atomic_json(root / 'active.json', {'version': candidate.version, 'previous': current})
-            if defaults_replaced and isinstance(rollback_backup, dict):
-                rollback_backup['defaults_path'] = defaults_path
-                rollback_backup['defaults_before'] = defaults_before
         except (UpdateError, TraderError, OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile):
-            if defaults_replaced:
-                try:
-                    publish_replace_bytes(defaults_before, defaults_path)
-                except TraderError:
-                    raise UpdateError('更新失败，且无法恢复上一版 Runtime 默认配置') from None
             (cache / f'{candidate.version}.failed').touch()
             raise
     return candidate.version
@@ -362,11 +337,10 @@ def launch_managed(root, arguments, *, wait_for_previous=False, portable_version
 
     deferred = False
     deferred_reason = ''
-    defaults_backup: dict = {}
     with launcher_lock(root, wait=wait_for_previous):
         current = active_version(root)
         try:
-            selected = apply_pending(root, current, rollback_backup=defaults_backup)
+            selected = apply_pending(root, current)
         except (UpdateError, TraderError, OSError, ValueError, KeyError, TypeError,
                 subprocess.SubprocessError, zipfile.BadZipFile) as error:
             selected = current
@@ -408,11 +382,6 @@ def launch_managed(root, arguments, *, wait_for_previous=False, portable_version
         if not ready.exists() and previous:
             version_key(previous)
             with launcher_lock(root, wait=True), runtime_lease(root, exclusive=True):
-                if 'defaults_path' in defaults_backup and 'defaults_before' in defaults_backup:
-                    publish_replace_bytes(
-                        defaults_backup['defaults_before'],
-                        defaults_backup['defaults_path'],
-                    )
                 atomic_json(root / 'active.json', {'version': previous})
                 (root / 'updates' / f'{selected}.failed').touch()
             fallback = program_directory(root, previous) / 'OnlineTrader.exe'

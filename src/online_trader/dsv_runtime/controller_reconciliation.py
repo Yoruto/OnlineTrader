@@ -501,7 +501,6 @@ class ControllerReconciliationMixin:
         never rewrites native close offsets across buckets, and never sets a permanent
         close lock. Subsequent close routing relies on the latest live broker snapshot.
         """
-        del fill_day
         position.pop('reduce_reconciliation_required', None)
         raw_owned = position.get('owned')
         if type(raw_owned) is int and raw_owned >= 0:
@@ -511,6 +510,7 @@ class ControllerReconciliationMixin:
             old_owned = raw_owned if type(raw_owned) is int else None
             new_owned = 0
         position['owned'] = new_owned
+        self._position_fill(position, order, fact, fill_day, state_seq=state.get('sequence'))
 
         contract = order['contract_id']
         buckets_total: int | None = None

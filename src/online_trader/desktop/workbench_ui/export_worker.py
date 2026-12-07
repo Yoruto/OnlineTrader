@@ -8,6 +8,8 @@ from PySide6.QtCore import QCoreApplication, QObject, QThread, Signal
 
 from online_trader.errors import TraderError
 
+_DETACHED_EXPORT_WORKERS: set[ExportTaskWorker] = set()
+
 
 class ExportTaskWorker(QThread):
     """Execute one pure-Python export callable on a background QThread."""
@@ -93,6 +95,19 @@ class AsyncExportManager(QObject):
     def stop(self, timeout_ms: int = 3000) -> None:
         self._closing = True
         worker = self._worker
-        if worker is not None and worker.isRunning():
-            worker.wait(timeout_ms)
         self._worker = None
+        if worker is None or not worker.isRunning():
+            return
+        if worker.wait(timeout_ms):
+            return
+        # Detach from parent so Qt never destroys a still-running QThread on window close.
+        worker.setParent(None)
+        _DETACHED_EXPORT_WORKERS.add(worker)
+
+        def _release_detached(target: ExportTaskWorker = worker) -> None:
+            _DETACHED_EXPORT_WORKERS.discard(target)
+            target.deleteLater()
+
+        worker.finished.connect(_release_detached)
+        if not worker.isRunning():
+            _release_detached()

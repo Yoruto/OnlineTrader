@@ -98,6 +98,14 @@ def maybe_refresh_standalone_calendar(adapter: Any, session: Any, sample: Any) -
         raw_calendar = adapter.api.get_trading_calendar(cal_start, cal_end)
         stage = 'CALENDAR_PARSE'
         calendar_dates = _calendar_dates(raw_calendar, cal_start, cal_end)
+        cache = getattr(adapter, '_trading_date_cache', None)
+        if isinstance(cache, dict):
+            cache.update(calendar_dates)
+        else:
+            try:
+                adapter._trading_date_cache = dict(calendar_dates)
+            except (AttributeError, TypeError):
+                pass
         days = sorted(day for day, trading in calendar_dates.items() if trading)
         candidates = [
             day

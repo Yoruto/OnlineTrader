@@ -6,7 +6,6 @@ import json
 import ntpath
 from pathlib import Path
 import re
-import shutil
 import stat
 import tempfile
 from urllib.error import HTTPError
@@ -319,6 +318,8 @@ def extract_bundle(archive, destination, *, expected_version=None):
             if key in paths or len(paths) >= 12000 or total > 2 * MAX_BUNDLE:
                 raise UpdateError('更新 ZIP 文件重复或超出限制')
             paths.add(key)
+        max_uncompressed = 2 * MAX_BUNDLE
+        actual_total = 0
         for entry in entries:
             parts = entry.filename.removesuffix('/').split('/')
             target = destination.joinpath(*parts)
@@ -327,7 +328,11 @@ def extract_bundle(archive, destination, *, expected_version=None):
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with bundle.open(entry) as source, target.open('xb') as output:
-                    shutil.copyfileobj(source, output)
+                    while chunk := source.read(65536):
+                        actual_total += len(chunk)
+                        if actual_total > max_uncompressed:
+                            raise UpdateError('更新 ZIP 实际解压体积超出限制')
+                        output.write(chunk)
     if not all((destination / name).is_file() for name in ('OnlineTrader.exe', 'OnlineTraderCLI.exe')):
         raise UpdateError('更新 ZIP 缺少工作台或命令行程序')
     if not (destination / '_internal').is_dir():
@@ -347,6 +352,8 @@ def check_and_download(root, current=__version__, *, on_progress=None):
     candidate = client.latest(current, source['channel'])
     if candidate is None:
         return None
+    if on_progress is not None:
+        on_progress('DOWNLOADING', candidate.version, 0, candidate.size)
     if (root / 'updates' / f'{candidate.version}.failed').exists():
         raise UpdateError('此版本上次安装失败，等待下一版本')
     cache = root / 'updates'
@@ -365,5 +372,7 @@ def check_and_download(root, current=__version__, *, on_progress=None):
         raise
     except (zipfile.BadZipFile, RuntimeError) as error:
         raise UpdateError('下载文件不是有效的更新 ZIP') from error
+    if on_progress is not None:
+        on_progress('READY', candidate.version, candidate.size, candidate.size)
     atomic_json(cache / 'pending.json', asdict(candidate))
     return candidate.version

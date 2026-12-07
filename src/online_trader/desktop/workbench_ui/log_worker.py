@@ -53,6 +53,8 @@ EMPTY_LOG_SNAPSHOT = LogSnapshot(
     source_available=False,
 )
 
+_DETACHED_LOG_WORKERS: set[RunLogWorker] = set()
+
 
 def freeze_log_context(context: RunLogContext | None) -> RunLogContext | None:
     """Copy only scalar identity and path fields so live mutable view dicts never cross threads."""
@@ -167,8 +169,23 @@ class RunLogWorker(QThread):
             self._pending_refresh = None
             self._cond.notify_all()
         self.requestInterruption()
-        if self.isRunning():
-            self.wait(timeout_ms)
+        if not self.isRunning() or self.wait(timeout_ms):
+            return
+        # Detach from parent so Qt never destroys a still-running QThread on window close.
+        try:
+            self.snapshot_ready.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        self.setParent(None)
+        _DETACHED_LOG_WORKERS.add(self)
+
+        def _release_detached(target: RunLogWorker = self) -> None:
+            _DETACHED_LOG_WORKERS.discard(target)
+            target.deleteLater()
+
+        self.finished.connect(_release_detached)
+        if not self.isRunning():
+            _release_detached()
 
     def _emit_snapshot(
         self,

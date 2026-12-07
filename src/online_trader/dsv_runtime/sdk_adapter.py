@@ -1226,7 +1226,8 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             try:
                 cal_start = date.fromisoformat(target_days[0]) - timedelta(days=14)
                 cal_end = date.fromisoformat(target_days[-1])
-                calendar_dates = _calendar_dates(get_calendar(cal_start, cal_end), cal_start, cal_end)
+                from online_trader.dsv_runtime.sdk_subscriptions import cached_trading_calendar_dates
+                calendar_dates = cached_trading_calendar_dates(self, cal_start, cal_end)
             except Exception:
                 calendar_dates = None
         sessions = []
