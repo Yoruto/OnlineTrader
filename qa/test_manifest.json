@@ -208,7 +208,7 @@
       "requirements": [],
       "timeout_seconds": 30,
       "cases": [
-        "TestAccountHistoryCheckpointConsistency.test_broker_report_and_standalone_report_ignore_concurrent_wal_write_after_checkpoint",
+        "TestAccountHistoryCheckpointConsistency.test_broker_report_and_standalone_report_read_official_v2_settlement_consistently",
         "TestAccountHistoryCheckpointConsistency.test_multithreaded_wal_writer_and_report_readers_remain_mutually_consistent",
         "TestCancelFeedbackAndRetryAuditFixes.test_cancel_feedback_reflects_exact_effect_dispatch_and_batch_partial_outcomes",
         "TestCancelFeedbackAndRetryAuditFixes.test_manual_cancel_exceeds_auto_12_limit_but_enforces_min_interval_and_risk_control",
@@ -1516,14 +1516,13 @@
       "requirements": [],
       "timeout_seconds": 30,
       "cases": [
-        "HistoryCacheConsistencyTests.test_compatible_priority_requests_coalesce_and_complete_all_tokens",
-        "HistoryCacheConsistencyTests.test_failed_priority_write_preserves_committed_data_and_valid_pending_regular",
-        "HistoryCacheConsistencyTests.test_incompatible_malformed_priority_does_not_clobber_valid_pending_priority",
-        "HistoryCacheConsistencyTests.test_older_regular_queued_before_newer_priority_does_not_overwrite_funds",
-        "HistoryCacheConsistencyTests.test_readonly_connections_reject_writes_and_coexist_with_wal_writer",
-        "HistoryCacheConsistencyTests.test_stale_snapshot_offered_after_newer_complete_commit_is_rejected",
-        "OwnerTickCoalescedSyncTests.test_reusable_snapshot_keeps_capture_seq_and_transient_none_preserves_requests",
-        "OwnerTickCoalescedSyncTests.test_scheduled_and_manual_sync_due_together_share_one_capture_and_complete_both"
+        "OfficialSettlementHistoryV2Tests.test_contract_id_without_exchange_prefix_is_rejected_and_preserves_cache",
+        "OfficialSettlementHistoryV2Tests.test_duplicate_click_is_rejected_and_full_sync_batches_by_calendar",
+        "OfficialSettlementHistoryV2Tests.test_ended_trading_days_exclude_current_day_and_never_guess_mon_fri",
+        "OfficialSettlementHistoryV2Tests.test_owner_tick_never_touches_history_writer",
+        "OfficialSettlementHistoryV2Tests.test_readonly_connection_rejects_writes_and_coexists_with_wal_writer",
+        "OfficialSettlementHistoryV2Tests.test_trade_primary_key_allows_cross_exchange_and_direction_offset_coexistence",
+        "OfficialSettlementHistoryV2Tests.test_v1_to_v2_migration_creates_backup_drops_snapshots_and_marks_conflicts"
       ],
       "case_overrides": {}
     },
@@ -2362,8 +2361,11 @@
       "timeout_seconds": 30,
       "cases": [
         "RuntimeOperatorContractTests.test_local_workbench_wire_has_no_operator_or_token",
+        "RuntimeOperatorContractTests.test_new_workbench_process_reattaches_and_concurrent_commands_do_not_head_of_line_block",
+        "RuntimeOperatorContractTests.test_query_workbench_receipt_tx1_fallback_enforces_whitelist",
         "RuntimeOperatorContractTests.test_retired_operator_wire_is_rejected",
-        "RuntimeOperatorContractTests.test_scheduler_capability_is_rejected_before_ledger_access",
+        "RuntimeOperatorContractTests.test_scheduler_capability_is_rejected_on_owner_directly",
+        "RuntimeOperatorContractTests.test_trusted_client_guard_enforces_pid_fails_closed_and_detects_reuse",
         "RuntimeOperatorContractTests.test_workbench_capabilities_are_a_closed_manual_set"
       ],
       "case_overrides": {}
@@ -2572,10 +2574,10 @@
       "requirements": [],
       "timeout_seconds": 30,
       "cases": [
-        "ManualOriginNonBlockingTests.test_alias_write_failure_keeps_matched_origins_valid",
         "ManualOriginNonBlockingTests.test_corrupt_db_and_path_error_never_block_strategy",
+        "ManualOriginNonBlockingTests.test_exact_id_current_day_cleanup_and_corrupt_non_blocking",
         "ManualOriginNonBlockingTests.test_load_once_per_day_never_flips_attribution_mid_boot",
-        "ManualOriginNonBlockingTests.test_normal_missing_corrupt_quarantine_and_recreate",
+        "ManualOriginNonBlockingTests.test_locked_sqlite_never_blocks_send_and_emits_degraded_diagnostic",
         "StandaloneCrossDayAndNotStartedTests.test_cross_day_rollover_resets_to_not_started_and_emits_zero_auto_actions",
         "StandaloneCrossDayAndNotStartedTests.test_limit_locked_shfe_bucket_guard_and_night_midnight_no_false_roll"
       ],
@@ -2945,8 +2947,8 @@
         "OwnerAndProjectionHotPathTests.test_owner_tick_boundary_and_checkpoint_use_lightweight_readers",
         "OwnerAndProjectionHotPathTests.test_prepare_workbench_publication_computes_projection_batch_once",
         "OwnerAndProjectionHotPathTests.test_view_history_publish_skips_content_hash_for_duplicate_published_ns",
-        "UnifiedAccountAndConditionalIpcTests.test_priority_sync_failure_never_marks_token_completed",
-        "UnifiedAccountAndConditionalIpcTests.test_reusable_account_snapshot_and_priority_scheduled_history_sync",
+        "UnifiedAccountAndConditionalIpcTests.test_official_settlement_batch_failure_preserves_prior_good_cache",
+        "UnifiedAccountAndConditionalIpcTests.test_reusable_account_snapshot_and_owner_tick_never_writes_history",
         "UnifiedAccountAndConditionalIpcTests.test_workbench_publication_conditional_read_and_preencoded_send",
         "ViewSemanticsAndDeferredRenderTests.test_client_state_store_ignores_observed_time_and_splits_config_subdomains",
         "ViewSemanticsAndDeferredRenderTests.test_hidden_tabs_defer_repaint_and_flush_on_switch_while_recording_balance"

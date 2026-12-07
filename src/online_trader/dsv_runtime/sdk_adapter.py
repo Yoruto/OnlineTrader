@@ -127,7 +127,9 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         self.owner_mode = 'STANDALONE'
         self.provider = 'OFFLINE' if grant is None else grant.provider
         self.manual_origins = (
-            None if account_key.startswith('DEV:schedule-') else ManualOrderOrigins(account_key, self.provider)
+            None
+            if account_key.startswith('DEV:schedule-')
+            else ManualOrderOrigins(account_key, self.provider, on_degraded=self._on_manual_origin_degraded)
         )
         self.profile, self.calendar = profile, calendar
         self._initial_configuration_id = profile.content_hash
@@ -306,7 +308,19 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         session.disconnect('SDK_DISCONNECTED')
 
     def close(self, *, timeout_seconds: float = 1.0) -> None:
-        del timeout_seconds
+        store = getattr(self, 'manual_origins', None)
+        if store is not None:
+            store.close(timeout_seconds=min(timeout_seconds, 0.5))
+
+    def _on_manual_origin_degraded(self, info: dict[str, str]) -> None:
+        self._emit_throttled_diag(
+            ('manual_origin_record_degraded', info.get('contract_id', '')),
+            'MANUAL_ORIGIN_RECORD_DEGRADED',
+            contract_id=info.get('contract_id', ''),
+            child_order_id=info.get('child_order_id', ''),
+            origin=info.get('origin', ''),
+            reason=info.get('reason', 'MANUAL_ORIGIN_WRITE_DEGRADED'),
+        )
 
     def _validate_added_quote(self, code, quote, *, require_schedule):
         return _validate_added_quote_impl(code, quote, require_schedule=require_schedule)
@@ -2495,23 +2509,11 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                     order.get('convergence_order') and market.get('manual_force_close')
                 ):
                     origin = 'MANUAL_CLOSE'
-                try:
-                    manual_origins.record(
-                        day=effect['trading_day'], order_id=native, contract=effect['contract_id'],
-                        direction=effect['direction'], offset=effect['native_offset'], origin=origin,
-                        command_id=effect.get('command_id', effect['id']), child_id=effect['child_order_id'],
-                    )
-                except TraderError as origin_error:
-                    if origin_error.code != 'E_STORAGE':
-                        raise
-                    self._emit_throttled_diag(
-                        ('manual_origin_record_degraded', effect['contract_id']),
-                        'MANUAL_ORIGIN_RECORD_DEGRADED',
-                        contract_id=effect['contract_id'],
-                        child_order_id=effect['child_order_id'],
-                        origin=origin,
-                        reason=str(origin_error),
-                    )
+                manual_origins.record(
+                    day=effect['trading_day'], order_id=native, contract=effect['contract_id'],
+                    direction=effect['direction'], offset=effect['native_offset'], origin=origin,
+                    command_id=effect.get('command_id', effect['id']), child_id=effect['child_order_id'],
+                )
         except Exception as error:
             error_code = getattr(error, 'code', 'E_DSV_PRE_SEND')
             self._diag().emit(

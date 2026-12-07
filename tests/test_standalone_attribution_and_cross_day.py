@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -341,9 +342,12 @@ class ManualOriginNonBlockingTests(unittest.TestCase):
                 command_id='cmd-1', child_id='child-1',
             )
             self.assertIn('ord-m1', store.orders(DAY_1))
+            self.assertTrue(store.flush(timeout_seconds=2.0))
+            store.close()
 
             # Reload from fresh instance on same day reads persisted exact-ID record.
             store2 = ManualOrderOrigins('DEV:a1', 'OFFLINE')
+            self.addCleanup(store2.close)
             self.assertEqual(store2.orders(DAY_1)['ord-m1'], ('SHFE.rb2701', 'BUY', 'OPEN', 'MANUAL_OPEN'))
 
             # No exchange_order_id alias recovery: a different native order_id is NOT matched as manual.
@@ -359,55 +363,106 @@ class ManualOriginNonBlockingTests(unittest.TestCase):
                 day=DAY_2, order_id='ord-m2', contract='SHFE.rb2701',
                 direction='BUY', offset='OPEN', origin='MANUAL_OPEN',
             )
+            self.assertTrue(store2.flush(timeout_seconds=2.0))
+            store2.close()
             store_day2 = ManualOrderOrigins('DEV:a1', 'OFFLINE')
+            self.addCleanup(store_day2.close)
             self.assertEqual(store_day2.orders(DAY_1), {})
             self.assertIn('ord-m2', store_day2.orders(DAY_2))
 
             # Corrupt DB file -> auto-quarantines corrupt file and self-recovers on next write without raising.
             db_file.write_bytes(b'NOT-A-SQLITE-HEADER')
             store3 = ManualOrderOrigins('DEV:a1', 'OFFLINE')
+            self.addCleanup(store3.close)
             self.assertEqual(store3.orders(DAY_2), {})
             self.assertTrue(list(root.glob('manual-origins-test.db.corrupt.*')))
             store3.record(
                 day=DAY_2, order_id='ord-m3', contract='SHFE.rb2701',
                 direction='BUY', offset='OPEN', origin='MANUAL_OPEN',
             )
+            self.assertTrue(store3.flush(timeout_seconds=2.0))
+            store3.close()
             store4 = ManualOrderOrigins('DEV:a1', 'OFFLINE')
+            self.addCleanup(store4.close)
             self.assertIn('ord-m3', store4.orders(DAY_2))
 
     def test_load_once_per_day_never_flips_attribution_mid_boot(self) -> None:
         root = self._temp_root()
         db_file = root / 'stable-origins.db'
         store = ManualOrderOrigins('DEV:a1-stable', 'OFFLINE')
+        self.addCleanup(store.close)
         with patch.object(ManualOrderOrigins, '_path', staticmethod(lambda: db_file)):
             store.record(
                 day=DAY_1, order_id='ord-1', contract='SHFE.rb2701',
                 direction='BUY', offset='OPEN', origin='MANUAL_OPEN',
                 command_id='cmd-1', child_id='child-1',
             )
+            self.assertTrue(store.flush(timeout_seconds=2.0))
             loaded = store.orders(DAY_1)
             self.assertIn('ord-1', loaded)
             # Even if DB is corrupted/deleted mid-boot, same-day cache stays intact and never flips.
             db_file.write_bytes(b'CORRUPT-MID-BOOT')
             self.assertIn('ord-1', store.orders(DAY_1))
 
-    def test_alias_write_failure_keeps_matched_origins_valid(self) -> None:
+    def test_locked_sqlite_never_blocks_send_and_emits_degraded_diagnostic(self) -> None:
         root = self._temp_root()
-        db_file = root / 'alias-origins.db'
-        store = ManualOrderOrigins('DEV:a1-alias', 'OFFLINE')
-        with patch.object(ManualOrderOrigins, '_path', staticmethod(lambda: db_file)):
-            store.record(
-                day=DAY_1, order_id='ord-a1', contract='SHFE.rb2701',
-                direction='BUY', offset='OPEN', origin='MANUAL_OPEN',
-                command_id='cmd-a1', child_id='child-a1',
-            )
-            order = SimpleNamespace(
-                exchange_id='SHFE', instrument_id='rb2701', direction='BUY', offset='OPEN',
-                exchange_order_id='EX-100',
-            )
-            with patch('online_trader.dsv_storage.manual_origins.sqlite3.connect', side_effect=sqlite3.OperationalError('locked')):
-                matched = store.match_orders(DAY_1, {'ord-a1': order})
-            self.assertIn('ord-a1', matched)
+        db_file = root / 'locked-origins.db'
+        _db, _clock, api, adapter, session, _prof, _cal = _make_standalone_env(
+            root, ('SHFE.rb2701',), account_key='DEV:a1-locked-send',
+        )
+        self.addCleanup(adapter.close)
+        self.addCleanup(session.close)
+
+        # Hold an exclusive SQLite lock so any synchronous write would stall >=500ms and fail.
+        locker = sqlite3.connect(db_file, isolation_level=None)
+        locker.execute('CREATE TABLE IF NOT EXISTS lock_holder (id INTEGER)')
+        locker.execute('BEGIN EXCLUSIVE')
+        emitted: list[tuple[str, dict]] = []
+        orig_emit = adapter._diag().emit
+
+        def _capture_emit(event_type, *args, **kwargs):
+            emitted.append((event_type, dict(kwargs)))
+            return orig_emit(event_type, *args, **kwargs)
+
+        try:
+            with (
+                patch.object(ManualOrderOrigins, '_path', staticmethod(lambda: db_file)),
+                patch.object(adapter._diag(), 'emit', side_effect=_capture_emit),
+            ):
+                adapter.step(session, trading_day=DAY_1, complete=True, force_full_round=True)
+                with session._journal.transaction():
+                    effect = session._controller.new_manual_open(
+                        session._state,
+                        {
+                            'id': 'cmd-manual-open-locked',
+                            'contract_id': 'SHFE.rb2701',
+                            'direction': 'LONG',
+                            'quantity': 1,
+                            'limit_price': '1051',
+                        },
+                    )
+                    session._journal.save(session._state)
+                adapter.session = session
+                adapter.enabled = True
+                started = time.monotonic()
+                send_result = adapter.send(effect)
+                elapsed = time.monotonic() - started
+
+                self.assertIsNone(send_result)
+                self.assertLess(elapsed, 0.25)
+                self.assertEqual(len(api.calls), 1)
+                native_order_id = api.calls[0]['order_id']
+                self.assertIn(native_order_id, adapter.manual_origins._orders)
+                self.assertTrue(adapter.manual_origins.flush(timeout_seconds=2.0))
+                degraded = [fields for event, fields in emitted if event == 'MANUAL_ORIGIN_RECORD_DEGRADED']
+                self.assertEqual(len(degraded), 1)
+                self.assertEqual(degraded[0]['contract_id'], 'SHFE.rb2701')
+                self.assertEqual(degraded[0]['child_order_id'], effect['child_order_id'])
+                self.assertEqual(degraded[0]['origin'], 'MANUAL_OPEN')
+                self.assertTrue(degraded[0]['reason'])
+        finally:
+            locker.execute('ROLLBACK')
+            locker.close()
 
     def test_corrupt_db_and_path_error_never_block_strategy(self) -> None:
         root = self._temp_root()
