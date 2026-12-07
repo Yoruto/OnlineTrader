@@ -46,15 +46,17 @@ def _utc_now():
 
 
 def _open(path):
-    connection = sqlite3.connect(Path(path), timeout=2)
+    connection = sqlite3.connect(Path(path), timeout=5.0)
     connection.row_factory = sqlite3.Row
+    connection.execute('PRAGMA busy_timeout=5000')
     return connection
 
 
 def _open_readonly(path):
     target = Path(path).resolve()
-    connection = sqlite3.connect(f'{target.as_uri()}?mode=ro', uri=True, timeout=2)
+    connection = sqlite3.connect(f'{target.as_uri()}?mode=ro', uri=True, timeout=5.0)
     connection.row_factory = sqlite3.Row
+    connection.execute('PRAGMA busy_timeout=5000')
     connection.execute('PRAGMA query_only=ON')
     return connection
 

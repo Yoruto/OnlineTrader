@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
+import threading
 
 from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -183,16 +184,25 @@ class AccountHistoryPanel:
     def stop(self) -> None:
         self.sync_schedule_timer.stop()
         self._cancel_deferred()
-        self._close_sync_worker()
+        self._close_sync_worker(background=False)
 
-    def _close_sync_worker(self) -> None:
+    def _close_sync_worker(self, *, background: bool = False) -> None:
         worker, self._sync_worker = self._sync_worker, None
         writer, self._sync_writer = self._sync_writer, None
         self._sync_worker_key = None
-        if worker is not None:
-            worker.close(timeout=1.5)
-        if writer is not None:
-            writer.close(timeout=2.0)
+        if worker is None and writer is None:
+            return
+
+        def _drain() -> None:
+            if worker is not None:
+                worker.close(timeout=1.5)
+            if writer is not None:
+                writer.close(timeout=2.0)
+
+        if background:
+            threading.Thread(target=_drain, name='account-history-close', daemon=True).start()
+        else:
+            _drain()
 
     def _ensure_sync_worker(self, current_day: str | None):
         if self._get_sync_context is None:
@@ -213,7 +223,7 @@ class AccountHistoryPanel:
                 trading_days_calendar=trading_days if trading_days else None,
             )
             return self._sync_worker, ctx, None
-        self._close_sync_worker()
+        self._close_sync_worker(background=True)
         from online_trader.runtime.account_cache import BrokerHistoryWriter
         from online_trader.runtime.history_sync import (
             AccountChannelUnavailableSource,
@@ -256,7 +266,7 @@ class AccountHistoryPanel:
 
     def reset(self) -> None:
         self._cancel_deferred()
-        self._close_sync_worker()
+        self._close_sync_worker(background=True)
         self._startup_sync_triggered.clear()
         self.account_history_range = (None, None)
         self.account_history_binding = None
@@ -352,6 +362,11 @@ class AccountHistoryPanel:
         self.sync_schedule_enabled.setChecked(
             bool(self.settings.value('account_history/scheduled_sync_enabled', True, type=bool))
         )
+        self.auto_startup_sync_enabled = QCheckBox('启动时自动回溯')
+        self.auto_startup_sync_enabled.setChecked(
+            bool(self.settings.value('account_history/auto_startup_sync_enabled', False, type=bool))
+        )
+        self.auto_startup_sync_enabled.toggled.connect(self._save_sync_schedule)
         self.sync_schedule_time = QLineEdit(
             str(self.settings.value('account_history/scheduled_sync_time', '15:00') or '15:00')
         )
@@ -382,6 +397,7 @@ class AccountHistoryPanel:
                 ),
                 self.sync_schedule_enabled,
                 self.sync_schedule_time,
+                self.auto_startup_sync_enabled,
             )
         )
         self.account_history_trades = table(ACCOUNT_TRADE_HEADERS)
@@ -391,6 +407,11 @@ class AccountHistoryPanel:
     def _save_sync_schedule(self):
         self.settings.setValue('account_history/scheduled_sync_enabled', self.sync_schedule_enabled.isChecked())
         self.settings.setValue('account_history/scheduled_sync_time', self.sync_schedule_time.text().strip() or '15:00')
+        if getattr(self, 'auto_startup_sync_enabled', None) is not None:
+            self.settings.setValue(
+                'account_history/auto_startup_sync_enabled',
+                self.auto_startup_sync_enabled.isChecked(),
+            )
 
     def _check_scheduled_account_sync(self):
         if self._is_closing() or not getattr(self, 'sync_schedule_enabled', None):
@@ -503,7 +524,12 @@ class AccountHistoryPanel:
         first = last - timedelta(days=365)
         self.account_history_range = (first.isoformat(), last.isoformat())
         self._set_account_history_status('正在读取官方历史结算缓存…')
-        if binding not in self._startup_sync_triggered and self._get_sync_context is not None:
+        auto_startup = (
+            self.auto_startup_sync_enabled.isChecked()
+            if getattr(self, 'auto_startup_sync_enabled', None) is not None
+            else bool(self.settings.value('account_history/auto_startup_sync_enabled', False, type=bool))
+        )
+        if auto_startup and binding not in self._startup_sync_triggered and self._get_sync_context is not None:
             self._startup_sync_triggered.add(binding)
             worker, ctx, _err = self._ensure_sync_worker(day)
             if worker is not None and ctx is not None:
