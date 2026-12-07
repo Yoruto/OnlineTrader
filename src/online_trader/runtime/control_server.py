@@ -123,7 +123,10 @@ class ControlServer:
         self._trusted_guard = TrustedClientGuard(trusted_client_pid)
         self._direct_workbench = bool(direct_workbench)
         self._wb_inbound: queue.Queue = queue.Queue(64)
-        self._wb_waiting: list[tuple[Any, str, dict[str, Any], Any]] = []
+        self._wb_waiting: list[tuple[Any, str, dict[str, Any], Any, threading.Event]] = []
+        self._wb_slots = threading.Semaphore(16)
+        self._wb_handlers: list[threading.Thread] = []
+        self._wb_handlers_lock = threading.Lock()
         self._inbound: queue.Queue = queue.Queue(256)
         self._stop = threading.Event()
         self._peers: set[_Peer] = set()
@@ -246,8 +249,40 @@ class ControlServer:
     def _is_trusted_peer(self, peer_pid: int) -> bool:
         return self._trusted_guard.allows(peer_pid)
 
+    def _handle_wb_connection(self, connection) -> None:
+        """Serve one direct .workbench-control request without blocking the accept loop."""
+        try:
+            if not self._is_trusted_peer(connection.peer_pid):
+                return
+            request = connection.recv(timeout=2)
+            done = threading.Event()
+            holder: dict[str, Any] = {}
+            try:
+                self._wb_inbound.put_nowait((request, holder, done))
+            except queue.Full:
+                connection.send(
+                    {
+                        'protocol': WORKBENCH_PROTOCOL,
+                        'request_id': request['request_id'],
+                        'error': {'code': 'E_BUSY', 'message': 'Runtime Workbench command queue is full'},
+                    },
+                    timeout=2,
+                )
+                return
+            if not done.wait(timeout=7.5):
+                return
+            connection.send(holder['response'], timeout=2)
+        except (TraderError, OSError):
+            pass
+        finally:
+            try:
+                connection.close()
+            except Exception:
+                pass
+            self._wb_slots.release()
+
     def _wb_acceptor(self, wb_listener: PipeListener) -> None:
-        """Accept direct Workbench command/receipt/preview-config requests and enqueue for Owner loop."""
+        """Accept direct Workbench connections and hand each off to a bounded worker thread."""
         while not self._stop.is_set():
             try:
                 connection = wb_listener.accept(timeout=0.2)
@@ -261,37 +296,17 @@ class ControlServer:
                 if self._stop.is_set():
                     break
                 continue
-            try:
-                if not self._is_trusted_peer(connection.peer_pid):
-                    connection.close()
-                    continue
-                request = connection.recv(timeout=2)
-                done = threading.Event()
-                holder: dict[str, Any] = {}
-                try:
-                    self._wb_inbound.put_nowait((request, holder, done))
-                except queue.Full:
-                    connection.send(
-                        {
-                            'protocol': WORKBENCH_PROTOCOL,
-                            'request_id': request['request_id'],
-                            'error': {'code': 'E_BUSY', 'message': 'Runtime Workbench command queue is full'},
-                        },
-                        timeout=2,
-                    )
-                    connection.close()
-                    continue
-                if not done.wait(timeout=7.5):
-                    connection.close()
-                    continue
-                connection.send(holder['response'], timeout=2)
-            except (TraderError, OSError):
-                pass
-            finally:
+            if not self._wb_slots.acquire(blocking=False):
                 try:
                     connection.close()
                 except Exception:
                     pass
+                continue
+            worker = threading.Thread(target=self._handle_wb_connection, args=(connection,), daemon=True)
+            worker.start()
+            with self._wb_handlers_lock:
+                self._wb_handlers = [t for t in self._wb_handlers if t.is_alive()]
+                self._wb_handlers.append(worker)
 
     def _service_workbench_inbound(self, *, closing: bool = False) -> None:
         for _ in range(16):
@@ -689,14 +704,23 @@ class ControlServer:
             getattr(error, 'code', type(error).__name__),
         )
 
-    def _drain_outgoing(self, timeout: float = 1) -> None:
+    def _drain_outgoing(self, timeout: float = 1.5) -> None:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.kernel.poll()
             self._sync_streams()
             self._service_inbound(closing=True)
             self._flush_receipts()
-            pending = bool(self._waiting or self.kernel._pending or not self._inbound.empty())
+            if self._direct_workbench:
+                self._service_workbench_inbound(closing=True)
+                self._flush_workbench_receipts()
+            pending = bool(
+                self._waiting
+                or self._wb_waiting
+                or self.kernel._pending
+                or not self._inbound.empty()
+                or not self._wb_inbound.empty()
+            )
             for peer in self._peer_snapshot():
                 with peer.lock:
                     pending = pending or (
@@ -891,22 +915,27 @@ class ControlServer:
                     self._workers = [worker for worker in self._workers if worker.is_alive()]
                 self._stop.wait(0.01)
         finally:
-            if wb_listener is not None:
-                self._stop.set()
-                wb_listener.close()
-            if wb_thread is not None:
-                wb_thread.join(timeout=1.5)
             if accounts is not None:
                 accounts.close()
             if publication is not None:
                 publication.close()
             try:
+                # Drain in-flight ControlServer & direct Workbench receipts (e.g. FLATTEN_THEN_STOP)
+                # BEFORE closing wb_listener so callers receive their terminal receipt.
                 self._drain_outgoing()
             finally:
                 self._stop.set()
+                if wb_listener is not None:
+                    wb_listener.close()
                 self.listener.close()
                 for peer in self._peer_snapshot():
                     peer.close()
                 acceptor.join(timeout=2)
+                if wb_thread is not None:
+                    wb_thread.join(timeout=1.5)
+                with self._wb_handlers_lock:
+                    handlers = list(self._wb_handlers)
+                for handler in handlers:
+                    handler.join(timeout=1.0)
                 for worker in self._workers:
                     worker.join(timeout=1)

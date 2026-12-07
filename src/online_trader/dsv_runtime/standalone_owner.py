@@ -1179,6 +1179,9 @@ class StandaloneDsvOwner:
             return copy.deepcopy(receipt) | {'operation': operation, 'account_key': self.account_key}
         domain_receipt = self.session.command_receipt(cid)
         if isinstance(domain_receipt, dict):
+            domain_op = domain_receipt.get('operation')
+            if allowed_operations is not None and domain_op not in allowed_operations:
+                raise TraderError('E_AUTH', 'The command belongs to a different Runtime authority')
             digest = content_hash(cid)
             return {
                 'command_id': cid,
@@ -1192,7 +1195,7 @@ class StandaloneDsvOwner:
                 'error_code': 'NONE',
                 'reason': '领域命令已提交，正在等待运行回执同步。',
                 'evidence_ids': [str(domain_receipt.get('state_after_digest') or '')[:32]],
-                'operation': None,
+                'operation': domain_op,
                 'account_key': self.account_key,
             }
         raise TraderError('E_OWNERSHIP', 'No committed receipt is currently visible for this command ID')

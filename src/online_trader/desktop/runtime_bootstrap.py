@@ -284,8 +284,11 @@ def _startup_record(run_directory):
 
 
 def _launch_owner(runtime_root, mode, account=None):
+    # Do not pin the first Workbench PID: Workbench may close and re-attach with a new PID,
+    # and same-user ops CLI commands must remain reachable. Windows Named Pipe owner_sid ACL
+    # + account/boot/revision/whitelist checks guard the local boundary.
     command = [*_cli_command(), 'runtime', 'run', '--root', str(runtime_root), '--mode', mode,
-               '--desktop-bootstrap', '--trusted-workbench-pid', str(os.getpid())]
+               '--desktop-bootstrap']
     if account is not None:
         command.extend(('--account', account))
     logs = runtime_root / 'logs' / 'desktop-bootstrap'

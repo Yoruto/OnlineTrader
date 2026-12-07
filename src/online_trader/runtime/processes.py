@@ -2,6 +2,7 @@
 
 import ctypes
 from ctypes import wintypes
+import threading
 
 from online_trader.errors import TraderError
 
@@ -70,10 +71,11 @@ def process_creation_time(process_id: int) -> int | None:
 
 
 class TrustedClientGuard:
-    """Verify Named Pipe peer PID, ancestry, and process creation time to prevent PID reuse."""
+    """Verify Named Pipe peer PID, ancestry, and process creation time (fail-closed, thread-safe)."""
 
     def __init__(self, trusted_client_pid) -> None:
         self._source = trusted_client_pid
+        self._lock = threading.Lock()
         self._pinned_pid: int | None = None
         self._pinned_created: int | None = None
 
@@ -84,18 +86,19 @@ class TrustedClientGuard:
         if not isinstance(allowed, int) or allowed <= 0:
             return False
         current_created = process_creation_time(allowed)
-        if self._pinned_pid != allowed:
-            self._pinned_pid = allowed
-            self._pinned_created = current_created
-        elif self._pinned_created is not None and current_created != self._pinned_created:
-            # PID was recycled by a different process or the original process exited.
+        # Fail-closed: if the trusted process creation time cannot be verified, deny access.
+        if current_created is None:
             return False
+        with self._lock:
+            if self._pinned_pid != allowed:
+                self._pinned_pid = allowed
+                self._pinned_created = current_created
+            elif current_created != self._pinned_created:
+                # PID was recycled by a different process or the original process exited.
+                return False
+            pinned_created = self._pinned_created
         if peer_pid == allowed:
-            if self._pinned_created is not None:
-                return process_creation_time(peer_pid) == self._pinned_created
-            return True
+            return process_creation_time(peer_pid) == pinned_created
         if parent_pid(peer_pid) == allowed:
-            if self._pinned_created is not None:
-                return process_creation_time(allowed) == self._pinned_created
-            return True
+            return process_creation_time(allowed) == pinned_created
         return False
