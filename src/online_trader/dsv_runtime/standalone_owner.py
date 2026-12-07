@@ -18,7 +18,7 @@ from online_trader.configuration.dsv import DsvProfile
 from online_trader.contracts.codec import content_hash, payload_hash
 from online_trader.contracts.context import ContextRegistry
 from online_trader.contracts.validation import validate_message
-from online_trader.domain.values import identifier
+from online_trader.domain.values import identifier, sequence
 from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
 from online_trader.dsv_runtime.runner import DsvSession
@@ -1162,6 +1162,157 @@ class StandaloneDsvOwner:
                     market_feed_manager.close(timeout_seconds=1.0)
                 except Exception as error:
                     _LOGGER.warning('Auxiliary market feed close failed: %s', error)
+
+    def query_workbench_receipt(self, command_id: str, *, allowed_operations: frozenset[str] | None = None) -> dict:
+        """Query an in-process command receipt from Owner's own Journal without external SQLite readers."""
+        cid = identifier(command_id)
+        stored = self.session.runtime_command_receipt(cid)
+        if stored is not None:
+            command, receipt = stored['command'], stored['receipt']
+            operation = command.get('operation')
+            if (
+                (allowed_operations is not None and operation not in allowed_operations)
+                or command.get('command_id') != cid
+                or receipt.get('command_id') != cid
+            ):
+                raise TraderError('E_AUTH', 'The command belongs to a different Runtime authority')
+            return copy.deepcopy(receipt) | {'operation': operation, 'account_key': self.account_key}
+        domain_receipt = self.session.command_receipt(cid)
+        if isinstance(domain_receipt, dict):
+            digest = content_hash(cid)
+            return {
+                'command_id': cid,
+                'payload_hash': digest,
+                'status': 'COMMITTED',
+                'receipt_revision': '1',
+                'tx_id': 'target-' + digest[:40],
+                'event_seq': '1',
+                'durable_seq': '1',
+                'state_revision': '1',
+                'error_code': 'NONE',
+                'reason': '领域命令已提交，正在等待运行回执同步。',
+                'evidence_ids': [str(domain_receipt.get('state_after_digest') or '')[:32]],
+                'operation': None,
+                'account_key': self.account_key,
+            }
+        raise TraderError('E_OWNERSHIP', 'No committed receipt is currently visible for this command ID')
+
+    def preview_workbench_config(self, body: dict) -> dict:
+        """Validate a Workbench DsvProfile draft against Owner's live in-memory boot & config revision."""
+        if not isinstance(body, dict) or body.keys() != {'profile', 'binding'} or type(body['binding']) is not dict:
+            raise TraderError('E_SCHEMA', 'Provide a profile and its Runtime binding')
+        binding = body['binding']
+        if binding.keys() != {'account_key', 'kernel_boot_id', 'config_revision'}:
+            raise TraderError('E_SCHEMA', 'The configuration preview binding is invalid')
+        if binding['account_key'] != self.account_key:
+            raise TraderError('E_SCOPE', 'The configuration draft belongs to another account')
+        identifier(binding['kernel_boot_id'])
+        sequence(binding['config_revision'], positive=True)
+        if binding['kernel_boot_id'] != self.boot_id or binding['config_revision'] != self.configuration_revision:
+            raise TraderError('E_CONFIG_EDIT', 'The target-execution configuration changed before preview')
+        profile = DsvProfile.from_record(body['profile'])
+        return {
+            'status': 'VALID',
+            'account_key': self.account_key,
+            'kernel_boot_id': self.boot_id,
+            'config_revision': self.configuration_revision,
+            'profile_hash': profile.content_hash,
+            'profile': profile.to_record(),
+        }
+
+    def submit_workbench_command(
+        self,
+        body: dict,
+        *,
+        allowed_operations: frozenset[str],
+        peer_id: str = 'workbench-direct',
+        operator_actor: str = 'workbench-user',
+    ) -> Future:
+        """Validate and execute a direct Workbench command on Owner using the single execute_command path."""
+        cmd_fields = {'command_id', 'operation', 'scope', 'parameters'}
+        command_id = identifier(body.get('command_id')) if isinstance(body, dict) else None
+        requested_op = body.get('operation') if isinstance(body, dict) else None
+        if type(requested_op) is str and requested_op not in allowed_operations:
+            raise TraderError('E_AUTH', 'This command channel does not hold the requested capability')
+        if (
+            not isinstance(body, dict)
+            or body.keys() != cmd_fields | {'binding'}
+            or type(body['operation']) is not str
+            or type(body['scope']) is not dict
+            or type(body['parameters']) is not dict
+            or type(body['binding']) is not dict
+        ):
+            raise TraderError('E_SCHEMA', 'Provide the command and its Runtime binding')
+        binding = body['binding']
+        if binding.keys() != {'account_key', 'kernel_boot_id', 'config_revision'}:
+            raise TraderError('E_SCHEMA', 'The command draft has an invalid account and configuration binding')
+        if binding['account_key'] != self.account_key:
+            raise TraderError('E_SCOPE', 'The command draft belongs to another account')
+        identifier(binding['kernel_boot_id'])
+        sequence(binding['config_revision'], positive=True)
+        if binding['kernel_boot_id'] != self.boot_id:
+            raise TraderError('E_BOOT_MISMATCH', 'Command boot ID differs from the active Runtime')
+        # Check idempotency / duplicate-content conflict before executing.
+        stored = self.session.runtime_command_receipt(command_id)
+        if stored is not None:
+            prior_cmd, prior_receipt = stored['command'], stored['receipt']
+            if {k: prior_cmd.get(k) for k in cmd_fields} != {k: body[k] for k in cmd_fields}:
+                raise TraderError('E_DUPLICATE_CONFLICT', 'The command ID has different business content')
+            return self._ready(copy.deepcopy(prior_receipt) | {
+                'operation': prior_cmd['operation'],
+                'account_key': self.account_key,
+            })
+        scope = body['scope']
+        ids = scope.get('scope_ids')
+        kind = scope.get('scope_type')
+        scope_id = self.account_key if kind in {'ACCOUNT', 'OWNED_ORDERS'} else (
+            ids[0] if isinstance(ids, list) and len(ids) == 1 else content_hash(scope)
+        )
+        boundary = str(max(1, int(self.projection_sequence())))
+        context = self.contexts.issue(
+            peer_id,
+            'OPERATOR_COMMAND',
+            body['operation'],
+            scope_id,
+            kernel_epoch=str(self.kernel_epoch),
+            revisions=self.revisions,
+            issued_event_seq=boundary,
+        )
+        msg_body = {
+            'command_id': command_id,
+            'request_context_id': context['request_context_id'],
+            'operation': body['operation'],
+            'scope': scope,
+            'parameters': body['parameters'],
+            'expected_revisions': {
+                'config_revision': binding['config_revision'],
+                'state_revision': context['state_revision'],
+            },
+        }
+        message = {
+            'protocol_version': '1.0',
+            'type': 'OperatorCommand',
+            'message_id': 'direct-' + command_id,
+            'connection_id': peer_id,
+            'correlation_id': None,
+            'sent_at_utc': _utc_now(),
+            'kernel_boot_id': self.boot_id,
+            'account_key': self.account_key,
+            'body': msg_body,
+        }
+        msg_body['payload_hash'] = payload_hash(message)
+        result_future = self.execute_command(message, peer_id, operator_actor=operator_actor)
+        wrapped = Future()
+
+        def _attach(fut: Future) -> None:
+            try:
+                receipt = fut.result()
+                wrapped.set_result(receipt | {'operation': body['operation'], 'account_key': self.account_key})
+            except BaseException as exc:
+                wrapped.set_exception(exc)
+
+        result_future.add_done_callback(_attach)
+        return wrapped
 
     def __enter__(self):
         return self

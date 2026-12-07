@@ -42,6 +42,27 @@ OPERATIONS = frozenset({
     'SET_ENTRY_POLICY',
 })
 
+WORKBENCH_PROTOCOL = 'ONLINE_TRADER_RUNTIME_WORKBENCH_COMMAND/1'
+
+# Closed set of operations exposed by the local Workbench channel.
+WORKBENCH_OPERATIONS = frozenset({
+    'ADOPT_EXTERNAL_POSITION',
+    'ARM_ENTRIES',
+    'CANCEL_NATIVE_ACCOUNT',
+    'CANCEL_OWNED',
+    'CANCEL_SELECTED',
+    'FLATTEN_THEN_STOP',
+    'MANUAL_CLOSE',
+    'MANUAL_CLOSE_ALL',
+    'MANUAL_OPEN',
+    'PAUSE_NEW_ENTRIES',
+    'REQUEST_RECONCILIATION',
+    'SAFE_STOP_FOR_MAINTENANCE',
+    'SAVE_DSV_PARAMETERS',
+    'SET_ENTRY_POLICY',
+    'STOP_DSV_STRATEGY',
+})
+
 _STANDALONE_WORKBENCH_PUBLICATION_INTERVAL_NS = 750_000_000
 _STANDALONE_ACCOUNT_PUBLICATION_INTERVAL_NS = 2_500_000_000
 
@@ -85,12 +106,23 @@ class _Peer:
 
 
 class ControlServer:
-    def __init__(self, owner: Any, pipe_name: str, *, trusted_client_pid=None, diagnostic_sink=None):
+    def __init__(
+        self,
+        owner: Any,
+        pipe_name: str,
+        *,
+        trusted_client_pid=None,
+        diagnostic_sink=None,
+        direct_workbench: bool = False,
+    ):
         self.kernel = owner
         self.listener = PipeListener(pipe_name)
         self._diagnostic_sink = diagnostic_sink
         self._target_owner = True
         self._trusted_client_pid = trusted_client_pid
+        self._direct_workbench = bool(direct_workbench)
+        self._wb_inbound: queue.Queue = queue.Queue(64)
+        self._wb_waiting: list[tuple[Any, str, dict[str, Any], Any]] = []
         self._inbound: queue.Queue = queue.Queue(256)
         self._stop = threading.Event()
         self._peers: set[_Peer] = set()
@@ -210,6 +242,146 @@ class ControlServer:
         finally:
             peer.close()
 
+    def _is_trusted_peer(self, peer_pid: int) -> bool:
+        trusted_pid = self._trusted_client_pid() if callable(self._trusted_client_pid) else self._trusted_client_pid
+        if trusted_pid is None:
+            return True
+        if trusted_pid <= 0:
+            return False
+        return peer_pid == trusted_pid or parent_pid(peer_pid) == trusted_pid
+
+    def _wb_acceptor(self, wb_listener: PipeListener) -> None:
+        """Accept direct Workbench command/receipt/preview-config requests and enqueue for Owner loop."""
+        while not self._stop.is_set():
+            try:
+                connection = wb_listener.accept(timeout=0.2)
+            except TraderError as exc:
+                if exc.code in {'E_TIMEOUT', 'E_PIPE_TIMEOUT'}:
+                    continue
+                if self._stop.is_set():
+                    break
+                continue
+            except OSError:
+                if self._stop.is_set():
+                    break
+                continue
+            try:
+                if not self._is_trusted_peer(connection.peer_pid):
+                    connection.close()
+                    continue
+                request = connection.recv(timeout=2)
+                done = threading.Event()
+                holder: dict[str, Any] = {}
+                try:
+                    self._wb_inbound.put_nowait((request, holder, done))
+                except queue.Full:
+                    connection.send(
+                        {
+                            'protocol': WORKBENCH_PROTOCOL,
+                            'request_id': request['request_id'],
+                            'error': {'code': 'E_BUSY', 'message': 'Runtime Workbench command queue is full'},
+                        },
+                        timeout=2,
+                    )
+                    connection.close()
+                    continue
+                if not done.wait(timeout=7.5):
+                    connection.close()
+                    continue
+                connection.send(holder['response'], timeout=2)
+            except (TraderError, OSError):
+                pass
+            finally:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+
+    def _service_workbench_inbound(self, *, closing: bool = False) -> None:
+        for _ in range(16):
+            try:
+                request, holder, done = self._wb_inbound.get_nowait()
+            except queue.Empty:
+                break
+            req_id = request['request_id']
+            op = request['operation']
+            body = request['body']
+            try:
+                if closing and op != 'receipt':
+                    raise TraderError('E_NOT_READY', 'Execution owner is closing; no new command is accepted')
+                if op == 'preview-config':
+                    result = self.kernel.preview_workbench_config(body)
+                    holder['response'] = {'protocol': WORKBENCH_PROTOCOL, 'request_id': req_id, 'result': result}
+                    done.set()
+                elif op == 'receipt':
+                    if body.keys() != {'command_id'}:
+                        raise TraderError('E_SCHEMA', 'Provide only the original command ID to query its receipt')
+                    result = self.kernel.query_workbench_receipt(
+                        body['command_id'],
+                        allowed_operations=WORKBENCH_OPERATIONS,
+                    )
+                    holder['response'] = {'protocol': WORKBENCH_PROTOCOL, 'request_id': req_id, 'result': result}
+                    done.set()
+                elif op == 'submit':
+                    self._diagnose_command('RUNTIME_COMMAND_RECEIVED', body)
+                    fut = self.kernel.submit_workbench_command(
+                        body,
+                        allowed_operations=WORKBENCH_OPERATIONS,
+                    )
+                    self._wb_waiting.append((holder, req_id, body, fut, done))
+                else:
+                    raise TraderError('E_SCHEMA', 'Unknown Runtime Workbench command operation')
+            except TraderError as error:
+                if op == 'submit':
+                    self._diagnose_command('RUNTIME_COMMAND_REJECTED', body, error_code=error.code)
+                holder['response'] = {
+                    'protocol': WORKBENCH_PROTOCOL,
+                    'request_id': req_id,
+                    'error': {'code': error.code, 'message': str(error)},
+                }
+                done.set()
+            except Exception as error:
+                if op == 'submit':
+                    self._diagnose_command('RUNTIME_COMMAND_REJECTED', body, error_code='E_INTERNAL')
+                holder['response'] = {
+                    'protocol': WORKBENCH_PROTOCOL,
+                    'request_id': req_id,
+                    'error': {'code': 'E_INTERNAL', 'message': str(error) or 'Request failed'},
+                }
+                done.set()
+
+    def _flush_workbench_receipts(self) -> None:
+        remaining = []
+        for holder, req_id, body, fut, done in self._wb_waiting:
+            if not fut.done():
+                remaining.append((holder, req_id, body, fut, done))
+                continue
+            try:
+                receipt = fut.result()
+                holder['response'] = {'protocol': WORKBENCH_PROTOCOL, 'request_id': req_id, 'result': receipt}
+                self._diagnose_command(
+                    'RUNTIME_COMMAND_RECEIPT',
+                    body,
+                    status=receipt.get('status') if isinstance(receipt, dict) else None,
+                )
+            except TraderError as error:
+                self._diagnose_command('RUNTIME_COMMAND_REJECTED', body, error_code=error.code)
+                holder['response'] = {
+                    'protocol': WORKBENCH_PROTOCOL,
+                    'request_id': req_id,
+                    'error': {'code': error.code, 'message': str(error)},
+                }
+            except Exception as error:
+                self._diagnose_command('RUNTIME_COMMAND_REJECTED', body, error_code='E_INTERNAL')
+                holder['response'] = {
+                    'protocol': WORKBENCH_PROTOCOL,
+                    'request_id': req_id,
+                    'error': {'code': 'E_INTERNAL', 'message': str(error) or 'Request failed'},
+                }
+            finally:
+                done.set()
+        self._wb_waiting = remaining
+
     def _acceptor(self) -> None:
         while not self._stop.is_set():
             try:
@@ -224,11 +396,7 @@ class ControlServer:
                 if self._stop.is_set():
                     break
                 continue
-            trusted_pid = self._trusted_client_pid() if callable(self._trusted_client_pid) else self._trusted_client_pid
-            if trusted_pid is not None and (
-                trusted_pid <= 0
-                or (connection.peer_pid != trusted_pid and parent_pid(connection.peer_pid) != trusted_pid)
-            ):
+            if not self._is_trusted_peer(connection.peer_pid):
                 connection.close()
                 continue
             peer = _Peer(connection)
@@ -621,11 +789,17 @@ class ControlServer:
     def serve(self, stop_event=None, *, owner_tick=None, publish_workbench: bool = False) -> None:
         acceptor = threading.Thread(target=self._acceptor, daemon=True)
         acceptor.start()
-        publication = accounts = None
-        standalone = self._trusted_client_pid is not None
+        publication = accounts = wb_listener = wb_thread = None
+        standalone = self._trusted_client_pid is not None or self._direct_workbench
         next_workbench_publication_ns = next_account_publication_ns = 0
         native_snapshot = None
         try:
+            if self._direct_workbench:
+                from online_trader.runtime.operator_api import validate_workbench_wire
+
+                wb_listener = PipeListener(self.listener.name + '.workbench-control', validator=validate_workbench_wire)
+                wb_thread = threading.Thread(target=self._wb_acceptor, args=(wb_listener,), daemon=True)
+                wb_thread.start()
             if standalone:
                 from online_trader.runtime.account_publication import AccountPublication
 
@@ -660,6 +834,9 @@ class ControlServer:
                 inbound_started_ns = time.monotonic_ns()
                 self._service_inbound(budget_ns=25_000_000)
                 self._flush_receipts()
+                if self._direct_workbench:
+                    self._service_workbench_inbound()
+                    self._flush_workbench_receipts()
                 metrics = getattr(self.kernel, 'metrics', None)
                 if isinstance(metrics, dict):
                     metrics['command_inbound_duration_ms'] = round(
@@ -686,6 +863,11 @@ class ControlServer:
                     budget_ns=25_000_000,
                 )
                 self._flush_receipts()
+                if self._direct_workbench:
+                    self._service_workbench_inbound(
+                        closing=bool(self._stop.is_set() or (stop_event and stop_event.is_set())),
+                    )
+                    self._flush_workbench_receipts()
                 for peer in self._peer_snapshot():
                     if peer.closed.is_set():
                         self._detach(peer)
@@ -705,6 +887,11 @@ class ControlServer:
                     self._workers = [worker for worker in self._workers if worker.is_alive()]
                 self._stop.wait(0.01)
         finally:
+            if wb_listener is not None:
+                self._stop.set()
+                wb_listener.close()
+            if wb_thread is not None:
+                wb_thread.join(timeout=1.5)
             if accounts is not None:
                 accounts.close()
             if publication is not None:
