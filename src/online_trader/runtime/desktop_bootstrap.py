@@ -380,7 +380,7 @@ def run_confirmed_start(request_path, output, *, now=None, configured_store=None
                 grant=grant, profile=effective, calendar=calendar, credentials=reference,
                 output=directory, pipe=store.pipe_name(row), session_storage=session_storage,
                 runtime_lock=runtime_lock, account_lock=lease, clock=clock,
-                trusted_control_pid=trusted_control_pid or -1, history_cache=history_cache,
+                trusted_control_pid=trusted_control_pid, history_cache=history_cache,
                 arm=request['arm'], configuration_revision='1', configured_store=configured_store,
                 diagnostic_sink=diagnostic_sink,
                 diagnostic_report_request=diagnostic_report_request)

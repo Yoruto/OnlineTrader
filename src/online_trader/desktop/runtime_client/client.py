@@ -12,15 +12,16 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from online_trader.contracts.codec import content_hash
 from online_trader.errors import TraderError
+from online_trader.runtime.account_cache import read_account_days
 from online_trader.runtime.instance import runtime_owner_exists
 from online_trader.runtime.instance_registry import read_runtime_instance
 from online_trader.runtime.operator_api import RuntimeWorkbenchClient
 from online_trader.runtime.suppressed import log_suppressed
 from online_trader.transport.runtime_account import RuntimeAccountClient
-from online_trader.transport.runtime_view import RuntimeViewClient, ViewReplica
+from online_trader.transport.workbench_snapshot import read_workbench_publication
 from online_trader.desktop.runtime_client.pending_registry import PendingCommandRegistry
 from online_trader.desktop.runtime_client.state import PendingCommandState, PendingCommandStatus
-from online_trader.desktop.runtime_logs import read_record, supplied_run_directory
+from online_trader.desktop.runtime_logs import read_record, read_runtime_log_page, supplied_run_directory
 
 _LOG = logging.getLogger(__name__)
 
@@ -36,7 +37,6 @@ class RuntimeSubscriptionWorker(QThread):
     def __init__(self, pipe, parent=None):
         super().__init__(parent)
         self.pipe = pipe
-        self.client = RuntimeViewClient(pipe)
         self._last_account_key = None
         self._last_boot_id = None
         self._last_run_dir = None
@@ -44,11 +44,13 @@ class RuntimeSubscriptionWorker(QThread):
         self._last_lifecycle = None
         self._last_lifecycle_key = None
         self._last_probe_ns = 0
+        self._expected_account_key = None
         try:
             inst = read_runtime_instance()
             if isinstance(inst, dict) and inst.get('pipe') == pipe:
                 self._initial_instance_id = inst.get('instance_id')
                 self._last_account_key = inst.get('account_key')
+                self._expected_account_key = self._last_account_key
                 rt_root = inst.get('runtime_root')
                 if isinstance(rt_root, str) and rt_root and isinstance(self._last_account_key, str) and self._last_account_key:
                     self._last_run_dir = Path(rt_root) / self._last_account_key / 'run'
@@ -224,44 +226,24 @@ class RuntimeSubscriptionWorker(QThread):
         return None
 
     def run(self):
-        replica = ViewReplica()
         self.connection_changed.emit('CONNECTING', '')
+        known_published_ns = None
+        cursor = 0
+        last_seen_boot = None
+        connected_once = False
         while not self.isInterruptionRequested():
-            try:
+            if not connected_once:
                 self.connection_changed.emit('SYNCHRONIZING', '')
-                with closing(self.client.subscribe(replica.cursor)) as updates:
-                    for message in updates:
-                        if self.isInterruptionRequested():
-                            return
-                        if message['kind'] == 'UNAVAILABLE':
-                            self.connection_changed.emit('STALE', 'E_RUNTIME_VIEW_UNAVAILABLE')
-                            verdict = self._probe_lifecycle(pipe_connected=True)
-                            self._emit_lifecycle(verdict)
-                            if verdict['state'] == 'OWNER_REPLACED':
-                                return
-                            continue
-                        if replica.apply(message):
-                            self._capture_identity(replica.state)
-                            if self._last_lifecycle_key is not None and self._last_lifecycle_key[0] != 'HEALTHY':
-                                self._emit_lifecycle({
-                                    'state': 'HEALTHY',
-                                    'runtime_boot_id': self._last_boot_id,
-                                    'account_key': self._last_account_key,
-                                })
-                            self.state_received.emit(replica.state, replica.cursor, int(message['published_ns']))
-                        else:
-                            self.publication_observed.emit(int(message['published_ns']))
-            except TraderError as error:
-                if self.isInterruptionRequested():
-                    return
-                state = 'INCOMPATIBLE' if error.code == 'E_SCHEMA' else 'RESYNC_REQUIRED'
-                self.connection_changed.emit(state, error.code)
-                replica = ViewReplica()
-            except (OSError, KeyError, TypeError, ValueError):
-                if self.isInterruptionRequested():
-                    return
+            pub = read_workbench_publication(
+                self.pipe,
+                self._expected_account_key,
+                known_published_ns=known_published_ns,
+            )
+            if self.isInterruptionRequested():
+                return
+            if pub is None:
                 self._last_probe_ns = 0
-                verdict = self._probe_lifecycle(pipe_connected=False)
+                verdict = self._probe_lifecycle(pipe_connected=connected_once)
                 if verdict['state'] == 'OWNER_REPLACED':
                     self._emit_lifecycle(verdict, force=True)
                     return
@@ -271,7 +253,8 @@ class RuntimeSubscriptionWorker(QThread):
                         verdict.get('error_code') or 'E_RUNTIME_OWNER_EXITED',
                     )
                     self._emit_lifecycle(verdict, force=True)
-                    replica = ViewReplica()
+                    known_published_ns = None
+                    connected_once = False
                     replacement = self._watch_for_new_runtime()
                     if replacement is None:
                         return
@@ -295,14 +278,39 @@ class RuntimeSubscriptionWorker(QThread):
                         'detail': '检测到新启动的 Runtime 实例，正在重新连接',
                     }, force=True)
                     continue
-                self.connection_changed.emit('STALE', 'E_RUNTIME_VIEW')
+                self.connection_changed.emit('STALE', 'E_RUNTIME_VIEW_UNAVAILABLE')
                 self._emit_lifecycle(verdict)
-                replica = ViewReplica()
-            self.msleep(300)
+                known_published_ns = None
+                self.msleep(300)
+                continue
+            if pub.get('unchanged'):
+                self.publication_observed.emit(int(pub['published_ns']))
+                self.msleep(200)
+                continue
+            published_ns = int(pub['published_ns'])
+            known_published_ns = published_ns
+            connected_once = True
+            state = {'base': pub['base'], 'view': pub['view'], 'metadata': pub['metadata']}
+            boot = pub['view'].get('kernel_boot_id')
+            if boot != last_seen_boot:
+                cursor = 1
+                last_seen_boot = boot
+            else:
+                cursor += 1
+            self._capture_identity(state)
+            if self._expected_account_key is None and self._last_account_key:
+                self._expected_account_key = self._last_account_key
+            if self._last_lifecycle_key is not None and self._last_lifecycle_key[0] != 'HEALTHY':
+                self._emit_lifecycle({
+                    'state': 'HEALTHY',
+                    'runtime_boot_id': self._last_boot_id,
+                    'account_key': self._last_account_key,
+                })
+            self.state_received.emit(state, str(cursor), published_ns)
+            self.msleep(200)
 
     def shutdown(self):
         self.requestInterruption()
-        self.client.close()
 
 
 def force_probe_needed(last_probe_ns, now_ns, interval_ns):
@@ -357,11 +365,41 @@ class RuntimeQueryWorker(QThread):
     result = Signal(object)
     failed = Signal(object)
 
-    def __init__(self, pipe, parent=None):
+    def __init__(self, pipe, parent=None, *, get_history_context=None, get_runtime_root=None):
         super().__init__(parent)
-        self.view = RuntimeViewClient(pipe)
+        self.pipe = pipe
         self.account = RuntimeAccountClient(pipe)
+        self._get_history_context = get_history_context
+        self._get_runtime_root = get_runtime_root
         self.queue = Queue(maxsize=8)
+
+    def _resolve_history_target(self):
+        if callable(self._get_history_context):
+            ctx = self._get_history_context()
+            if isinstance(ctx, dict) and ctx.get('history_path') and ctx.get('account_key'):
+                return Path(ctx['history_path']), str(ctx['account_key'])
+        inst = read_runtime_instance()
+        if isinstance(inst, dict) and inst.get('pipe') == self.pipe:
+            rt_root = inst.get('runtime_root')
+            account_key = inst.get('account_key')
+            if isinstance(rt_root, str) and rt_root and isinstance(account_key, str) and account_key:
+                from online_trader.runtime.portable_config import PortableAccountStore
+
+                store = PortableAccountStore(Path(rt_root))
+                row = next((a for a in store.read()['accounts'] if a['account_key'] == account_key), None)
+                if row is not None:
+                    return store.history_path(row), account_key
+        raise TraderError('E_STORAGE', 'Cannot resolve local account-history.db path')
+
+    def _resolve_root(self):
+        if callable(self._get_runtime_root):
+            root = self._get_runtime_root()
+            if root is not None:
+                return Path(root)
+        inst = read_runtime_instance()
+        if isinstance(inst, dict) and inst.get('pipe') == self.pipe and inst.get('runtime_root'):
+            return Path(inst['runtime_root'])
+        return None
 
     def enqueue(self, request):
         try:
@@ -381,9 +419,10 @@ class RuntimeQueryWorker(QThread):
                 if request['kind'] == 'account':
                     value = self.account.read()
                 elif request['kind'] == 'history':
-                    value = self.view.history_days(**request['parameters'])
+                    history_path, account_key = self._resolve_history_target()
+                    value = read_account_days(history_path, account_key, **request['parameters'])
                 elif request['kind'] == 'runtime-log':
-                    value = self.view.runtime_log(**request['parameters'])
+                    value = read_runtime_log_page(self._resolve_root(), **request['parameters'])
                 else:
                     raise TraderError('E_SCHEMA', 'Unknown Runtime query')
                 self.result.emit(request | {'value': value})
@@ -399,7 +438,6 @@ class RuntimeQueryWorker(QThread):
             self.queue.put_nowait(None)
         except Full:
             pass
-        self.view.close()
         self.account.close()
 
 
@@ -411,12 +449,17 @@ class RuntimeClientCoordinator(QObject):
     publication_observed = Signal(object)
     lifecycle_changed = Signal(object)
 
-    def __init__(self, pipe, store, parent=None):
+    def __init__(self, pipe, store, parent=None, *, get_history_context=None, get_runtime_root=None):
         super().__init__(parent)
         self.pipe, self.store = pipe, store
         self.subscription = RuntimeSubscriptionWorker(pipe, self)
         self.commands = RuntimeCommandWorker(pipe, self)
-        self.queries = RuntimeQueryWorker(pipe, self)
+        self.queries = RuntimeQueryWorker(
+            pipe,
+            self,
+            get_history_context=get_history_context,
+            get_runtime_root=get_runtime_root,
+        )
         self.subscription.state_received.connect(store.apply)
         self.subscription.publication_observed.connect(self.publication_observed)
         self.subscription.connection_changed.connect(store.set_connection)

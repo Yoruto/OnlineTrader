@@ -17,7 +17,7 @@ from online_trader.errors import TraderError
 from online_trader.runtime.executable import bundled_cli
 from online_trader.runtime.portable_config import PortableAccountStore
 from online_trader.runtime.instance_registry import read_runtime_instance
-from online_trader.transport.runtime_view import RuntimeViewClient
+from online_trader.transport.workbench_snapshot import read_workbench_publication
 
 
 EXISTING_RUNTIME = 'EXISTING_RUNTIME'
@@ -91,22 +91,16 @@ def _cli_command():
 
 
 def _probe(pipe, expected_account_key):
-    try:
-        value = RuntimeViewClient(pipe).read()
-    except (OSError, TraderError) as error:
-        code = getattr(error, 'code', 'E_PIPE')
-        if code not in _CONNECTION_ERRORS:
-            raise
+    pub = read_workbench_publication(pipe, expected_account_key)
+    if pub is None:
         return None
-    if value.get('kind') == 'UNAVAILABLE':
-        return None
-    try:
-        account_key = value['body']['view']['account_key']
-    except (KeyError, TypeError):
-        raise TraderError('E_RUNTIME_VIEW', 'Runtime did not provide an attributable account baseline') from None
-    if value.get('kind') != 'BASELINE' or account_key != expected_account_key:
+    view = pub.get('view')
+    if not isinstance(view, dict):
+        raise TraderError('E_RUNTIME_VIEW', 'Runtime did not provide an attributable account baseline')
+    account_key = view.get('account_key')
+    if account_key != expected_account_key:
         raise TraderError('E_SCOPE', 'Runtime baseline belongs to a different account')
-    return value
+    return {'kind': 'BASELINE', 'body': {'base': pub['base'], 'view': view, 'metadata': pub['metadata']}}
 
 
 def _discover_runtime():
@@ -290,6 +284,9 @@ def _startup_record(run_directory):
 
 
 def _launch_owner(runtime_root, mode, account=None):
+    # Do not pin the first Workbench PID: Workbench may close and re-attach with a new PID,
+    # and same-user ops CLI commands must remain reachable. Windows Named Pipe owner_sid ACL
+    # + account/boot/revision/whitelist checks guard the local boundary.
     command = [*_cli_command(), 'runtime', 'run', '--root', str(runtime_root), '--mode', mode,
                '--desktop-bootstrap']
     if account is not None:

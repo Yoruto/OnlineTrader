@@ -191,7 +191,7 @@ class RuntimeShutdownProofTests(unittest.TestCase):
             with (
                 patch('online_trader.runtime.shutdown.matching_runtime_instance', return_value={'pid': 1234, 'pipe': r'\\.\pipe\test'}),
                 patch('online_trader.runtime.shutdown.RuntimeWorkbenchClient', FakeWorkbenchClient),
-                patch('online_trader.runtime.shutdown.RuntimeViewClient', FakeViewClient),
+                patch('online_trader.runtime.shutdown._read_owner_view', side_effect=lambda pipe: FakeViewClient(pipe).read()),
                 patch('online_trader.runtime.shutdown.pid_alive', return_value=True),
                 patch('online_trader.runtime.shutdown.wait_pid_exit', return_value=False),
                 patch('online_trader.runtime.shutdown.runtime_owner_exists', return_value=True),

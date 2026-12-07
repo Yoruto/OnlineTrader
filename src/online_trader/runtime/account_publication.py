@@ -6,7 +6,7 @@ from threading import Event, Thread
 import time
 
 from online_trader.errors import TraderError
-from online_trader.runtime.processes import parent_pid
+from online_trader.runtime.processes import TrustedClientGuard
 from online_trader.transport.named_pipe import PipeListener
 from online_trader.transport.runtime_account import AccountObservation, TABLES, account_pages, validate_wire
 
@@ -17,6 +17,7 @@ _LOGGER = logging.getLogger(__name__)
 class AccountPublication:
     def __init__(self, pipe, account_key, trusted_client_pid):
         self._trusted_client_pid = trusted_client_pid
+        self._trusted_guard = TrustedClientGuard(trusted_client_pid)
         self._sample = None
         self._processed = None
         self._material = None
@@ -110,8 +111,7 @@ class AccountPublication:
         while not self._stop.is_set():
             try:
                 with self._listener.accept(timeout=.2) as connection:
-                    allowed = self._trusted_client_pid() if callable(self._trusted_client_pid) else self._trusted_client_pid
-                    if allowed <= 0 or (connection.peer_pid != allowed and parent_pid(connection.peer_pid) != allowed):
+                    if not self._trusted_guard.allows(connection.peer_pid):
                         continue
                     request = connection.recv(timeout=.25)
                     if request['kind'] != 'read':

@@ -482,28 +482,20 @@ class WorkbenchLifecycleIsolationTests(unittest.TestCase):
             }
             baseline_cursor = {'generation': 'g1', 'sequence': '1', 'digest': content_hash(baseline_body)}
 
-            class FakeViewClient:
-                def __init__(self, _pipe):
-                    self.closed = False
-
-                def subscribe(self, _cursor=None):
-                    nonlocal subscribe_calls
-                    with state_lock:
-                        subscribe_calls += 1
-                        call_no = subscribe_calls
-                    if call_no == 1:
-                        yield {
-                            'kind': 'BASELINE',
-                            'cursor': baseline_cursor,
-                            'published_ns': str(time.monotonic_ns()),
-                            'body': baseline_body,
-                        }
-                        phase['owner_alive'] = False
-                        raise OSError('named pipe broken')
-                    raise AssertionError('Worker must not retry dead pipe after OWNER_CRASHED')
-
-                def close(self):
-                    self.closed = True
+            def fake_read_pub(_pipe, _acct, *, known_published_ns=None):
+                nonlocal subscribe_calls
+                with state_lock:
+                    subscribe_calls += 1
+                    call_no = subscribe_calls
+                if call_no == 1:
+                    phase['owner_alive'] = False
+                    return {
+                        'base': baseline_body['base'],
+                        'view': baseline_body['view'],
+                        'published_ns': time.monotonic_ns(),
+                        'metadata': {'kernel_boot_id': 'boot-1', 'received_at_utc': '2026-11-18T01:00:00Z'},
+                    }
+                return None
 
             def fake_owner_exists():
                 return phase['owner_alive']
@@ -515,7 +507,7 @@ class WorkbenchLifecycleIsolationTests(unittest.TestCase):
             conn_states = []
 
             with (
-                patch('online_trader.desktop.runtime_client.client.RuntimeViewClient', FakeViewClient),
+                patch('online_trader.desktop.runtime_client.client.read_workbench_publication', side_effect=fake_read_pub),
                 patch('online_trader.desktop.runtime_client.client.runtime_owner_exists', side_effect=fake_owner_exists),
                 patch('online_trader.desktop.runtime_client.client.read_runtime_instance', side_effect=fake_read_instance),
             ):
@@ -532,7 +524,8 @@ class WorkbenchLifecycleIsolationTests(unittest.TestCase):
                 worker.start()
                 self.assertTrue(crashed_emitted.wait(5), f'verdicts={verdicts}')
                 time.sleep(0.3)
-                self.assertEqual(subscribe_calls, 1)
+                # 1st call returns baseline, 2nd call returns None -> detects OWNER_CRASHED and stops polling dead pipe.
+                self.assertEqual(subscribe_calls, 2)
 
                 phase['new_instance'] = {
                     'schema_version': 'RUNTIME_INSTANCE/1',
@@ -574,28 +567,23 @@ class WorkbenchLifecycleIsolationTests(unittest.TestCase):
             }
             baseline_cursor = {'generation': 'g1', 'sequence': '1', 'digest': content_hash(baseline_body)}
 
-            class FakeViewClient:
-                def __init__(self, _pipe):
-                    self.stop_event = threading.Event()
+            calls = {'n': 0}
 
-                def subscribe(self, _cursor=None):
-                    yield {
-                        'kind': 'BASELINE',
-                        'cursor': baseline_cursor,
-                        'published_ns': str(time.monotonic_ns()),
-                        'body': baseline_body,
+            def fake_read_pub2(_pipe, _acct, *, known_published_ns=None):
+                calls['n'] += 1
+                if calls['n'] == 1:
+                    return {
+                        'base': baseline_body['base'],
+                        'view': baseline_body['view'],
+                        'published_ns': time.monotonic_ns(),
+                        'metadata': {'kernel_boot_id': 'boot-NEW', 'received_at_utc': '2026-11-18T01:00:00Z'},
                     }
-                    yield {'kind': 'UNAVAILABLE'}
-                    self.stop_event.wait(5)
-                    raise OSError('closed')
-
-                def close(self):
-                    self.stop_event.set()
+                return None
 
             verdicts = []
             got_unresponsive = threading.Event()
             with (
-                patch('online_trader.desktop.runtime_client.client.RuntimeViewClient', FakeViewClient),
+                patch('online_trader.desktop.runtime_client.client.read_workbench_publication', side_effect=fake_read_pub2),
                 patch('online_trader.desktop.runtime_client.client.runtime_owner_exists', return_value=True),
                 patch('online_trader.desktop.runtime_client.client.read_runtime_instance', return_value=None),
             ):

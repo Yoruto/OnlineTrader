@@ -358,6 +358,7 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
         server = ControlServer(
             owner, pipe, trusted_client_pid=trusted_control_pid,
             diagnostic_sink=diagnostic_sink,
+            direct_workbench=True,
         )
         if pending_repo is not None and pending_state['state'] != 'NONE':
             try:

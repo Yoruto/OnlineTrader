@@ -535,6 +535,10 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 receipt = {'type': kind, 'input_id': identity, 'configuration_id': self._scope['configuration_id'],
                            'state_before_digest': before, 'state_after_digest': after,
                            'decisions': decisions, 'effects': effects}
+                if kind == 'COMMAND':
+                    op = source.get('operation') or source.get('action')
+                    if isinstance(op, str) and op:
+                        receipt['operation'] = op
                 if kind == 'ROUND':
                     receipt['evaluated_at'] = source['wall_time']
                     if 'trading_day' in source:

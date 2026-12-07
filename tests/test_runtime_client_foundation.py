@@ -254,17 +254,37 @@ class CoordinatorShutdownGateTests(unittest.TestCase):
         BlockingCommandClient.instances.clear()
         BlockingViewClient.instances.clear()
         BlockingAccountClient.instances.clear()
+        self.sub_started = threading.Event()
+        self.sub_unblock = threading.Event()
+        self.history_started = threading.Event()
+        self.history_unblock = threading.Event()
+
+        def _fake_pub(*_args, **_kwargs):
+            self.sub_started.set()
+            self.sub_unblock.wait(0.05)
+            return None
+
+        def _fake_history(*_args, **_kwargs):
+            self.history_started.set()
+            self.history_unblock.wait(0.05)
+            return {'account_key': 'DEV:a', 'records': [], 'coverage': [], 'sync_status': {}, 'next_cursor': None}
+
         self.patches = (
             patch('online_trader.desktop.runtime_client.client.RuntimeWorkbenchClient', BlockingCommandClient),
-            patch('online_trader.desktop.runtime_client.client.RuntimeViewClient', BlockingViewClient),
+            patch('online_trader.desktop.runtime_client.client.read_workbench_publication', side_effect=_fake_pub),
             patch('online_trader.desktop.runtime_client.client.RuntimeAccountClient', BlockingAccountClient),
+            patch('online_trader.desktop.runtime_client.client.read_account_days', side_effect=_fake_history),
         )
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
 
     def _coordinator(self):
-        result = RuntimeClientCoordinator('Runtime.Client.Gate', ClientStateStore())
+        result = RuntimeClientCoordinator(
+            'Runtime.Client.Gate',
+            ClientStateStore(),
+            get_history_context=lambda: {'history_path': 'dummy.db', 'account_key': 'DEV:a'},
+        )
         self.addCleanup(result.close)
         return result
 
@@ -282,7 +302,7 @@ class CoordinatorShutdownGateTests(unittest.TestCase):
             'request_id': 'request-close-command', 'action': 'receipt',
             'body': {'command_id': 'command-close-1'},
         })
-        self.assertTrue(BlockingViewClient.instances[0].subscription_started.wait(2))
+        self.assertTrue(self.sub_started.wait(2))
         self.assertTrue(BlockingCommandClient.instances[0].started.wait(2))
 
         started = time.monotonic()
@@ -301,13 +321,11 @@ class CoordinatorShutdownGateTests(unittest.TestCase):
             'request_id': 'request-close-history', 'kind': 'history',
             'parameters': {'from_day': '2026-11-18', 'to_day': '2026-11-19'},
         })
-        query_client = BlockingViewClient.instances[1]
-        self.assertTrue(query_client.query_started.wait(2))
+        self.assertTrue(self.history_started.wait(2))
 
         coordinator.close()
 
         self._assert_stopped(coordinator)
-        self.assertTrue(query_client.closed.is_set())
 
     def test_close_does_not_send_requests_queued_behind_blocked_command(self):
         """T-09: closing the client cannot emit an extra queued business action."""

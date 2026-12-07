@@ -24,7 +24,6 @@ from online_trader.dsv_runtime.runner import DsvSession
 from online_trader.dsv_runtime.standalone_owner import StandaloneDsvOwner
 from online_trader.runtime.control_server import ControlServer
 from online_trader.runtime.session_storage import RuntimeSessionStorage
-from online_trader.runtime.view_process import ViewProcess
 from qa.target_owner.offline_runtime import DAY, profile
 from qa.target_owner.process_runtime import (
     OwnerProcessError,
@@ -121,12 +120,8 @@ def _desktop_host_main(
             owner.on_parameters_saved = on_save
             owner.on_parameters_restore = on_restore
 
-            view_process = ViewProcess(pipe_name, account, runtime_root, storage.ledger, history_path)
             try:
-                view_deadline = time.monotonic() + 5.0
-                while view_process.trusted_pid() <= 0 and time.monotonic() < view_deadline:
-                    time.sleep(0.05)
-                server = ControlServer(owner, pipe_name, trusted_client_pid=view_process.trusted_pid)
+                server = ControlServer(owner, pipe_name, trusted_client_pid=None, direct_workbench=True)
                 last_input_sequence = 0
                 seen_frame_ids: set[str] = set()
                 ready_sent = False
@@ -148,7 +143,7 @@ def _desktop_host_main(
                             product_pipe=pipe_name,
                             journal_scope="TEMPORARY_CURRENT_BOOT",
                             entry_authority="DISARMED",
-                            view_pid=view_process.trusted_pid(),
+                            view_pid=None,
                         )
                         ready_sent = True
                     while control.poll(0):
@@ -232,7 +227,7 @@ def _desktop_host_main(
                 finally:
                     owner.close()
             finally:
-                view_process.close()
+                pass
 
         emit(
             "OWNER_STOPPED",

@@ -146,7 +146,7 @@ def create_report_request(
     clean_shutdown: bool,
     runtime_process_instance_id: str | None,
     trigger_key: str | None = None,
-    runtime_view_expected: bool = True,
+    runtime_view_expected: bool = False,
     workbench_expected: bool = False,
 ) -> Path:
     diagnostics = Path(runtime_root).resolve() / "diagnostics"

@@ -202,10 +202,20 @@ def read_observation(pipe, *, account_key=None, previous=None, _client=None):
 
 
 class RuntimeAccountClient(CancellablePipeClient):
-    def __init__(self, pipe, *, expected_account_key=None):
+    """Direct reader for Owner's AccountPublication (``.account-source``)."""
+
+    def __init__(self, pipe, *, expected_account_key=None, source_suffix='.account-source'):
         super().__init__()
-        self.pipe = pipe + '.account'
+        self.pipe = pipe + source_suffix
         self.expected_account_key = expected_account_key
+        self._previous = None
 
     def read(self):
-        return read_observation(self.pipe, account_key=self.expected_account_key, _client=self).record()
+        obs = read_observation(
+            self.pipe,
+            account_key=self.expected_account_key,
+            previous=self._previous,
+            _client=self,
+        )
+        self._previous = obs
+        return obs.record()
