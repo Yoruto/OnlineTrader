@@ -3,14 +3,16 @@
 Broker fills remain authoritative. Only orders explicitly recorded by this local
 instance on the current trading day are recognized as local manual origins via
 exact native order ID match; anything unproven is treated as non-manual.
-In-memory registration happens first; SQLite persistence is best-effort and
-never blocks trading.
+In-memory registration happens first; SQLite uses WAL + synchronous=NORMAL with
+lightweight corrupt-file rename-aside self-recovery so persistence never blocks
+trading or leaves the user in an unrecoverable dead-end.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import closing
+from datetime import datetime, timezone
 from hashlib import sha256
 import logging
 import os
@@ -18,6 +20,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import time
+from uuid import uuid4
 
 _LOGGER = logging.getLogger(__name__)
 _WARN_INTERVAL_SECONDS = 60.0
@@ -31,8 +34,27 @@ _CREATE_TABLE_SQL = (
 )
 
 
+def _is_corruption_error(error: sqlite3.Error) -> bool:
+    code = getattr(error, 'sqlite_errorcode', None)
+    corrupt_codes = {
+        c for c in (
+            getattr(sqlite3, 'SQLITE_CORRUPT', None),
+            getattr(sqlite3, 'SQLITE_NOTADB', None),
+            getattr(sqlite3, 'SQLITE_FORMAT', None),
+        )
+        if c is not None
+    }
+    if code in corrupt_codes:
+        return True
+    text = str(error).lower()
+    return isinstance(error, sqlite3.DatabaseError) and any(
+        token in text
+        for token in ('file is not a database', 'not a database', 'malformed', 'corrupt', 'no such table', 'no such column')
+    )
+
+
 class ManualOrderOrigins:
-    """Keep one lightweight SQLite table for same-day exact-ID manual order provenance."""
+    """Keep one lightweight WAL SQLite table for same-day exact-ID manual order provenance."""
 
     def __init__(self, account_key: str, provider: str):
         self.scope = (account_key, provider)
@@ -66,6 +88,21 @@ class ManualOrderOrigins:
         suffix = sha256(machine_id.encode('utf-8')).hexdigest()[:24]
         return Path(base) / 'OnlineTrader' / f'manual-origins-v1-{suffix}.db'
 
+    @staticmethod
+    def _quarantine_corrupt(path: Path) -> None:
+        """Move a corrupted SQLite file (and sidecars) aside so future writes self-recover."""
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+        quarantine = path.with_name(f'{path.name}.corrupt.{stamp}.{uuid4().hex[:8]}')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(path, quarantine)
+        for suffix in ('-wal', '-shm', '-journal'):
+            sidecar = path.with_name(path.name + suffix)
+            if sidecar.exists():
+                try:
+                    os.replace(sidecar, path.with_name(f'{quarantine.name}{suffix}'))
+                except OSError:
+                    continue
+
     def orders(self, day: str) -> dict[str, tuple[str, str, str, str]]:
         """Load prior-boot records for ``day`` at most once per trading day; never flip attribution mid-boot."""
         if day == self._loaded_day:
@@ -89,8 +126,15 @@ class ManualOrderOrigins:
                 )
                 for key, contract, direction, offset, origin in rows:
                     self._orders[key] = (contract, direction, offset, origin)
-        except (sqlite3.Error, OSError) as error:
+        except sqlite3.Error as error:
             self._warn_throttled('Manual origins read degraded for %s (non-blocking): %s', day, error)
+            if _is_corruption_error(error):
+                try:
+                    self._quarantine_corrupt(path)
+                except OSError as move_err:
+                    self._warn_throttled('Manual origins corrupt file quarantine failed: %s', move_err)
+        except OSError as error:
+            self._warn_throttled('Manual origins read OS error for %s (non-blocking): %s', day, error)
         return self._orders
 
     def match_orders(self, day: str, orders: Mapping) -> dict[str, tuple[str, str, str, str]]:
@@ -132,18 +176,36 @@ class ManualOrderOrigins:
         self.path = path
         if path is None:
             return
-        try:
+
+        def _write_once() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            with closing(sqlite3.connect(path, timeout=0.05)) as conn, conn:
-                conn.execute(_CREATE_TABLE_SQL)
-                # Retain only current trading day for this account/provider.
-                conn.execute(
-                    'DELETE FROM order_origins WHERE account=? AND provider=? AND day<?',
-                    (*self.scope, day),
-                )
-                conn.execute(
-                    'INSERT OR REPLACE INTO order_origins VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)',
-                    (*self.scope, day, order_id, contract, direction, offset, origin),
-                )
-        except (sqlite3.Error, OSError) as error:
+            with closing(sqlite3.connect(path, timeout=0.5)) as conn:
+                conn.execute('PRAGMA busy_timeout=500')
+                conn.execute('PRAGMA journal_mode=WAL')
+                conn.execute('PRAGMA synchronous=NORMAL')
+                with conn:
+                    conn.execute(_CREATE_TABLE_SQL)
+                    # Retain only current trading day for this account/provider.
+                    conn.execute(
+                        'DELETE FROM order_origins WHERE account=? AND provider=? AND day<?',
+                        (*self.scope, day),
+                    )
+                    conn.execute(
+                        'INSERT OR REPLACE INTO order_origins VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)',
+                        (*self.scope, day, order_id, contract, direction, offset, origin),
+                    )
+
+        try:
+            _write_once()
+        except sqlite3.Error as error:
+            if _is_corruption_error(error) and path.is_file():
+                try:
+                    self._quarantine_corrupt(path)
+                    _write_once()
+                    return
+                except (OSError, sqlite3.Error) as recover_error:
+                    self._warn_throttled('Manual origins recovery write failed (non-blocking): %s', recover_error)
+                    return
             self._warn_throttled('Manual origins write failed (non-blocking): %s', error)
+        except OSError as error:
+            self._warn_throttled('Manual origins OS write error (non-blocking): %s', error)

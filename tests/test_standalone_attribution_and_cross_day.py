@@ -363,16 +363,17 @@ class ManualOriginNonBlockingTests(unittest.TestCase):
             self.assertEqual(store_day2.orders(DAY_1), {})
             self.assertIn('ord-m2', store_day2.orders(DAY_2))
 
-            # Corrupt DB file -> no quarantine/rebuild, no exception, in-memory evidence still works.
+            # Corrupt DB file -> auto-quarantines corrupt file and self-recovers on next write without raising.
             db_file.write_bytes(b'NOT-A-SQLITE-HEADER')
             store3 = ManualOrderOrigins('DEV:a1', 'OFFLINE')
             self.assertEqual(store3.orders(DAY_2), {})
-            self.assertEqual(list(root.glob('manual-origins-test.db.corrupt.*')), [])
+            self.assertTrue(list(root.glob('manual-origins-test.db.corrupt.*')))
             store3.record(
                 day=DAY_2, order_id='ord-m3', contract='SHFE.rb2701',
                 direction='BUY', offset='OPEN', origin='MANUAL_OPEN',
             )
-            self.assertIn('ord-m3', store3.orders(DAY_2))
+            store4 = ManualOrderOrigins('DEV:a1', 'OFFLINE')
+            self.assertIn('ord-m3', store4.orders(DAY_2))
 
     def test_load_once_per_day_never_flips_attribution_mid_boot(self) -> None:
         root = self._temp_root()
