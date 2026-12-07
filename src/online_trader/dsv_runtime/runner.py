@@ -774,6 +774,20 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         old_day = state['trading_day']
         if day < old_day:
             if standalone_mode:
+                journal = getattr(self, '_journal', None)
+                if journal is not None:
+                    journal.event('TRADING_DAY_REGRESSION_IGNORED', {
+                        'observed_trading_day': day,
+                        'current_trading_day': old_day,
+                    })
+                self._diag().emit(
+                    'TRADING_DAY_REGRESSION_IGNORED',
+                    level=logging.WARNING,
+                    component='RUNTIME',
+                    priority='NORMAL',
+                    observed_trading_day=day,
+                    current_trading_day=old_day,
+                )
                 day = old_day
             else:
                 raise TraderError('E_DSV_SCOPE', 'Observed cabinet day cannot move backward')

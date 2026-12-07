@@ -50,9 +50,9 @@ Standalone 通过 `manual_inventory.py` 与 `dsv_storage/manual_origins.py` 将�
 ## 3. 日内交易边界、Plan B 启动推算与跨交易日处理
 
 1. **日内定位与权威交易日**：现阶段仅支持日内交易，不延续上一交易日策略持仓与旧报单意图。交易日由权威交易日历与柜台事实确定，不以自然日 00:00 切分；同交易日凌晨重启不执行跨日清仓，也不重置当日成交次数与止损统计。
-2. **跨交易日换日与零自动操作原则（`runner_protection.py` / `controller_reconciliation.py`）**：
-   - 连续运行进入新交易日时，`_roll_day()` 对柜台完整快照中已不存在的上一交易日未决本机子单记录显式本地交易日过期事实（`cross_day_local_expiry`，记录 `CROSS_DAY_ORDER_AUTO_EXPIRED`），保留原始 `send_state`/`broker_state`/`native_id`/`filled_qty` 绝不伪造 `DEFINITELY_NOT_SENT`；若迟到真实 `ORDER`/`TRADE` 到达则自动重新绑定；
-   - 重置上一交易日策略持仓记录并将 `auth_mode` 重置为 `NOT_STARTED`（`running=False`）；在用户显式点击启动策略前**不执行任何自动平仓或自动撤单**；用户点击启动后由统一收敛（`plan_convergence`）一并清理隔夜昨仓与非策略挂单。
+2. **跨交易日换日与零自动操作原则（`runner_protection.py` / `controller_reconciliation.py`，完整规范见 [day-rollover.md](day-rollover.md)）**：
+   - 连续运行进入新交易日时，仅在 `synchronized=True` 且 `broker_order_snapshot_complete=True` 后，`_expire_prior_day_local_orders()` 对柜台快照中已不存在的上一交易日未决本机子单记录显式本地交易日过期事实（`cross_day_local_expiry`，记录 `CROSS_DAY_ORDER_AUTO_EXPIRED`），保留原始 `send_state`/`broker_state`/`native_id`/`filled_qty` 绝不伪造 `DEFINITELY_NOT_SENT`；若柜台仍返回 `ALIVE` 则继续保留占量，遇到 `day < old_day` 倒退则忽略并记录 `TRADING_DAY_REGRESSION_IGNORED`；
+   - 重置上一交易日策略持仓记录、到期天数缓存与日内冷却计时器，并将 `auth_mode` 重置为 `NOT_STARTED`（`running=False`）；历史交易日迟到成交仅记账（`PRIOR_DAY_LATE_TRADE_RECORDED`）绝不恢复旧策略周期；在用户显式点击启动策略前**不执行任何自动平仓或自动撤单**；用户点击启动后由统一收敛（`plan_convergence`）一并清理隔夜昨仓与非策略挂单。
    - 已移除独立 `cross_day_cleanup` 自动平仓状态机、跨日人工处置按钮、确认弹窗与 `RESOLVE_CROSS_DAY_ORDERS` 命令入口。
 3. **Plan B 启动推算（`startup_inference.py` / `runner_preview.py`）**：
    - 通过唯一权威交易日历（`gateway/native_days.py`）与日历驱动覆盖的分钟 K 线（`sdk_adapter.py` 动态订阅当日完整跨度，移除 400 根截断）对配置合约做启动推算：

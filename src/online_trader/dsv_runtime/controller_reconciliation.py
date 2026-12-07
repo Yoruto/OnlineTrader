@@ -451,7 +451,7 @@ class ControllerReconciliationMixin:
             return
         was_within_terminal = order['terminal_confirmed'] and order['filled_qty'] + qty <= limit
         if position is None or position['id'] != order['position_id'] or order['filled_qty'] + qty > limit:
-            position = self._recover_late_trade(state, row, order, qty)
+            position = self._recover_late_trade(state, row, order, qty, fill_day=fill_day)
             if position is None:
                 order['filled_qty'] += qty
                 self.journal.event('NATIVE_TRADE', fact)
@@ -597,7 +597,25 @@ class ControllerReconciliationMixin:
             record['source_time_ns'] = fact['source_time_ns']
         position['fills'].append(record)
 
-    def _recover_late_trade(self, state, row, order, qty):
+    def _recover_late_trade(self, state, row, order, qty, *, fill_day=None):
+        current_day = state.get('trading_day')
+        order_day = order.get('native_trading_day')
+        is_prior_day = isinstance(current_day, str) and (
+            (isinstance(order_day, str) and order_day < current_day)
+            or (isinstance(fill_day, str) and fill_day < current_day)
+        )
+        if is_prior_day:
+            self.journal.event('PRIOR_DAY_LATE_TRADE_RECORDED', {
+                'child_order_id': order['child_order_id'],
+                'position_id': order['position_id'],
+                'contract_id': order['contract_id'],
+                'order_trading_day': order_day,
+                'fill_trading_day': fill_day,
+                'current_trading_day': current_day,
+                'new_fill_qty': order['filled_qty'] + qty,
+                'retired_position_restored': False,
+            })
+            return None
         position = row['position']
         had_local_expiry = isinstance(order.get('local_ttl_expiry'), dict) or isinstance(
             order.get('cross_day_local_expiry'), dict

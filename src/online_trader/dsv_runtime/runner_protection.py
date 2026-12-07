@@ -205,10 +205,11 @@ class RunnerProtectionMixin:
             history = row.get('stop_days', [])
             month = row.get('month_stop')
             reviews = {}
-            if 'expiry_days_checked' in row:
-                reviews['expiry_days_checked'] = row['expiry_days_checked']
-            if cooldown := row.get('timers', {}).get('stop_cooldown'):
-                reviews['timers'] = {'stop_cooldown': cooldown}
+            if not is_standalone:
+                if 'expiry_days_checked' in row:
+                    reviews['expiry_days_checked'] = row['expiry_days_checked']
+                if cooldown := row.get('timers', {}).get('stop_cooldown'):
+                    reviews['timers'] = {'stop_cooldown': cooldown}
             prev_rec = recovery.get(contract) if isinstance(recovery, dict) else None
             if isinstance(prev_rec, dict) and active_startup_disposals(prev_rec, 'MANUAL_CLOSE'):
                 if journal is not None:
