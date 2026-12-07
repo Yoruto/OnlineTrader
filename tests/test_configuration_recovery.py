@@ -294,7 +294,6 @@ class ConfigurationRecoveryTests(unittest.TestCase):
                         patch('online_trader.runtime.target_owner_startup.strategy_port',
                               return_value=SimpleNamespace(connect=lambda *_a: conn)),
                         patch('online_trader.runtime.target_owner_startup.ControlServer', FakeServer),
-                        patch('online_trader.runtime.target_owner_startup.BrokerHistoryWriter', side_effect=OSError('no hist')),
                         patch('online_trader.runtime.target_owner_startup.attach_order_blocking_log',
                               return_value=nullcontext()),
                     ):

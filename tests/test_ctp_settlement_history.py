@@ -217,7 +217,7 @@ class SimNowCtpHistorySyncIntegrationTests(unittest.TestCase):
             try:
                 source = SimNowCtpHistorySource(
                     credential_source=cred_path,
-                    trading_days_calendar=('2026-03-30', '2026-03-31', '2026-04-01'),
+                    trading_days_calendar=('2026-03-30', '2026-03-31', '2026-04-01', '2026-04-02'),
                     known_contracts=('SHFE.ag2606',),
                     fetcher=fake_fetcher,
                 )
@@ -229,8 +229,8 @@ class SimNowCtpHistorySyncIntegrationTests(unittest.TestCase):
                 )
                 try:
                     started, reason = worker.request_startup_sync(
-                        '2026-04-01',
-                        ('2026-03-30', '2026-03-31', '2026-04-01'),
+                        '2026-04-02',
+                        ('2026-03-30', '2026-03-31', '2026-04-01', '2026-04-02'),
                         count=5,
                     )
                     self.assertTrue(started, reason)
@@ -238,7 +238,7 @@ class SimNowCtpHistorySyncIntegrationTests(unittest.TestCase):
                     while worker.running and time.monotonic() < deadline:
                         time.sleep(0.02)
                     self.assertFalse(worker.running)
-                    # Second run must invoke fetcher again because cache clears after FUNDS.
+                    # Second run must invoke fetcher again because no cross-batch cache is kept.
                     started2, reason2 = worker.request_range_sync('2026-04-01', '2026-04-01')
                     self.assertTrue(started2, reason2)
                     deadline = time.monotonic() + 5.0
@@ -250,7 +250,7 @@ class SimNowCtpHistorySyncIntegrationTests(unittest.TestCase):
             finally:
                 writer.close()
 
-            # Exactly 1 fetch per sync run (not 3 per sync run).
+            # Exactly 1 fetch per sync run (not 3 per sync run), and current trading day 2026-04-02 is excluded.
             self.assertEqual(len(calls), 2)
             self.assertEqual(calls[0]['user_id'], '219850')
             self.assertEqual(calls[0]['trading_days'], ['2026-03-30', '2026-03-31', '2026-04-01'])
@@ -298,9 +298,10 @@ class SimNowCtpHistorySyncIntegrationTests(unittest.TestCase):
                     'error_code': None,
                 },
             )
-            st, rows, _ = empty_source.fetch_category(
-                'TRADES', account_key='acc', provider='TQ_SIMNOW', from_day='2026-04-01', to_day='2026-04-01'
+            empty_res = empty_source.fetch_days(
+                ['2026-04-01'], account_key='acc', provider='TQ_SIMNOW',
             )
+            st, rows, _ = empty_res['2026-04-01']['TRADES']
             self.assertEqual(st, 'COMPLETE_EMPTY')
             self.assertEqual(rows, [])
 
@@ -315,9 +316,10 @@ class SimNowCtpHistorySyncIntegrationTests(unittest.TestCase):
                     'error_code': 'E_CREDENTIALS',
                 },
             )
-            st, rows, reason = failed_source.fetch_category(
-                'FUNDS', account_key='acc', provider='TQ_SIMNOW', from_day='2026-04-01', to_day='2026-04-01'
+            failed_res = failed_source.fetch_days(
+                ['2026-04-01'], account_key='acc', provider='TQ_SIMNOW',
             )
+            st, rows, reason = failed_res['2026-04-01']['FUNDS']
             self.assertEqual(st, 'FAILED')
             self.assertEqual(rows, [])
             self.assertNotIn('super-secret-password', reason or '')
@@ -333,14 +335,16 @@ class SimNowCtpHistorySyncIntegrationTests(unittest.TestCase):
                     'error_code': 'E_DEPENDENCY',
                 },
             )
-            st, _, _ = dep_source.fetch_category(
-                'FUNDS', account_key='acc', provider='TQ_SIMNOW', from_day='2026-04-01', to_day='2026-04-01'
+            dep_res = dep_source.fetch_days(
+                ['2026-04-01'], account_key='acc', provider='TQ_SIMNOW',
             )
+            st, _, _ = dep_res['2026-04-01']['FUNDS']
             self.assertEqual(st, 'UNAVAILABLE')
 
-            st_kq, _, _ = empty_source.fetch_category(
-                'TRADES', account_key='acc', provider='TQKQ', from_day='2026-04-01', to_day='2026-04-01'
+            kq_res = empty_source.fetch_days(
+                ['2026-04-01'], account_key='acc', provider='TQKQ',
             )
+            st_kq, _, _ = kq_res['2026-04-01']['TRADES']
             self.assertEqual(st_kq, 'UNAVAILABLE')
 
     def test_subprocess_worker_handles_empty_days_without_network(self) -> None:

@@ -199,6 +199,7 @@ class WorkbenchLayout:
             notify=window.show_home_feedback,
             on_updated=self._history_updated,
             run_export=self.export_manager.submit,
+            get_sync_context=window.resolve_history_sync_context,
         )
         self.add_page(self.order_sections, '账号委托历史', self.account_history.build_orders)
         self.add_page(self.order_sections, '账号成交历史', self.account_history.build_trades)

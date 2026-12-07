@@ -474,7 +474,14 @@ class TargetOwnerRuntimeTests(unittest.TestCase):
             Path(self.temp.name) / 'history.db', before['account_key'], 'OFFLINE',
             on_error=errors.append)
         self.addCleanup(writer.close)
-        writer.offer({'malformed': True})
+        # Corrupt the DB path after open so the background write fails cleanly without affecting Owner.
+        writer.path.unlink()
+        writer.path.mkdir()
+        writer.submit_day_results(
+            '2026-11-08',
+            source_name='SIMNOW_CTP_SETTLEMENT',
+            results={'FUNDS': ('COMPLETE', [{'trading_day': '2026-11-08', 'balance': '100000'}], None)},
+        )
         deadline = time.monotonic() + 3
         while not errors and time.monotonic() < deadline:
             time.sleep(.01)
@@ -1493,8 +1500,6 @@ class TargetOwnerWorkbenchProjectionTests(unittest.TestCase):
                       return_value=SimpleNamespace(connect=lambda *_args: fake_connection)),
                 patch('online_trader.runtime.target_owner_startup.create_standalone_owner',
                       return_value=fake_owner),
-                patch('online_trader.runtime.target_owner_startup.BrokerHistoryWriter',
-                      return_value=SimpleNamespace(close=lambda: None, submit_history_batch=lambda *_a, **_kw: None)),
                 patch('online_trader.runtime.target_owner_startup.ControlServer', _FakeControlServer),
             ):
                 rc = run_target_owner(
@@ -1518,8 +1523,6 @@ class TargetOwnerWorkbenchProjectionTests(unittest.TestCase):
                       return_value=SimpleNamespace(connect=lambda *_args: fake_connection)),
                 patch('online_trader.runtime.target_owner_startup.create_standalone_owner',
                       return_value=fake_owner),
-                patch('online_trader.runtime.target_owner_startup.BrokerHistoryWriter',
-                      return_value=SimpleNamespace(close=lambda: None, submit_history_batch=lambda *_a, **_kw: None)),
                 patch('online_trader.runtime.target_owner_startup.ControlServer', _FakeControlServer),
             ):
                 rc_two = run_target_owner(

@@ -51,6 +51,49 @@ class WorkbenchSessionToolsCoordinator:
                 account_id = matched
         return store, account_id
 
+    def resolve_history_sync_context(self) -> dict[str, Any] | None:
+        """Resolve local history cache path, account provider, credentials, and authoritative calendar for Workbench sync."""
+        host = self._host
+        view = host.view
+        if not isinstance(view, Mapping):
+            return None
+        store, account_id = self.portable_store_and_account()
+        if store is None or not account_id:
+            return None
+        try:
+            row = store.account(account_id)
+            history_path = store.history_path(row)
+        except (TraderError, KeyError, OSError):
+            return None
+        provider = str(row.get('provider') or '')
+        account_key = str(row.get('account_key') or view.get('account_key') or '')
+        if not account_key:
+            return None
+        credentials: dict[str, Any] | None = None
+        if provider == 'TQ_SIMNOW':
+            try:
+                credentials = store.credential_reference(account_id).resolve()
+            except (TraderError, OSError):
+                packet = getattr(host.paired_launcher, 'packet', None)
+                if packet is not None and (Path(packet) / 'simnow-credentials.json').is_file():
+                    credentials = Path(packet) / 'simnow-credentials.json'
+        from online_trader.runtime.history_sync import load_authoritative_trading_days
+
+        run_dir = (view.get('configuration') or {}).get('run_directory')
+        trading_days = load_authoritative_trading_days(run_dir)
+        contracts = tuple(
+            sym.get('code') for sym in ((view.get('configuration') or {}).get('symbols') or ())
+            if isinstance(sym, Mapping) and isinstance(sym.get('code'), str)
+        )
+        return {
+            'history_path': Path(history_path),
+            'account_key': account_key,
+            'provider': provider,
+            'credentials': credentials,
+            'trading_days': trading_days,
+            'known_contracts': contracts,
+        }
+
     def read_account_login(self) -> str | None:
         host = self._host
         account = host.selected_account
