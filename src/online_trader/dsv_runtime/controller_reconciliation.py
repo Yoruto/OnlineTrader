@@ -435,12 +435,16 @@ class ControllerReconciliationMixin:
             return
         matching = position is not None and position['id'] == order['position_id']
         if order['effect'] == 'REDUCE' and (
-                not matching or not self._allocate_reduce(state, position, order, fact, fill_day)):
+                not matching
+                or position.get('reduce_reconciliation_required')
+                or not self._allocate_reduce(state, position, order, fact, fill_day)):
             order['filled_qty'] += qty
             if matching and position is not None:
-                self._reconcile_unallocated_reduce(state, position, order, fact, fill_day, qty)
-                position['consecutive_exit_rejections'] = 0
-                position.pop('exit_manual_takeover', None)
+                if self._reconcile_unallocated_reduce(state, position, order, fact, fill_day, qty):
+                    position['consecutive_exit_rejections'] = 0
+                    position.pop('exit_manual_takeover', None)
+            if order.get('terminal_conflict') and terminal(order):
+                order.pop('terminal_conflict')
             self.journal.event('NATIVE_TRADE', fact)
             self._emit_trade_fill(
                 order, native_id, trade_id, qty, fact['price'],
@@ -492,48 +496,170 @@ class ControllerReconciliationMixin:
         position['owned'] -= qty
         return True
 
-    def _reconcile_unallocated_reduce(self, state, position, order, fact, fill_day, qty):
-        """Keep position['owned'] and position['fills']/position_buckets() aligned on fallback REDUCE fills."""
-        old_owned = int(position.get('owned') or 0)
-        new_owned = max(0, old_owned - qty)
-        position['owned'] = new_owned
+    def _mark_reduce_reconciliation_required(
+        self,
+        position,
+        order,
+        fact,
+        qty: int,
+        *,
+        reason: str,
+        owned: int | None,
+        buckets_total: int | None,
+        detail: str | None = None,
+    ) -> None:
+        position['reduce_reconciliation_required'] = True
+        payload = {
+            'contract_id': order['contract_id'],
+            'position_id': position['id'],
+            'child_order_id': order['child_order_id'],
+            'native_order_id': fact.get('native_order_id'),
+            'native_trade_id': fact.get('native_trade_id'),
+            'quantity': qty,
+            'owned': owned,
+            'buckets_total': buckets_total,
+            'reason': reason,
+        }
+        if detail is not None:
+            payload['detail'] = detail
+        self.journal.event('REDUCE_ALLOCATION_RECONCILIATION_REQUIRED', payload)
+        self._diag().emit(
+            'REDUCE_ALLOCATION_RECONCILIATION_REQUIRED',
+            level=logging.WARNING,
+            component='EXECUTION',
+            priority='HIGH',
+            contract_id=order['contract_id'],
+            position_id=position['id'],
+            child_order_id=order['child_order_id'],
+            native_order_id=fact.get('native_order_id'),
+            native_trade_id=fact.get('native_trade_id'),
+            quantity=qty,
+            owned=owned,
+            buckets_total=buckets_total,
+            reason=reason,
+            detail=detail,
+        )
+
+    def _reconcile_unallocated_reduce(self, state, position, order, fact, fill_day, qty: int) -> bool:
+        """Atomically allocate a fallback REDUCE fill within actual fill qty and proved buckets.
+
+        Never fabricates synthetic fills beyond ``min(qty, old_owned)`` and never
+        partially mutates ``position['owned']`` vs ``position['fills']`` when the
+        prior internal ledger is inconsistent or ``position_buckets()`` fails.
+        """
+        del fill_day
+        raw_owned = position.get('owned')
+        if type(raw_owned) is not int or raw_owned < 0:
+            self._mark_reduce_reconciliation_required(
+                position,
+                order,
+                fact,
+                qty,
+                reason='INVALID_OWNED_LEDGER',
+                owned=raw_owned if type(raw_owned) is int else None,
+                buckets_total=None,
+            )
+            return False
+        old_owned = raw_owned
+        if position.get('reduce_reconciliation_required'):
+            self._mark_reduce_reconciliation_required(
+                position,
+                order,
+                fact,
+                qty,
+                reason='PRIOR_RECONCILIATION_REQUIRED',
+                owned=old_owned,
+                buckets_total=None,
+            )
+            return False
         contract = order['contract_id']
         try:
-            buckets = self.position_buckets(state, position, contract)
-        except TraderError:
-            return
-        total_bucket_qty = sum(buckets.values())
-        excess = total_bucket_qty - new_owned
-        if excess <= 0:
-            return
-        effective_day = state['trading_day']
+            old_buckets = self.position_buckets(state, position, contract)
+        except TraderError as error:
+            self._mark_reduce_reconciliation_required(
+                position,
+                order,
+                fact,
+                qty,
+                reason='POSITION_BUCKETS_ERROR',
+                owned=old_owned,
+                buckets_total=None,
+                detail=f'{error.code}:{error}',
+            )
+            return False
+        today_avail = old_buckets.get('today')
+        hist_avail = old_buckets.get('historical')
+        if (
+            type(today_avail) is not int
+            or type(hist_avail) is not int
+            or today_avail < 0
+            or hist_avail < 0
+        ):
+            self._mark_reduce_reconciliation_required(
+                position,
+                order,
+                fact,
+                qty,
+                reason='INVALID_POSITION_BUCKETS',
+                owned=old_owned,
+                buckets_total=None,
+            )
+            return False
+        old_buckets_total = today_avail + hist_avail
+        if old_buckets_total != old_owned:
+            self._mark_reduce_reconciliation_required(
+                position,
+                order,
+                fact,
+                qty,
+                reason='LEDGER_OWNED_BUCKET_MISMATCH',
+                owned=old_owned,
+                buckets_total=old_buckets_total,
+            )
+            return False
+
+        alloc_qty = min(qty, old_owned)
+        if alloc_qty <= 0:
+            return True
+
         separated = contract.split('.')[0] in {'SHFE', 'INE'}
-        base_key = [order['native_trading_day'], fact['native_order_id'], fact['native_trade_id']]
+        allocations: list[tuple[str, str, int]] = []
         if not separated:
-            deduct = min(excess, total_bucket_qty)
-            if deduct > 0:
-                self._position_fill(
-                    position,
-                    order | {'native_offset': 'CLOSE'},
-                    fact | {'quantity': deduct},
-                    effective_day,
-                    state_seq=state.get('sequence'),
-                    trade_key=base_key,
-                )
-            return
-        prefer_today = order.get('native_offset') in {'CLOSETODAY', 'CLOSE_TODAY'}
-        plan = (
-            (('today', 'CLOSETODAY'), ('historical', 'CLOSE'))
-            if prefer_today
-            else (('historical', 'CLOSE'), ('today', 'CLOSETODAY'))
-        )
-        remaining = excess
-        for bucket_name, offset_kind in plan:
-            avail = int(buckets.get(bucket_name) or 0)
-            take = min(remaining, avail)
-            if take <= 0:
-                continue
-            trade_key = base_key if take == excess else [*base_key, bucket_name]
+            allocations.append(('combined', 'CLOSE', alloc_qty))
+        else:
+            prefer_today = order.get('native_offset') in {'CLOSETODAY', 'CLOSE_TODAY'}
+            plan = (
+                (('today', 'CLOSETODAY', today_avail), ('historical', 'CLOSE', hist_avail))
+                if prefer_today
+                else (('historical', 'CLOSE', hist_avail), ('today', 'CLOSETODAY', today_avail))
+            )
+            remaining = alloc_qty
+            for bucket_name, offset_kind, avail in plan:
+                take = min(remaining, avail)
+                if take <= 0:
+                    continue
+                allocations.append((bucket_name, offset_kind, take))
+                remaining -= take
+                if remaining <= 0:
+                    break
+
+        if sum(take for _, _, take in allocations) != alloc_qty:
+            self._mark_reduce_reconciliation_required(
+                position,
+                order,
+                fact,
+                qty,
+                reason='INCOMPLETE_BUCKET_ALLOCATION',
+                owned=old_owned,
+                buckets_total=old_buckets_total,
+            )
+            return False
+
+        effective_day = state['trading_day']
+        base_key = [order['native_trading_day'], fact['native_order_id'], fact['native_trade_id']]
+        before_fill_count = len(position['fills'])
+        for bucket_name, offset_kind, take in allocations:
+            trade_key = base_key if len(allocations) == 1 else [*base_key, bucket_name]
             self._position_fill(
                 position,
                 order | {'native_offset': offset_kind},
@@ -542,9 +668,39 @@ class ControllerReconciliationMixin:
                 state_seq=state.get('sequence'),
                 trade_key=trade_key,
             )
-            remaining -= take
-            if remaining <= 0:
-                break
+
+        try:
+            new_buckets = self.position_buckets(state, position, contract)
+        except TraderError as error:
+            del position['fills'][before_fill_count:]
+            self._mark_reduce_reconciliation_required(
+                position,
+                order,
+                fact,
+                qty,
+                reason='POST_ALLOCATION_BUCKETS_ERROR',
+                owned=old_owned,
+                buckets_total=old_buckets_total,
+                detail=f'{error.code}:{error}',
+            )
+            return False
+
+        expected_owned = old_owned - alloc_qty
+        if sum(new_buckets.values()) != expected_owned:
+            del position['fills'][before_fill_count:]
+            self._mark_reduce_reconciliation_required(
+                position,
+                order,
+                fact,
+                qty,
+                reason='POST_ALLOCATION_MISMATCH',
+                owned=old_owned,
+                buckets_total=sum(new_buckets.values()),
+            )
+            return False
+
+        position['owned'] = expected_owned
+        return True
 
     @staticmethod
     def _position_fill(position, order, fact, fill_day, *, state_seq=None, trade_key=None):

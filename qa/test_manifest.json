@@ -2636,7 +2636,13 @@
         "StandaloneSubtractionContractsTests.test_open_only_broker_phase_rejection_never_closes_can_close_or_can_cancel",
         "StandaloneSubtractionContractsTests.test_reduce_ttl_expiry_holds_8s_when_manual_same_side_lots_exist",
         "StandaloneSubtractionContractsTests.test_runner_preview_external_stats_uses_per_contract_position_known",
+        "StandaloneSubtractionContractsTests.test_unallocated_reduce_buckets_greater_than_owned_never_fabricates_fills",
+        "StandaloneSubtractionContractsTests.test_unallocated_reduce_buckets_less_than_owned_no_partial_update",
+        "StandaloneSubtractionContractsTests.test_unallocated_reduce_duplicate_late_trade_deduplicated",
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_fill_keeps_owned_and_position_buckets_consistent",
+        "StandaloneSubtractionContractsTests.test_unallocated_reduce_offset_mismatch_reconciles_exact_fill_qty_and_combined_exchange",
+        "StandaloneSubtractionContractsTests.test_unallocated_reduce_over_owned_qty_never_goes_negative_or_allocates_excess",
+        "StandaloneSubtractionContractsTests.test_unallocated_reduce_position_buckets_error_is_atomic_and_blocks_auto_close",
         "StandaloneSubtractionContractsTests.test_unproved_same_side_inventory_adopts_and_tops_up_at_entry_point_without_flattening"
       ],
       "case_overrides": {}

@@ -255,9 +255,13 @@ class ExplicitOrderController(
         if market.get('standalone_external_model'):
             # Standalone non-blocking & binary principle: trust live broker positions directly;
             # never block opens/exits/repricing on internal-ledger mismatch or external orders.
+            if for_effect == 'REDUCE' and position.get('reduce_reconciliation_required'):
+                return 'POSITION_BUCKETS_INCONSISTENT'
             if for_effect == 'REDUCE' and position['owned'] and market[own] <= 0:
                 return f'OWN_QTY_UNDERCOVERED({position["owned"]}>{market[own]})'
             return None
+        if position.get('reduce_reconciliation_required'):
+            return 'POSITION_BUCKETS_INCONSISTENT'
         if market[own] != position['owned']:
             return f'OWN_QTY_MISMATCH({position["owned"]}!={market[own]})'
         if market[other]:
@@ -307,6 +311,8 @@ class ExplicitOrderController(
         side = position['direction'].lower()
         if market.get('position_known') is False:
             return [], 'POSITION_FACTS_UNAVAILABLE'
+        if position.get('reduce_reconciliation_required'):
+            return [], 'POSITION_BUCKETS_INCONSISTENT'
         if market.get('standalone_external_model'):
             total_qty = int(market.get(f'{side}_qty') or 0)
             today_raw = market.get(f'{side}_today')
@@ -374,7 +380,7 @@ class ExplicitOrderController(
                 historical_first_on_combined=True,
             )
         except TraderError as error:
-            if error.code in {'E_OWNERSHIP', 'E_FACT_BARRIER'}:
+            if error.code in {'E_OWNERSHIP', 'E_FACT_BARRIER', 'E_RISK'}:
                 return [], error.code
             raise
         budget = close_budget(
