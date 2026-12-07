@@ -263,7 +263,7 @@ class StartupInferencePlanBTests(unittest.TestCase):
         res = infer_startup_symbol_state(
             contract_id=CONTRACT, spec=spec, trade_settings=trade, trading_day=DAY,
             market=_market(long_today=0, long_his=5, last='1062'),
-            today_trades=[], minute_bars=[], has_prior_day_force_close=True,
+            today_trades=[], minute_bars=[],
             session_windows=_day_windows(),
         )
         self.assertEqual(res['verdict'], STARTUP_VERDICT_UNPROVED)
@@ -685,7 +685,6 @@ class StartupInferencePlanBTests(unittest.TestCase):
             market=_market(long_today=0, long_his=5, last='1062'),
             today_trades=[],
             minute_bars=[],
-            has_prior_day_force_close=False,
             session_windows=_day_windows(),
             evidence={
                 'snapshot_complete': True,
