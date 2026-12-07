@@ -595,7 +595,7 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
             finally:
                 session.close()
 
-    def test_unallocated_reduce_fill_keeps_owned_and_position_buckets_consistent(self) -> None:
+    def test_unallocated_reduce_fill_preserves_real_facts_and_routes_from_broker_snapshot(self) -> None:
         scope = {'account_key': 'DEV:p2-reduce-buckets', 'provider': 'OFFLINE', 'trading_day': DAY}
         state = initial_state(DAY, [CONTRACT])
         state['running'] = True
@@ -608,26 +608,36 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
             'children': [], 'fills': [], 'open_day': DAY, 'theory': '7800', 'stop': '20', 'profit': '40',
         }
         state['symbols'][CONTRACT]['position'] = pos
-        market = {
-            'contract_id': CONTRACT,
-            'tick': {
-                'native_time': f'{DAY}T01:05:00Z', 'last': '7800', 'bid1': '7799', 'ask1': '7800',
-                'tick_size': '1', 'lower_limit': '7300', 'upper_limit': '8300',
-            },
-        }
+        market = self._reduce_test_market(CONTRACT, long_qty=5, long_today=5, long_historical=0)
         with TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp) / 'j.sqlite', scope, state)
             try:
                 port = SimpleNamespace(send=lambda _e: None, cancel=lambda _e: None)
                 ctrl = ExplicitOrderController(scope, journal, port)
                 with journal.transaction():
-                    eff_close = ctrl.new_order(state, pos, market, 'REDUCE', 2, '7799', 'CLOSE')
                     eff_today = ctrl.new_order(state, pos, market, 'REDUCE', 1, '7799', 'CLOSETODAY')
+                    eff_close = ctrl.new_order(state, pos, market, 'REDUCE', 2, '7799', 'CLOSE')
                     eff_over = ctrl.new_order(state, pos, market, 'REDUCE', 3, '7799', 'CLOSETODAY')
                     journal.save(state)
-                ctrl.dispatch(state, [eff_close, eff_today, eff_over])
+                ctrl.dispatch(state, [eff_today, eff_close, eff_over])
 
-                # 1) SHFE offset mismatch: CLOSE (yesterday) fill on today-only position -> fallback reconciles buckets.
+                # 1) Normal matching CLOSETODAY fill allocates cleanly via _allocate_reduce.
+                with journal.transaction():
+                    ctrl.accept_native(state, [{
+                        'kind': 'TRADE', 'contract_id': CONTRACT, 'direction': 'SELL', 'native_offset': 'CLOSETODAY',
+                        'child_order_id': eff_today['child_order_id'], 'native_order_id': 'nat-today-1',
+                        'native_trade_id': 'trd-today-1', 'quantity': 1, 'price': '7799',
+                        'trading_day': DAY, 'fill_day': DAY,
+                    }])
+                    journal.save(state)
+                self.assertEqual(pos['owned'], 4)
+                self.assertEqual(ctrl.position_buckets(state, pos, CONTRACT), {'today': 4, 'historical': 0})
+                self.assertEqual(len(pos['fills']), 1)
+                self.assertEqual(pos['fills'][0]['offset_kind'], 'CLOSETODAY')
+                self.assertEqual(pos['fills'][0]['quantity'], 1)
+
+                # 2) SHFE offset mismatch (CLOSE on today-only internal ledger):
+                #    updates owned by exact fill qty without rewriting offset or blocking closes.
                 close_trade = {
                     'kind': 'TRADE', 'contract_id': CONTRACT, 'direction': 'SELL', 'native_offset': 'CLOSE',
                     'child_order_id': eff_close['child_order_id'], 'native_order_id': 'nat-close-1',
@@ -637,32 +647,20 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                 with journal.transaction():
                     ctrl.accept_native(state, [close_trade])
                     journal.save(state)
-                buckets = ctrl.position_buckets(state, pos, CONTRACT)
-                self.assertEqual(pos['owned'], 3)
-                self.assertEqual(buckets, {'today': 3, 'historical': 0})
-                self.assertEqual(sum(buckets.values()), pos['owned'])
-                self.assertTrue(all(f['effect'] == 'REDUCE' for f in pos['fills']))
+                self.assertEqual(state['orders'][eff_close['child_order_id']]['filled_qty'], 2)
+                self.assertEqual(pos['owned'], 2)
+                self.assertEqual(len(pos['fills']), 1)
+                self.assertFalse(pos.get('reduce_reconciliation_required'))
 
-                # 2) Duplicate late delivery of same trade -> zero duplicate deduction.
+                # 3) Duplicate late delivery of same trade -> zero duplicate deduction.
                 with journal.transaction():
                     ctrl.accept_native(state, [close_trade])
                     journal.save(state)
-                self.assertEqual(pos['owned'], 3)
-                self.assertEqual(ctrl.position_buckets(state, pos, CONTRACT), {'today': 3, 'historical': 0})
-
-                # 3) Subsequent normal CLOSETODAY fill allocates cleanly via _allocate_reduce.
-                with journal.transaction():
-                    ctrl.accept_native(state, [{
-                        'kind': 'TRADE', 'contract_id': CONTRACT, 'direction': 'SELL', 'native_offset': 'CLOSETODAY',
-                        'child_order_id': eff_today['child_order_id'], 'native_order_id': 'nat-today-1',
-                        'native_trade_id': 'trd-today-1', 'quantity': 1, 'price': '7799',
-                        'trading_day': DAY, 'fill_day': DAY,
-                    }])
-                    journal.save(state)
+                self.assertEqual(state['orders'][eff_close['child_order_id']]['filled_qty'], 2)
                 self.assertEqual(pos['owned'], 2)
-                self.assertEqual(ctrl.position_buckets(state, pos, CONTRACT), {'today': 2, 'historical': 0})
+                self.assertEqual(len(self._journal_native_trades(journal)), 2)
 
-                # 4) Over-quantity reduce fill (qty=3 > owned=2) clamps owned=0 AND keeps buckets=0.
+                # 4) Over-quantity reduce fill (qty=3 > owned=2) clamps owned=0, preserves real fill=3, no fake fill.
                 with journal.transaction():
                     ctrl.accept_native(state, [{
                         'kind': 'TRADE', 'contract_id': CONTRACT, 'direction': 'SELL', 'native_offset': 'CLOSETODAY',
@@ -671,34 +669,29 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                         'trading_day': DAY, 'fill_day': DAY,
                     }])
                     journal.save(state)
+                self.assertEqual(state['orders'][eff_over['child_order_id']]['filled_qty'], 3)
                 self.assertEqual(pos['owned'], 0)
-                self.assertEqual(ctrl.position_buckets(state, pos, CONTRACT), {'today': 0, 'historical': 0})
+                self.assertEqual(len(pos['fills']), 1)
 
-                # 5) SHFE split across today + historical buckets in a single fallback REDUCE fill.
+                # 5) SHFE live broker snapshot (today=2, historical=3) routes 2 CLOSETODAY + 3 CLOSE
+                #    strictly from broker facts even when internal ledger is unaligned.
                 pos_split = {
                     'id': 'pos-p2-split', 'contract_id': CONTRACT, 'direction': 'LONG',
-                    'quantity': 5, 'owned': 5, 'entry_filled': 5,
-                    'legacy_owned': 2, 'legacy_historical_owned': 3,
+                    'quantity': 5, 'owned': 5, 'entry_filled': 5, 'legacy_owned': 7,
                     'entry_notional': '39000', 'exit_target': 0,
                     'entry_stopped': True, 'preserve_open_on_stop': False,
                     'children': [], 'fills': [], 'open_day': DAY, 'theory': '7800', 'stop': '20', 'profit': '40',
                 }
                 state['symbols'][CONTRACT]['position'] = pos_split
-                with journal.transaction():
-                    eff_split = ctrl.new_order(state, pos_split, market, 'REDUCE', 4, '7799', 'CLOSETODAY')
-                    journal.save(state)
-                ctrl.dispatch(state, [eff_split])
-                with journal.transaction():
-                    ctrl.accept_native(state, [{
-                        'kind': 'TRADE', 'contract_id': CONTRACT, 'direction': 'SELL', 'native_offset': 'CLOSETODAY',
-                        'child_order_id': eff_split['child_order_id'], 'native_order_id': 'nat-split-1',
-                        'native_trade_id': 'trd-split-1', 'quantity': 4, 'price': '7799',
-                        'trading_day': DAY, 'fill_day': DAY,
-                    }])
-                    journal.save(state)
-                self.assertEqual(pos_split['owned'], 1)
-                self.assertEqual(ctrl.position_buckets(state, pos_split, CONTRACT), {'today': 0, 'historical': 1})
-                self.assertTrue(all(f['effect'] == 'REDUCE' for f in pos_split['fills']))
+                shfe_split_market = self._reduce_test_market(
+                    CONTRACT, long_qty=5, long_today=2, long_historical=3, standalone_external_model=True,
+                )
+                routes, reason = ctrl._reduction_routes_with_reason(state, pos_split, shfe_split_market, 5)
+                self.assertIsNone(reason)
+                self.assertEqual(
+                    routes,
+                    [{'native_offset': 'CLOSETODAY', 'quantity': 2}, {'native_offset': 'CLOSE', 'quantity': 3}],
+                )
             finally:
                 journal.close()
 
@@ -783,25 +776,23 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                 trades = self._journal_native_trades(journal)
                 self.assertEqual(len(trades), 1)
                 self.assertEqual(trades[0]['quantity'], 2)
-                # Must NOT fabricate 4-lot synthetic fill or partially update owned.
+                # Must NOT fabricate 4-lot synthetic fill; updates owned strictly by actual fill qty (5 - 2 = 3).
                 self.assertEqual(pos['fills'], [])
-                self.assertEqual(pos['owned'], 5)
-                self.assertEqual(ctrl.position_buckets(state, pos, CONTRACT), {'today': 7, 'historical': 0})
-                self.assertTrue(pos.get('reduce_reconciliation_required'))
+                self.assertEqual(pos['owned'], 3)
+                self.assertFalse(pos.get('reduce_reconciliation_required'))
 
-                # Invalidated buckets must NOT drive automatic REDUCE orders (standalone or strict).
-                for standalone_mode in (True, False):
-                    m_check = self._reduce_test_market(
-                        CONTRACT, long_qty=3, standalone_external_model=standalone_mode,
-                    )
-                    routes, reason = ctrl._reduction_routes_with_reason(state, pos, m_check, 3)
-                    self.assertEqual(routes, [])
-                    self.assertEqual(reason, 'POSITION_BUCKETS_INCONSISTENT')
-                    self.assertFalse(ctrl.proves_position(state, pos, m_check, for_effect='REDUCE'))
-                    with journal.transaction():
-                        planned = ctrl.plan(state, state['symbols'][CONTRACT], m_check, 100.0)
-                        journal.save(state)
-                    self.assertEqual(planned, [])
+                # With valid live broker snapshot (long_qty=3), auto-close resumes normally without blocking!
+                routes, reason = ctrl._reduction_routes_with_reason(state, pos, market, 3)
+                self.assertIsNone(reason)
+                self.assertEqual(routes, [{'native_offset': 'CLOSETODAY', 'quantity': 3}])
+                self.assertTrue(ctrl.proves_position(state, pos, market, for_effect='REDUCE'))
+                with journal.transaction():
+                    planned = ctrl.plan(state, state['symbols'][CONTRACT], market, 100.0)
+                    journal.save(state)
+                self.assertEqual(len(planned), 1)
+                self.assertEqual(planned[0]['contract_id'], CONTRACT)
+                self.assertEqual(planned[0]['native_offset'], 'CLOSETODAY')
+                self.assertEqual(planned[0]['quantity'], 3)
 
                 # Healthy sibling contract remains completely unaffected.
                 with journal.transaction():
@@ -813,7 +804,7 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
             finally:
                 journal.close()
 
-    def test_unallocated_reduce_buckets_less_than_owned_no_partial_update(self) -> None:
+    def test_unallocated_reduce_buckets_less_than_owned_updates_by_real_fill_and_resumes_close(self) -> None:
         scope = {'account_key': 'DEV:p2-lt-owned', 'provider': 'OFFLINE', 'trading_day': DAY}
         state = initial_state(DAY, [CONTRACT])
         state['running'] = True
@@ -850,23 +841,22 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                 trades = self._journal_native_trades(journal)
                 self.assertEqual(len(trades), 1)
                 self.assertEqual(trades[0]['quantity'], 1)
-                # No half-completed update: owned stays 5 and fills stays untouched.
-                self.assertEqual(pos['owned'], 5)
+                self.assertEqual(pos['owned'], 4)
                 self.assertEqual(pos['fills'], [])
-                self.assertEqual(ctrl.position_buckets(state, pos, CONTRACT), {'today': 3, 'historical': 0})
-                self.assertTrue(pos.get('reduce_reconciliation_required'))
+                self.assertFalse(pos.get('reduce_reconciliation_required'))
 
                 routes, reason = ctrl._reduction_routes_with_reason(state, pos, market, 4)
-                self.assertEqual(routes, [])
-                self.assertEqual(reason, 'POSITION_BUCKETS_INCONSISTENT')
+                self.assertIsNone(reason)
+                self.assertEqual(routes, [{'native_offset': 'CLOSETODAY', 'quantity': 4}])
                 with journal.transaction():
                     planned = ctrl.plan(state, state['symbols'][CONTRACT], market, 100.0)
                     journal.save(state)
-                self.assertEqual(planned, [])
+                self.assertEqual(len(planned), 1)
+                self.assertEqual(planned[0]['quantity'], 4)
             finally:
                 journal.close()
 
-    def test_unallocated_reduce_position_buckets_error_is_atomic_and_blocks_auto_close(self) -> None:
+    def test_unallocated_reduce_position_buckets_error_preserves_real_fill_and_resumes_close(self) -> None:
         scope = {'account_key': 'DEV:p2-bucket-err', 'provider': 'OFFLINE', 'trading_day': DAY}
         state = initial_state(DAY, [CONTRACT])
         state['running'] = True
@@ -909,21 +899,22 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                 trades = self._journal_native_trades(journal)
                 self.assertEqual(len(trades), 1)
                 self.assertEqual(trades[0]['quantity'], 2)
-                self.assertEqual(pos['owned'], 5)
+                self.assertEqual(pos['owned'], 3)
                 self.assertEqual(pos['fills'], [])
-                self.assertTrue(pos.get('reduce_reconciliation_required'))
+                self.assertFalse(pos.get('reduce_reconciliation_required'))
 
                 routes, reason = ctrl._reduction_routes_with_reason(state, pos, market, 3)
-                self.assertEqual(routes, [])
-                self.assertEqual(reason, 'POSITION_BUCKETS_INCONSISTENT')
+                self.assertIsNone(reason)
+                self.assertEqual(routes, [{'native_offset': 'CLOSETODAY', 'quantity': 3}])
                 with journal.transaction():
                     planned = ctrl.plan(state, state['symbols'][CONTRACT], market, 100.0)
                     journal.save(state)
-                self.assertEqual(planned, [])
+                self.assertEqual(len(planned), 1)
+                self.assertEqual(planned[0]['quantity'], 3)
             finally:
                 journal.close()
 
-    def test_unallocated_reduce_offset_mismatch_reconciles_exact_fill_qty_and_combined_exchange(self) -> None:
+    def test_unallocated_reduce_offset_mismatch_preserves_native_fact_without_rewriting(self) -> None:
         combined_contract = 'DCE.m2705'
         scope = {'account_key': 'DEV:p2-offset-mismatch', 'provider': 'OFFLINE', 'trading_day': DAY}
         state = initial_state(DAY, [CONTRACT, combined_contract])
@@ -945,8 +936,8 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
         }
         state['symbols'][CONTRACT]['position'] = pos
         state['symbols'][combined_contract]['position'] = comb_pos
-        market = self._reduce_test_market(CONTRACT, long_qty=5)
-        comb_market = self._reduce_test_market(combined_contract, long_qty=5)
+        market = self._reduce_test_market(CONTRACT, long_qty=3)
+        comb_market = self._reduce_test_market(combined_contract, long_qty=3)
         with TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp) / 'j.sqlite', scope, state)
             try:
@@ -974,19 +965,29 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                     ])
                     journal.save(state)
 
+                # Native order offsets remain untouched; no rewritten synthetic fills fabricated.
+                self.assertEqual(state['orders'][eff['child_order_id']]['native_offset'], 'CLOSE')
+                self.assertEqual(state['orders'][eff['child_order_id']]['filled_qty'], 2)
                 self.assertEqual(pos['owned'], 3)
-                self.assertEqual(ctrl.position_buckets(state, pos, CONTRACT), {'today': 3, 'historical': 0})
-                self.assertEqual(sum(f['quantity'] for f in pos['fills']), 2)
+                self.assertEqual(pos['fills'], [])
                 self.assertFalse(pos.get('reduce_reconciliation_required'))
 
+                self.assertEqual(state['orders'][eff_dce['child_order_id']]['native_offset'], 'CLOSETODAY')
+                self.assertEqual(state['orders'][eff_dce['child_order_id']]['filled_qty'], 2)
                 self.assertEqual(comb_pos['owned'], 3)
-                self.assertEqual(
-                    ctrl.position_buckets(state, comb_pos, combined_contract),
-                    {'today': 3, 'historical': 0},
-                )
-                self.assertEqual(sum(f['quantity'] for f in comb_pos['fills']), 2)
-                self.assertEqual(comb_pos['fills'][0]['offset_kind'], 'CLOSE')
+                self.assertEqual(comb_pos['fills'], [])
                 self.assertFalse(comb_pos.get('reduce_reconciliation_required'))
+
+                # Subsequent closing continues normally from live broker snapshots.
+                with journal.transaction():
+                    planned_shfe = ctrl.plan(state, state['symbols'][CONTRACT], market, 100.0)
+                    planned_dce = ctrl.plan(state, state['symbols'][combined_contract], comb_market, 100.0)
+                    journal.save(state)
+                self.assertEqual(len(planned_shfe), 1)
+                self.assertEqual(planned_shfe[0]['quantity'], 3)
+                self.assertEqual(len(planned_dce), 1)
+                self.assertEqual(planned_dce[0]['native_offset'], 'CLOSE')
+                self.assertEqual(planned_dce[0]['quantity'], 3)
             finally:
                 journal.close()
 
@@ -1028,9 +1029,7 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                 self.assertEqual(order['filled_qty'], 2)
                 self.assertEqual(len(self._journal_native_trades(journal)), 1)
                 self.assertEqual(pos['owned'], 3)
-                self.assertEqual(len(pos['fills']), 1)
-                self.assertEqual(sum(f['quantity'] for f in pos['fills']), 2)
-                self.assertEqual(ctrl.position_buckets(state, pos, CONTRACT), {'today': 3, 'historical': 0})
+                self.assertEqual(pos['fills'], [])
             finally:
                 journal.close()
 
@@ -1072,10 +1071,237 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                 trades = self._journal_native_trades(journal)
                 self.assertEqual(len(trades), 1)
                 self.assertEqual(trades[0]['quantity'], 3)
-                # Position owned clamps at 0 (never negative) and allocates at most owned=2 (not extra 1).
+                # Position owned clamps at 0 (never negative) and no synthetic fill is fabricated.
                 self.assertEqual(pos['owned'], 0)
-                self.assertEqual(sum(f['quantity'] for f in pos['fills']), 2)
-                self.assertEqual(ctrl.position_buckets(state, pos, CONTRACT), {'today': 0, 'historical': 0})
+                self.assertEqual(pos['fills'], [])
+                self.assertFalse(pos.get('reduce_reconciliation_required'))
+            finally:
+                journal.close()
+
+    def test_inconsistent_internal_ledger_allows_view_manual_close_and_strategy_auto_close(self) -> None:
+        profile = self._single_contract_profile(order_volume=5, open_offset='30', stop_offset='20', profit_offset='60')
+        sent: list[dict] = []
+        port = SimpleNamespace(send=lambda eff: sent.append(dict(eff)), cancel=lambda _eff: None)
+        with TemporaryDirectory() as tmp:
+            session = DsvSession(
+                Path(tmp) / 'j.sqlite',
+                account_key='DEV:inconsistent-ledger-closes',
+                provider='OFFLINE',
+                trading_day=DAY,
+                profile=profile,
+                port=port,
+            )
+            try:
+                # Seed an active position whose internal ledger (legacy_owned=7) disagrees with owned=5.
+                pos = {
+                    'id': 'pos-inc-1', 'target_id': 'tgt-inc-1', 'target_revision': 1,
+                    'target_reason': 'NORMAL_ENTRY', 'target_fact_sequence': 0,
+                    'contract_id': CONTRACT, 'direction': 'LONG',
+                    'quantity': 5, 'owned': 5, 'entry_filled': 5, 'legacy_owned': 7,
+                    'entry_notional': '39000', 'theory': '7800', 'cap': '7805',
+                    'stop': '20', 'profit': '60', 'mode': 'ACTIVE',
+                    'order_ms': '1000', 'submitted_at': '1000', 'context_at': '1000',
+                    'children': [], 'entry_stopped': True, 'preserve_open_on_stop': False,
+                    'entry_slip_checked': True, 'inferred_from_startup': False,
+                    'awaiting_start_arm': False, 'activated_in_boot': True,
+                    'peak': '0', 'protected': False, 'half_stage': 0,
+                    'exit_target': None, 'open_day': DAY, 'fills': [],
+                    'entry_kind': 'NORMAL_ENTRY', 'multiplier': '15',
+                }
+                session._state['symbols'][CONTRACT]['position'] = pos
+                session.command({'id': 'cmd-start', 'action': 'START'})
+
+                # 1) View manual REDUCE for 2 lots succeeds despite inconsistent internal ledger.
+                session.command({
+                    'id': 'cmd-view-reduce-2', 'action': 'REDUCE',
+                    'contract_id': CONTRACT, 'quantity': 2,
+                    'expected_target_revision': 1,
+                })
+                session.apply_round(self._round_frame(
+                    1, wall_time=f'{DAY}T01:10:00Z', last='7795', day_low='7790', day_high='7802',
+                    candle_id='bar-1', long_qty=5, long_today=5, long_historical=0,
+                ))
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(sent[0]['native_offset'], 'CLOSETODAY')
+                self.assertEqual(sent[0]['quantity'], 2)
+                manual_child = sent[0]['child_order_id']
+
+                # 2) Broker confirms 2-lot fill (unallocated fallback because legacy_owned=7 != owned=5),
+                #    leaving 3 lots at broker; price breaches stop-loss (7750 <= 7780).
+                #    Strategy automatic stop-loss MUST close remaining 3 lots from live broker snapshot!
+                r2 = session.apply_round(self._round_frame(
+                    2, wall_time=f'{DAY}T01:11:00Z', last='7750', day_low='7750', day_high='7802',
+                    candle_id='bar-2', long_qty=3, long_today=3, long_historical=0,
+                    native=[
+                        {'kind': 'ORDER', 'child_order_id': manual_child, 'native_order_id': 'nat-view-1',
+                         'status': 'FILLED', 'filled_qty': 2},
+                        {'kind': 'TRADE', 'child_order_id': manual_child, 'native_order_id': 'nat-view-1',
+                         'native_trade_id': 'trd-view-1', 'quantity': 2, 'price': '7795'},
+                    ],
+                ))
+                self.assertTrue(any(d.get('reason') == 'STOP_LOSS' for d in r2['decisions']))
+                self.assertEqual(len(sent), 2)
+                self.assertEqual(sent[1]['native_offset'], 'CLOSETODAY')
+                self.assertEqual(sent[1]['quantity'], 3)
+                snap2 = session.snapshot()
+                self.assertEqual(snap2['symbols'][CONTRACT]['position']['owned'], 3)
+                self.assertFalse(snap2['symbols'][CONTRACT]['position'].get('reduce_reconciliation_required'))
+            finally:
+                session.close()
+
+        # Stale internal owned (5) > broker actual (3) with target=0 still closes exact broker qty (3).
+        scope = {'account_key': 'DEV:stale-owned-cap', 'provider': 'OFFLINE', 'trading_day': DAY}
+        state = initial_state(DAY, [CONTRACT])
+        state['running'] = True
+        state['auth_mode'] = 'TRADING'
+        stale_pos = {
+            'id': 'pos-stale-5', 'contract_id': CONTRACT, 'direction': 'LONG',
+            'quantity': 5, 'owned': 5, 'entry_filled': 5, 'legacy_owned': 5,
+            'entry_notional': '39000', 'exit_target': 0,
+            'entry_stopped': True, 'preserve_open_on_stop': False,
+            'children': [], 'fills': [], 'open_day': DAY, 'theory': '7800', 'stop': '20', 'profit': '40',
+        }
+        state['symbols'][CONTRACT]['position'] = stale_pos
+        broker_3 = self._reduce_test_market(CONTRACT, long_qty=3, long_today=3, long_historical=0)
+        with TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / 'j2.sqlite', scope, state)
+            try:
+                ctrl = ExplicitOrderController(scope, journal, SimpleNamespace(send=lambda _e: None, cancel=lambda _e: None))
+                with journal.transaction():
+                    planned = ctrl.plan(state, state['symbols'][CONTRACT], broker_3, 100.0)
+                    journal.save(state)
+                self.assertEqual(len(planned), 1)
+                self.assertEqual(planned[0]['quantity'], 3)
+                self.assertEqual(planned[0]['native_offset'], 'CLOSETODAY')
+            finally:
+                journal.close()
+
+    def test_overnight_residual_shfe_split_and_manual_attribution_rules(self) -> None:
+        scope = {'account_key': 'DEV:conv-rules', 'provider': 'OFFLINE', 'trading_day': DAY}
+        base_market = {
+            'contract_id': CONTRACT,
+            'tick': {
+                'native_time': f'{DAY}T01:10:00Z', 'last': '7800', 'bid1': '7799', 'ask1': '7800',
+                'tick_size': '1', 'lower_limit': '7300', 'upper_limit': '8300',
+            },
+            'ticks': [{
+                'native_time': f'{DAY}T01:10:00Z', 'last': '7800', 'bid1': '7799', 'ask1': '7800',
+                'tick_size': '1', 'lower_limit': '7300', 'upper_limit': '8300',
+            }],
+            'session_open': f'{DAY}T01:00:00Z',
+            'session_close': f'{DAY}T07:00:00Z',
+            'position_known': True,
+            'standalone_external_model': True,
+            'short_qty': 0,
+            'short_today': 0,
+            'short_historical': 0,
+            'manual_long': 0,
+            'manual_short': 0,
+        }
+        wall_iso = f'{DAY}T01:10:00Z'
+
+        # 1) Cross-day residual 5 lots, strategy target 0 -> closes 5 lots after START.
+        state = initial_state(DAY, [CONTRACT])
+        state['running'] = True
+        state['auth_mode'] = 'TRADING'
+        with TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / 'j1.sqlite', scope, state)
+            try:
+                ctrl = ExplicitOrderController(scope, journal, SimpleNamespace(send=lambda _e: None, cancel=lambda _e: None))
+                mkt_hist5 = base_market | {'long_qty': 5, 'long_today': 0, 'long_historical': 5}
+                with journal.transaction():
+                    effects, _, _ = ctrl.plan_convergence(
+                        state, {CONTRACT: mkt_hist5}, [], [], 100.0, wall_iso=wall_iso,
+                    )
+                    journal.save(state)
+                self.assertEqual(len(effects), 1)
+                self.assertEqual(effects[0]['native_offset'], 'CLOSE')
+                self.assertEqual(effects[0]['quantity'], 5)
+            finally:
+                journal.close()
+
+        # 2) Cross-day residual 5 lots, strategy target 2 -> closes excess 3 lots.
+        state2 = initial_state(DAY, [CONTRACT])
+        state2['running'] = True
+        state2['auth_mode'] = 'TRADING'
+        state2['symbols'][CONTRACT]['position'] = {
+            'id': 'pos-tgt-2', 'contract_id': CONTRACT, 'direction': 'LONG',
+            'quantity': 2, 'owned': 2, 'entry_filled': 2, 'legacy_owned': 0, 'legacy_historical_owned': 2,
+            'entry_notional': '15600', 'exit_target': None,
+            'entry_stopped': True, 'preserve_open_on_stop': False,
+            'children': [], 'fills': [], 'open_day': '2026-12-02', 'theory': '7800', 'stop': '20', 'profit': '40',
+        }
+        with TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / 'j2.sqlite', scope, state2)
+            try:
+                ctrl = ExplicitOrderController(scope, journal, SimpleNamespace(send=lambda _e: None, cancel=lambda _e: None))
+                mkt_hist5 = base_market | {'long_qty': 5, 'long_today': 0, 'long_historical': 5}
+                with journal.transaction():
+                    effects, _, _ = ctrl.plan_convergence(
+                        state2, {CONTRACT: mkt_hist5}, [], [], 100.0, wall_iso=wall_iso,
+                    )
+                    journal.save(state2)
+                self.assertEqual(len(effects), 1)
+                self.assertEqual(effects[0]['native_offset'], 'CLOSE')
+                self.assertEqual(effects[0]['quantity'], 3)
+            finally:
+                journal.close()
+
+        # 3) SHFE broker facts today=2, historical=3, strategy target=0 -> closes 3 CLOSE + 2 CLOSETODAY.
+        state3 = initial_state(DAY, [CONTRACT])
+        state3['running'] = True
+        state3['auth_mode'] = 'TRADING'
+        with TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / 'j3.sqlite', scope, state3)
+            try:
+                ctrl = ExplicitOrderController(scope, journal, SimpleNamespace(send=lambda _e: None, cancel=lambda _e: None))
+                mkt_shfe_split = base_market | {'long_qty': 5, 'long_today': 2, 'long_historical': 3}
+                with journal.transaction():
+                    eff_round1, _, _ = ctrl.plan_convergence(
+                        state3, {CONTRACT: mkt_shfe_split}, [], [], 100.0, wall_iso=wall_iso,
+                    )
+                    journal.save(state3)
+                ctrl.dispatch(state3, eff_round1)
+                with journal.transaction():
+                    eff_round2, _, _ = ctrl.plan_convergence(
+                        state3, {CONTRACT: mkt_shfe_split}, [], [], 101.0, wall_iso=wall_iso,
+                    )
+                    journal.save(state3)
+                self.assertEqual(len(eff_round1), 1)
+                self.assertEqual(eff_round1[0]['native_offset'], 'CLOSE')
+                self.assertEqual(eff_round1[0]['quantity'], 3)
+                self.assertEqual(len(eff_round2), 1)
+                self.assertEqual(eff_round2[0]['native_offset'], 'CLOSETODAY')
+                self.assertEqual(eff_round2[0]['quantity'], 2)
+            finally:
+                journal.close()
+
+        # 4) Same-day local manual open 5 lots -> protected (0 close orders);
+        #    unconfirmed source 5 lots -> treated as non-manual and closed (5 lots).
+        state4 = initial_state(DAY, [CONTRACT])
+        state4['running'] = True
+        state4['auth_mode'] = 'TRADING'
+        with TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / 'j4.sqlite', scope, state4)
+            try:
+                ctrl = ExplicitOrderController(scope, journal, SimpleNamespace(send=lambda _e: None, cancel=lambda _e: None))
+                mkt_manual5 = base_market | {'long_qty': 5, 'long_today': 5, 'long_historical': 0, 'manual_long': 5}
+                with journal.transaction():
+                    eff_protected, _, _ = ctrl.plan_convergence(
+                        state4, {CONTRACT: mkt_manual5}, [], [], 100.0, wall_iso=wall_iso,
+                    )
+                    journal.save(state4)
+                self.assertEqual(eff_protected, [])
+
+                mkt_unconfirmed5 = base_market | {'long_qty': 5, 'long_today': 5, 'long_historical': 0, 'manual_long': 0}
+                with journal.transaction():
+                    eff_close5, _, _ = ctrl.plan_convergence(
+                        state4, {CONTRACT: mkt_unconfirmed5}, [], [], 101.0, wall_iso=wall_iso,
+                    )
+                    journal.save(state4)
+                self.assertEqual(len(eff_close5), 1)
+                self.assertEqual(eff_close5[0]['native_offset'], 'CLOSETODAY')
+                self.assertEqual(eff_close5[0]['quantity'], 5)
             finally:
                 journal.close()
 
