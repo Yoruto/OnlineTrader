@@ -491,12 +491,13 @@ class ControllerConvergenceMixin:
             trading_day=state['trading_day'],
         )
         same_side = [p for p in owned_positions if p['direction'] == pos_side and p['owned']]
+        exclude_manual = inventory_source not in {'MANUAL', 'ALL'}
         if budget.separated:
-            free_today = budget.available('CLOSETODAY')
-            free_hist = budget.available('CLOSE')
+            free_today = budget.available('CLOSETODAY', exclude_manual=exclude_manual)
+            free_hist = 0 if inventory_source == 'MANUAL' else budget.available('CLOSE', exclude_manual=exclude_manual)
         else:
             free_today = 0
-            free_hist = budget.available('CLOSE')
+            free_hist = budget.available('CLOSE', exclude_manual=exclude_manual)
         owned_total = sum(int(p.get('owned') or 0) for p in same_side)
         if owned_total > 0 and inventory_source != 'MANUAL':
             close_dir = 'SELL' if pos_side == 'LONG' else 'BUY'
@@ -518,14 +519,6 @@ class ControllerConvergenceMixin:
             else:
                 strategy_reserved = sum(order_risk(o).reservation_qty for o in strat_reduce)
                 free_hist = max(0, free_hist - max(0, owned_total - strategy_reserved))
-        manual = market.get('manual_' + pos_side.lower(), 0)
-        if budget.separated and inventory_source == 'MANUAL':
-            free_hist = 0
-        elif inventory_source not in {'MANUAL', 'ALL'} and not market.get('manual_force_close'):
-            if budget.separated:
-                free_today = max(0, free_today - manual)
-            else:
-                free_hist = max(0, free_hist - manual)
         return free_today, free_hist, budget
 
     def _plan_side_close(

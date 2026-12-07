@@ -103,11 +103,22 @@ def occupied_contracts(state: dict, markets) -> set[str]:
     return occupied
 
 
+def protected_manual_qty(market: Mapping[str, Any], direction: str) -> int:
+    """Return protected local manual lots for one side (0 on force-close or unconfirmed)."""
+    if market.get('manual_force_close'):
+        return 0
+    raw = market.get(f'manual_{direction.lower()}')
+    if type(raw) is int and raw > 0:
+        return raw
+    return 0
+
+
 def account_position_target(position, market: dict, *, orders=None) -> tuple[int, int]:
     long_qty, short_qty = effective_position_target(position, orders=orders)
-    if market.get('manual_force_close'):
-        return long_qty, short_qty
-    return long_qty + market.get('manual_long', 0), short_qty + market.get('manual_short', 0)
+    return (
+        long_qty + protected_manual_qty(market, 'LONG'),
+        short_qty + protected_manual_qty(market, 'SHORT'),
+    )
 
 
 def effective_position_target(position, *, orders=None) -> tuple[int, int]:
@@ -179,6 +190,7 @@ class CloseReservation:
     quantity: int
     broker_overlap: int = 0
     position_id: str | None = None
+    for_manual: bool = False
 
 
 @dataclass(frozen=True)
@@ -194,19 +206,52 @@ class CloseBudget:
     frozen_historical: int = 0
     frozen_total: int = 0
     buckets_incomplete: bool = False
+    manual_protected: int = 0
+    snapshot_complete: bool = True
+
+    @property
+    def non_manual_today(self) -> int:
+        if self.separated:
+            return max(0, self.today - self.manual_protected)
+        return max(0, self.total - self.manual_protected)
+
+    @property
+    def non_manual_historical(self) -> int:
+        return self.historical if self.separated else 0
+
+    @property
+    def non_manual_total(self) -> int:
+        return self.non_manual_today + self.non_manual_historical
 
     def _used(self, bucket: str, position_id: str | None = None) -> int:
         return sum(item.quantity for item in self.reservations
                    if (bucket == 'combined' or item.bucket in {bucket, 'unknown'})
                    and (position_id is None or item.position_id == position_id))
 
+    def _manual_reserved(self, bucket: str) -> int:
+        return sum(
+            item.quantity for item in self.reservations
+            if item.for_manual and (bucket == 'combined' or item.bucket in {bucket, 'unknown'})
+        )
+
+    def _unreserved_manual(self, bucket: str) -> int:
+        if self.manual_protected <= 0 or (self.separated and bucket != 'today'):
+            return 0
+        return max(0, self.manual_protected - self._manual_reserved(bucket))
+
     def _unattributed_frozen(self, bucket: str, frozen_qty: int) -> int:
         overlap = sum(item.broker_overlap for item in self.reservations
                       if bucket == 'combined' or item.bucket == bucket)
         return max(0, frozen_qty - overlap)
 
-    def available(self, offset: str, *, owned_buckets: Mapping[str, int] | None = None) -> int:
-        """Return the free quantity, optionally excluding still unspent strategy lots."""
+    def available(
+        self,
+        offset: str,
+        *,
+        owned_buckets: Mapping[str, int] | None = None,
+        exclude_manual: bool = False,
+    ) -> int:
+        """Return the free quantity, optionally excluding strategy lots and/or protected manual lots."""
         bucket = _close_bucket(offset, self.separated)
         if bucket == 'unknown':
             return 0
@@ -216,7 +261,8 @@ class CloseBudget:
         keep = 0
         for position_id, owned_qty in (owned_buckets or {}).items():
             keep += max(0, owned_qty - self._used(bucket, position_id))
-        free = capacity - self._used(bucket) - self._unattributed_frozen(bucket, frozen) - keep
+        manual_keep = self._unreserved_manual(bucket) if exclude_manual else 0
+        free = capacity - self._used(bucket) - self._unattributed_frozen(bucket, frozen) - keep - manual_keep
         if self.separated:
             # An aggregate freeze with no attributable offset may consume either bucket.
             split_extra = (self._unattributed_frozen('today', self.frozen_today)
@@ -272,20 +318,37 @@ def close_budget(
     side = direction.lower()
     separated = contract_id.split('.')[0] in SPLIT_CLOSE_EXCHANGES
     known = market.get('position_known') is not False
-    total = int(market.get(f'{side}_qty', 0)) if known else 0
-    today = market.get(f'{side}_today')
-    historical = market.get(f'{side}_historical')
+    total_raw = market.get(f'{side}_qty')
+    has_valid_total = type(total_raw) is int and total_raw >= 0
+    total = (total_raw if has_valid_total else max(0, int(total_raw or 0))) if known else 0
+    today_raw = market.get(f'{side}_today')
+    hist_raw = market.get(f'{side}_historical')
+    has_valid_buckets = (
+        type(today_raw) is int and today_raw >= 0
+        and type(hist_raw) is int and hist_raw >= 0
+    )
+    today = today_raw
+    historical = hist_raw
     buckets_incomplete = False
     if separated and market.get('position_buckets_inconsistent'):
         buckets_incomplete = bool(known and total > 0)
         today, historical = 0, 0
-    elif today is None or historical is None or today + historical != total:
+    elif not has_valid_buckets or today + historical != total:
         if market.get('standalone_external_model'):
             today = min(total, max(0, int(today or 0)))
             historical = max(0, total - today)
         else:
             buckets_incomplete = bool(separated and known and total > 0)
             today, historical = (0, 0) if separated else (total, 0)
+    snapshot_complete = (
+        known
+        and has_valid_total
+        and (
+            not separated
+            or (not market.get('position_buckets_inconsistent') and (total == 0 or has_valid_buckets))
+        )
+    )
+    manual_protected = protected_manual_qty(market, direction)
     snapshot = market.get('active_close_order_qty', {})
     external = {}
     unknown_direction_external = []
@@ -321,7 +384,11 @@ def close_budget(
             elif order.get('native_id') is not None:
                 overlap = min(reserved, snapshot.get(order['native_id'], 0))
         position_id = None if order.get('convergence_order') else order.get('position_id')
-        reservations.append(CloseReservation(bucket, reserved, overlap, position_id))
+        for_manual = (
+            order.get('order_source') == 'MANUAL_PENDING_CLOSE'
+            and order.get('inventory_source') in {'MANUAL', 'ALL'}
+        )
+        reservations.append(CloseReservation(bucket, reserved, overlap, position_id, for_manual))
 
     for order in external.values():
         bucket = _reservation_bucket(
@@ -336,5 +403,8 @@ def close_budget(
     frozen_today = market.get(f'{side}_frozen_today', 0)
     frozen_historical = market.get(f'{side}_frozen_historical', 0)
     frozen_total = max(market.get(f'{side}_frozen_qty', 0), frozen_today + frozen_historical)
-    return CloseBudget(today, historical, total, separated, tuple(reservations),
-                       frozen_today, frozen_historical, frozen_total, buckets_incomplete)
+    return CloseBudget(
+        today, historical, total, separated, tuple(reservations),
+        frozen_today, frozen_historical, frozen_total, buckets_incomplete,
+        manual_protected, snapshot_complete,
+    )

@@ -1788,6 +1788,87 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
         self.assertEqual(degraded, {'LONG': 0, 'SHORT': 0})
         self.assertEqual(len(all_strat), 3)
 
+    def test_pending_manual_close_never_double_deducts_strategy_or_convergence_budget(self) -> None:
+        dce_contract = 'DCE.m2705'
+        scope = {'account_key': 'DEV:manual-close-no-double-deduct', 'provider': 'OFFLINE', 'trading_day': DAY}
+        state = initial_state(DAY, [dce_contract, CONTRACT])
+        state['running'] = True
+        state['auth_mode'] = 'TRADING'
+        with TemporaryDirectory() as tmp:
+            journal = Journal(Path(tmp) / 'j.sqlite', scope, state)
+            try:
+                port = SimpleNamespace(send=lambda _e: None, cancel=lambda _e: None)
+                ctrl = ExplicitOrderController(scope, journal, port)
+
+                # 1) Combined exchange (DCE): 5 total (3 strategy + 2 manual), 2-lot manual close pending.
+                dce_pos = {
+                    'id': 'pos-dce-strat', 'contract_id': dce_contract, 'direction': 'LONG',
+                    'quantity': 3, 'owned': 3, 'entry_filled': 3, 'legacy_owned': 3,
+                    'entry_notional': '9000', 'exit_target': 0,
+                    'entry_stopped': True, 'preserve_open_on_stop': False,
+                    'children': [], 'fills': [], 'open_day': DAY, 'theory': '3000', 'stop': '20', 'profit': '40',
+                }
+                dce_mkt = self._reduce_test_market(dce_contract, long_qty=5, manual_long=2)
+                with journal.transaction():
+                    req_dce = ctrl.new_convergence_order(
+                        state, dce_contract, 'LONG', dce_mkt, 2, '3000', 'CLOSE',
+                        order_source='MANUAL_PENDING_CLOSE', disposal_command_id='cmd-man-dce',
+                    )
+                    state['orders'][req_dce['child_order_id']]['inventory_source'] = 'MANUAL'
+                    state['orders'][req_dce['child_order_id']]['send_state'] = 'CALL_RETURNED'
+                    state['orders'][req_dce['child_order_id']]['broker_state'] = 'ALIVE'
+                    state['orders'][req_dce['child_order_id']]['native_id'] = 'nat-man-dce-1'
+                    journal.save(state)
+
+                routes_dce, reason_dce = ctrl._reduction_routes_with_reason(state, dce_pos, dce_mkt, 3)
+                self.assertIsNone(reason_dce)
+                self.assertEqual(routes_dce, [{'native_offset': 'CLOSE', 'quantity': 3}])
+
+                free_t_dce, free_h_dce, _ = ctrl._available_account_close(
+                    state, dce_mkt, (), [], 'LONG', inventory_source=None,
+                )
+                self.assertEqual((free_t_dce, free_h_dce), (0, 3))
+
+                # Partial fill (1 lot filled): broker=4, manual_long=1, pending manual close=1 -> still 3 available.
+                state['orders'][req_dce['child_order_id']]['filled_qty'] = 1
+                dce_mkt_partial = self._reduce_test_market(dce_contract, long_qty=4, manual_long=1)
+                routes_part, reason_part = ctrl._reduction_routes_with_reason(state, dce_pos, dce_mkt_partial, 3)
+                self.assertIsNone(reason_part)
+                self.assertEqual(routes_part, [{'native_offset': 'CLOSE', 'quantity': 3}])
+
+                # 2) SHFE split-close: 5 today (3 strategy + 2 manual), 2-lot CLOSETODAY manual close pending.
+                shfe_pos = {
+                    'id': 'pos-shfe-strat', 'contract_id': CONTRACT, 'direction': 'LONG',
+                    'quantity': 3, 'owned': 3, 'entry_filled': 3, 'legacy_owned': 3,
+                    'entry_notional': '23400', 'exit_target': 0,
+                    'entry_stopped': True, 'preserve_open_on_stop': False,
+                    'children': [], 'fills': [], 'open_day': DAY, 'theory': '7800', 'stop': '20', 'profit': '40',
+                }
+                shfe_mkt = self._reduce_test_market(
+                    CONTRACT, long_qty=5, long_today=5, long_historical=0, manual_long=2,
+                )
+                with journal.transaction():
+                    req_shfe = ctrl.new_convergence_order(
+                        state, CONTRACT, 'LONG', shfe_mkt, 2, '7800', 'CLOSETODAY',
+                        order_source='MANUAL_PENDING_CLOSE', disposal_command_id='cmd-man-shfe',
+                    )
+                    state['orders'][req_shfe['child_order_id']]['inventory_source'] = 'MANUAL'
+                    state['orders'][req_shfe['child_order_id']]['send_state'] = 'CALL_RETURNED'
+                    state['orders'][req_shfe['child_order_id']]['broker_state'] = 'ALIVE'
+                    state['orders'][req_shfe['child_order_id']]['native_id'] = 'nat-man-shfe-1'
+                    journal.save(state)
+
+                routes_shfe, reason_shfe = ctrl._reduction_routes_with_reason(state, shfe_pos, shfe_mkt, 3)
+                self.assertIsNone(reason_shfe)
+                self.assertEqual(routes_shfe, [{'native_offset': 'CLOSETODAY', 'quantity': 3}])
+
+                free_t_shfe, free_h_shfe, _ = ctrl._available_account_close(
+                    state, shfe_mkt, (), [], 'LONG', inventory_source=None,
+                )
+                self.assertEqual((free_t_shfe, free_h_shfe), (3, 0))
+            finally:
+                journal.close()
+
 
 if __name__ == '__main__':
     unittest.main()

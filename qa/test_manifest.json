@@ -2636,6 +2636,7 @@
         "StandaloneSubtractionContractsTests.test_not_started_manual_partial_close_never_activates_auto_protection_and_start_resumes",
         "StandaloneSubtractionContractsTests.test_open_only_broker_phase_rejection_never_closes_can_close_or_can_cancel",
         "StandaloneSubtractionContractsTests.test_overnight_residual_shfe_split_and_manual_attribution_rules",
+        "StandaloneSubtractionContractsTests.test_pending_manual_close_never_double_deducts_strategy_or_convergence_budget",
         "StandaloneSubtractionContractsTests.test_reduce_lifecycle_manual_isolation_and_broker_zero_retirement",
         "StandaloneSubtractionContractsTests.test_reduce_lifecycle_shfe_manual_deducted_only_from_today_and_settle_guards",
         "StandaloneSubtractionContractsTests.test_reduce_ttl_expiry_holds_8s_when_manual_same_side_lots_exist",

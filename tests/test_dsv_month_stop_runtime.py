@@ -44,7 +44,7 @@ class NoOrderController:
     def _observe_algo_market_pause(self, state, position, market):
         pass
 
-    def settle(self, state, row):
+    def settle(self, state, row, market=None):
         pass
 
     def dispatch(self, state, effects):
