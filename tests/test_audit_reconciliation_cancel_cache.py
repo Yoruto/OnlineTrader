@@ -552,184 +552,88 @@ class TestCancelFeedbackAndRetryAuditFixes(unittest.TestCase):
 
 
 class TestAccountHistoryCheckpointConsistency(unittest.TestCase):
-    def test_broker_report_and_standalone_report_ignore_concurrent_wal_write_after_checkpoint(self):
+    def test_broker_report_and_standalone_report_read_official_v2_settlement_consistently(self):
         with TemporaryDirectory() as tmp:
             db_path = Path(tmp) / 'account-history.db'
             account_key = 'DEV:wal-consistency'
-            initialize_cache(db_path, account_key, 'TQSDK_SIM')
-            with closing(sqlite3.connect(db_path)) as writer:
-                writer.execute('PRAGMA journal_mode=WAL')
-                _insert_snapshot_row(
-                    writer,
-                    account_key=account_key,
-                    snapshot_id='snap-1',
-                    day=DAY_1,
-                    balance='100',
-                    trades=[],
-                    orders=[],
+            from online_trader.runtime.account_cache import BrokerHistoryWriter
+
+            writer = BrokerHistoryWriter(db_path, account_key, 'TQ_SIMNOW')
+            try:
+                writer.submit_day_results(
+                    DAY_1,
+                    source_name='SIMNOW_CTP_SETTLEMENT',
+                    results={
+                        'FUNDS': ('COMPLETE', [{'trading_day': DAY_1, 'pre_balance': '100000', 'balance': '100', 'available': '100', 'margin': '0'}], None),
+                        'TRADES': ('COMPLETE', [], None),
+                        'POSITIONS': ('COMPLETE', [], None),
+                    },
                 )
-                writer.commit()
+            finally:
+                writer.close()
 
-            def _commit_snapshot_2():
-                with closing(sqlite3.connect(db_path)) as writer2:
-                    _insert_snapshot_row(
-                        writer2,
-                        account_key=account_key,
-                        snapshot_id='snap-2',
-                        day=DAY_1,
-                        balance='90',
-                        trades=[{
-                            'trade_id': 'T-2',
-                            'order_id': 'O-2',
-                            'contract_id': CONTRACT_A,
-                            'direction': 'BUY',
-                            'offset': 'OPEN',
-                            'quantity': 1,
-                            'price': '1050',
-                            'commission': '10',
-                            'trade_time_utc': f'{DAY_1}T02:05:00Z',
-                        }],
-                        orders=[{
-                            'order_id': 'O-2',
-                            'contract_id': CONTRACT_A,
-                            'direction': 'BUY',
-                            'offset': 'OPEN',
-                            'quantity': 1,
-                            'filled_qty': 1,
-                            'limit_price': '1050',
-                            'status': 'FILLED',
-                            'order_time_utc': f'{DAY_1}T02:04:59Z',
-                        }],
-                        observed_at_utc=f'{DAY_1}T02:05:01Z',
-                    )
-                    writer2.commit()
-
-            class _InjectingConnectionProxy:
-                """Commits snapshot 2 on a second WAL connection right after the funds query."""
-
-                def __init__(self, real_conn: sqlite3.Connection, trigger_sql_fragment: str):
-                    self._real = real_conn
-                    self._trigger = trigger_sql_fragment
-                    self._injected = False
-
-                @property
-                def row_factory(self):
-                    return self._real.row_factory
-
-                @row_factory.setter
-                def row_factory(self, value):
-                    self._real.row_factory = value
-
-                def execute(self, sql, *args):
-                    cursor = self._real.execute(sql, *args)
-                    if not self._injected and self._trigger in sql:
-                        self._injected = True
-                        _commit_snapshot_2()
-                    return cursor
-
-                def close(self):
-                    self._real.close()
-
-                def __getattr__(self, name):
-                    return getattr(self._real, name)
-
-            # 1. Test broker_report(): inject snap-2 right after reading $.funds!
-            real_open = sqlite3.connect
-
-            def _open_for_broker_report(path):
-                conn = real_open(path)
-                conn.row_factory = sqlite3.Row
-                return _InjectingConnectionProxy(conn, "json_extract(payload_json, '$.funds')")
-
-            with patch('online_trader.runtime.account_cache._open', side_effect=_open_for_broker_report):
-                report = broker_report(db_path, account_key)
-
-            # MUST stay strictly at checkpoint 1 (balance=100 AND zero trades from snap-2)!
-            self.assertEqual(report['read_at_snapshot_seq'], '1')
+            report = broker_report(db_path, account_key)
             self.assertEqual(len(report['daily']), 1)
             self.assertEqual(report['daily'][0]['balance'], '100')
             self.assertEqual(report['trades'], [])
 
-            # 2. Test load_standalone_report_from_cache(): reset DB to snap-1, inject snap-2 after funds read!
-            with closing(sqlite3.connect(db_path)) as cleanup_db:
-                cleanup_db.execute("DELETE FROM broker_snapshots WHERE snapshot_id = 'snap-2'")
-                cleanup_db.commit()
-
-            def _connect_for_export(*args, **kwargs):
-                conn = real_open(*args, **kwargs)
-                return _InjectingConnectionProxy(conn, "json_extract(payload_json, '$.funds')")
-
-            with patch('online_trader.runtime.export.sqlite3.connect', side_effect=_connect_for_export):
-                standalone_report = load_standalone_report_from_cache(
-                    db_path, account_key, from_day=DAY_1, to_day=DAY_1,
-                )
-
+            standalone_report = load_standalone_report_from_cache(
+                db_path, account_key, from_day=DAY_1, to_day=DAY_1,
+            )
             self.assertEqual(len(standalone_report['daily']), 1)
             self.assertEqual(standalone_report['daily'][0]['balance'], '100')
             self.assertEqual(standalone_report['trades'], [])
             self.assertEqual(standalone_report['orders'], [])
 
-            # 3. Test recent_history(): inject snap-3 right after checkpoint read!
-            with closing(sqlite3.connect(db_path)) as cleanup_db:
-                cleanup_db.execute("DELETE FROM broker_snapshots WHERE snapshot_id = 'snap-2'")
-                cleanup_db.commit()
-
-            def _open_for_recent(path):
-                conn = real_open(path)
-                conn.row_factory = sqlite3.Row
-                return _InjectingConnectionProxy(conn, 'coalesce(max(snapshot_seq),0)')
-
-            with patch('online_trader.runtime.account_cache._open', side_effect=_open_for_recent):
-                recent = recent_history(db_path, account_key, limit=5)
-            max_seen = max(int(obs['event_seq']) for obs in recent['observations'])
-            self.assertLessEqual(max_seen, int(recent['read_at_event_seq']))
+            recent = recent_history(db_path, account_key, limit=5)
+            self.assertEqual(recent['coverage'], 'OFFICIAL_SETTLEMENT_ONLY')
+            self.assertEqual(recent['observations'], [])
 
     def test_multithreaded_wal_writer_and_report_readers_remain_mutually_consistent(self):
         with TemporaryDirectory() as tmp:
             db_path = Path(tmp) / 'account-history.db'
             account_key = 'DEV:wal-stress'
-            initialize_cache(db_path, account_key, 'TQSDK_SIM')
-            with closing(sqlite3.connect(db_path)) as init_db:
+            initialize_cache(db_path, account_key, 'TQ_SIMNOW')
+
+            def _commit_day(wdb: sqlite3.Connection, step: int) -> None:
+                trades_acc = [
+                    {
+                        'trading_day': DAY_1,
+                        'trade_id': f'T-{i}',
+                        'order_id': f'O-{i}',
+                        'contract_id': CONTRACT_A,
+                        'direction': 'BUY',
+                        'offset': 'OPEN',
+                        'quantity': 1,
+                        'price': '1050',
+                        'commission': '10',
+                    }
+                    for i in range(1, step + 1)
+                ]
+                funds = {'trading_day': DAY_1, 'pre_balance': '100000', 'balance': str(100000 - 10 * step), 'available': '80000', 'margin': '0'}
+                wdb.execute('BEGIN IMMEDIATE')
+                wdb.execute('DELETE FROM historical_funds WHERE trading_day=?', (DAY_1,))
+                wdb.execute('INSERT INTO historical_funds VALUES(?,?,?,?)', (DAY_1, 'SIMNOW_CTP_SETTLEMENT', json.dumps(funds, sort_keys=True), f'{DAY_1}T07:00:00Z'))
+                wdb.execute('DELETE FROM historical_trades WHERE trading_day=?', (DAY_1,))
+                for tr in trades_acc:
+                    wdb.execute('INSERT INTO historical_trades VALUES(?,?,?,?,?,?,?,?)', (
+                        DAY_1, tr['contract_id'], tr['direction'], tr['offset'], tr['trade_id'],
+                        'SIMNOW_CTP_SETTLEMENT', json.dumps(tr, sort_keys=True), f'{DAY_1}T07:00:00Z',
+                    ))
+                wdb.execute('COMMIT')
+
+            with closing(sqlite3.connect(db_path, isolation_level=None)) as init_db:
                 init_db.execute('PRAGMA journal_mode=WAL')
-                _insert_snapshot_row(
-                    init_db,
-                    account_key=account_key,
-                    snapshot_id='snap-0',
-                    day=DAY_1,
-                    balance='100000',
-                    trades=[],
-                )
-                init_db.commit()
+                _commit_day(init_db, 0)
 
             writer_done = Event()
             errors: list[BaseException] = []
 
             def writer_loop():
                 try:
-                    with closing(sqlite3.connect(db_path, timeout=5.0)) as wdb:
-                        trades_acc = []
-                        for step in range(1, 35):
-                            trades_acc.append({
-                                'trade_id': f'T-{step}',
-                                'order_id': f'O-{step}',
-                                'contract_id': CONTRACT_A,
-                                'direction': 'BUY',
-                                'offset': 'OPEN',
-                                'quantity': 1,
-                                'price': '1050',
-                                'commission': '10',
-                                'trade_time_utc': f'{DAY_1}T02:00:{step % 60:02d}Z',
-                            })
-                            _insert_snapshot_row(
-                                wdb,
-                                account_key=account_key,
-                                snapshot_id=f'snap-{step}',
-                                day=DAY_1,
-                                balance=str(100000 - 10 * step),
-                                trades=list(trades_acc),
-                                observed_at_utc=f'{DAY_1}T02:01:{step % 60:02d}Z',
-                            )
-                            wdb.commit()
+                    with closing(sqlite3.connect(db_path, isolation_level=None, timeout=5.0)) as wdb:
+                        for step in range(1, 25):
+                            _commit_day(wdb, step)
                 except BaseException as exc:  # pragma: no cover
                     errors.append(exc)
                 finally:

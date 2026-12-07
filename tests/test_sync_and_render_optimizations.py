@@ -563,12 +563,9 @@ class ViewSemanticsAndDeferredRenderTests(unittest.TestCase):
 
 
 class UnifiedAccountAndConditionalIpcTests(unittest.TestCase):
-    def test_reusable_account_snapshot_and_priority_scheduled_history_sync(self) -> None:
+    def test_reusable_account_snapshot_and_owner_tick_never_writes_history(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             owner, conn_state = _make_standalone_owner(tmpdir)
-            db_path = Path(tmpdir) / 'account-history.db'
-            initialize_cache(db_path, owner.account_key, 'OFFLINE')
-            writer = BrokerHistoryWriter(db_path, owner.account_key, 'OFFLINE')
             try:
                 first = owner.reusable_account_snapshot(max_age_seconds=5.0)
                 self.assertIsNotNone(first)
@@ -590,78 +587,51 @@ class UnifiedAccountAndConditionalIpcTests(unittest.TestCase):
                 self.assertEqual(conn_state['calls'], 3)
                 self.assertIsNotNone(fourth)
 
-                # Priority offer is never overwritten by a regular offer and confirms sync_token.
-                slot = (DAY, '15:00')
-                prio_snap = _make_broker_snapshot(owner.account_key, snapshot_id='prio-1', balance='210000')
-                reg_snap = _make_broker_snapshot(owner.account_key, snapshot_id='reg-1', balance='210001')
-                writer.offer(prio_snap, priority=True, sync_token=slot)
-                writer.offer(reg_snap, priority=False)
-                deadline = time.monotonic() + 3.0
-                while not writer.has_completed_sync(slot) and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertTrue(writer.has_completed_sync(slot))
-
-                # execute_owner_tick waits for writer completion before marking daily_history_sync_done.
-                loop_state = {'last_history_capture': time.monotonic()}
+                # execute_owner_tick must never write intraday snapshots to history_writer.
+                fake_writer = SimpleNamespace(
+                    offer=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError('Owner must not write history')),
+                    submit_day_results=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError('Owner must not write history')),
+                )
                 binding = SimpleNamespace(boot_id=owner.boot_id, account_key=owner.account_key)
-                fake_slot = (DAY, '02:30')
-                with (
-                    patch.object(owner, 'step', return_value={'type': 'ROUND'}),
-                    patch(
-                        'online_trader.runtime.owner_tick._scheduled_history_slot',
-                        side_effect=lambda ls: None if fake_slot in ls.get('daily_history_sync_done', ()) else fake_slot,
-                    ),
-                ):
+                with patch.object(owner, 'step', return_value={'type': 'ROUND'}):
                     execute_owner_tick(
                         owner,
                         binding=binding,
                         current_trading_day=lambda: DAY,
                         is_complete=lambda: True,
-                        history_writer=writer,
+                        history_writer=fake_writer,
                         status_path=Path(tmpdir) / 'status.json',
                         diagnostics_path=Path(tmpdir) / 'diag.json',
-                        loop_state=loop_state,
+                        loop_state={},
                     )
-                    # On tick 1 it is enqueued as pending_scheduled_slot, not prematurely marked done.
-                    self.assertEqual(loop_state.get('pending_scheduled_slot'), fake_slot)
-                    self.assertNotIn(fake_slot, loop_state.get('daily_history_sync_done', set()))
-                    deadline = time.monotonic() + 3.0
-                    while not writer.has_completed_sync(fake_slot) and time.monotonic() < deadline:
-                        time.sleep(0.01)
-                    self.assertTrue(writer.has_completed_sync(fake_slot))
-                    execute_owner_tick(
-                        owner,
-                        binding=binding,
-                        current_trading_day=lambda: DAY,
-                        is_complete=lambda: True,
-                        history_writer=writer,
-                        status_path=Path(tmpdir) / 'status.json',
-                        diagnostics_path=Path(tmpdir) / 'diag.json',
-                        loop_state=loop_state,
-                    )
-                    self.assertIn(fake_slot, loop_state['daily_history_sync_done'])
-                    self.assertNotIn('pending_scheduled_slot', loop_state)
             finally:
-                writer.close()
                 owner.session.close()
 
-    def test_priority_sync_failure_never_marks_token_completed(self) -> None:
+    def test_official_settlement_batch_failure_preserves_prior_good_cache(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / 'account-history.db'
             initialize_cache(db_path, 'DEV:acct-fail', 'OFFLINE')
-            errors: list[Exception] = []
-            writer = BrokerHistoryWriter(db_path, 'DEV:acct-fail', 'OFFLINE', on_error=errors.append)
+            writer = BrokerHistoryWriter(db_path, 'DEV:acct-fail', 'OFFLINE')
             try:
-                slot = (DAY, '15:00')
-                writer.offer({'bad': True}, priority=True, sync_token=slot)
-                deadline = time.monotonic() + 3.0
-                while not errors and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertTrue(errors)
-                self.assertFalse(writer.has_completed_sync(slot))
-                self.assertEqual(writer.sync_status()['status'], 'FAILED')
+                writer.submit_day_results(
+                    DAY,
+                    source_name='SIMNOW_CTP_SETTLEMENT',
+                    results={'FUNDS': ('COMPLETE', [{'trading_day': DAY, 'balance': '210000'}], None)},
+                )
+                writer.submit_day_results(
+                    DAY,
+                    source_name='SIMNOW_CTP_SETTLEMENT',
+                    results={'FUNDS': ('FAILED', [], 'network error')},
+                )
             finally:
                 writer.close()
+            from online_trader.runtime.account_cache import broker_report, read_history_sync_status
+
+            rep = broker_report(db_path, 'DEV:acct-fail')
+            self.assertEqual(len(rep['daily']), 1)
+            self.assertEqual(rep['daily'][0]['balance'], '210000')
+            status = read_history_sync_status(db_path, 'DEV:acct-fail')
+            self.assertEqual(status['FUNDS']['status'], 'FAILED')
 
     def test_workbench_publication_conditional_read_and_preencoded_send(self) -> None:
         pipe = 'OT-CondSnap-' + uuid4().hex[:12]

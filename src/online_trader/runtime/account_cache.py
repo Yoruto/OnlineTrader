@@ -227,7 +227,7 @@ def _migrate_v1_to_v2(db, target: Path) -> None:
                 marks[(day, category)] = reason
 
         def _copy(old: str, category: str, key_fn, insert_sql: str, key_cols: tuple[str, ...]) -> None:
-            if f'{old}_v1' not in tables:
+            if old not in tables:
                 return
             for row in db.execute(f'SELECT * FROM {old}_v1').fetchall():
                 day = row['trading_day']

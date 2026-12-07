@@ -360,7 +360,8 @@ class Stage6HistorySyncAndCredentialTests(unittest.TestCase):
         self.assertIsNone(compute_recent_trading_days('2026-11-16', None))
         self.assertIsNone(compute_recent_trading_days('2026-11-16', []))
         cal_days = ['2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13', '2026-11-16']
-        self.assertEqual(compute_recent_trading_days('2026-11-16', cal_days, count=5), ('2026-11-10', '2026-11-16'))
+        # Strictly excludes current trading day 2026-11-16 (T-1 and earlier only).
+        self.assertEqual(compute_recent_trading_days('2026-11-16', cal_days, count=5), ('2026-11-09', '2026-11-13'))
 
     def test_single_writer_history_sync_worker_isolation_and_passive_order_dedup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -369,42 +370,37 @@ class Stage6HistorySyncAndCredentialTests(unittest.TestCase):
             writer = BrokerHistoryWriter(db_path, account_key, 'TQKQ')
             self.addCleanup(writer.close)
 
-            # Passive order dedup: two snapshots with changing float_profit but identical order state.
-            for idx, flt in enumerate(('100', '250'), 1):
-                writer.offer({
-                    'account_key': account_key,
-                    'snapshot_id': f'snap-{idx}',
-                    'trading_day': '2026-11-13',
-                    'gateway_identity': 'TQKQ:1',
-                    'source_epoch': 1,
-                    'complete': True,
-                    'funds': {'balance': '100000', 'float_profit': flt},
-                    'positions': [],
-                    'orders': [{
-                        'order_id': 'ord-1', 'contract_id': 'DCE.p2701', 'direction': 'BUY',
-                        'offset': 'OPEN', 'quantity': 1, 'remaining': 1, 'status': 'ALIVE', 'limit_price': '1000',
-                    }],
-                    'trades': [],
-                }, priority=True, sync_token=f'tok-{idx}')
-
             class MixedSource:
                 source_name = 'SIM_ACCOUNT_TEST'
 
-                def fetch_category(self, category, *, account_key, provider, from_day, to_day):
-                    if category == 'TRADES':
-                        return 'COMPLETE', [{
-                            'trading_day': '2026-11-12', 'trade_id': 't-hist-1', 'order_id': 'o-hist-1',
-                            'contract_id': 'DCE.p2701', 'direction': 'BUY', 'offset': 'OPEN',
-                            'quantity': 2, 'price': '1010', 'source_time_ns': '1700000000000000000',
-                        }], None
-                    if category == 'POSITIONS':
-                        return 'COMPLETE', [], None  # Must become COMPLETE_EMPTY.
-                    raise RuntimeError('funds endpoint offline')
+                def fetch_days(self, days, *, account_key, provider):
+                    out = {}
+                    for day in days:
+                        if day == '2026-11-12':
+                            out[day] = {
+                                'TRADES': ('COMPLETE', [{
+                                    'trading_day': '2026-11-12', 'trade_id': 't-hist-1', 'order_id': 'o-hist-1',
+                                    'contract_id': 'DCE.p2701', 'direction': 'BUY', 'offset': 'OPEN',
+                                    'quantity': 2, 'price': '1010', 'source_time_ns': '1700000000000000000',
+                                }], None),
+                                'POSITIONS': ('COMPLETE', [], None),  # Must become COMPLETE_EMPTY.
+                                'FUNDS': ('FAILED', [], 'funds endpoint offline'),
+                            }
+                        else:
+                            out[day] = {
+                                'TRADES': ('COMPLETE_EMPTY', [], None),
+                                'POSITIONS': ('COMPLETE_EMPTY', [], None),
+                                'FUNDS': ('COMPLETE_EMPTY', [], None),
+                            }
+                    return out
 
             done = threading.Event()
             worker = AccountHistorySyncWorker(
                 writer, account_key=account_key, provider='TQKQ',
-                source=MixedSource(), on_complete=lambda _res: done.set(),
+                source=MixedSource(),
+                trading_days_calendar=('2026-11-10', '2026-11-12', '2026-11-13'),
+                current_trading_day='2026-11-13',
+                on_complete=lambda _res: done.set(),
             )
             self.addCleanup(worker.close)
             started, err = worker.request_range_sync('2026-11-10', '2026-11-13')
@@ -417,28 +413,31 @@ class Stage6HistorySyncAndCredentialTests(unittest.TestCase):
             self.assertEqual(status_map['TRADES']['status'], 'COMPLETE')
             self.assertEqual(status_map['TRADES']['record_count'], 1)
             self.assertEqual(status_map['POSITIONS']['status'], 'COMPLETE_EMPTY')
-            self.assertEqual(status_map['FUNDS']['status'], 'FAILED')
+            self.assertEqual(status_map['FUNDS']['status'], 'PARTIAL')
+            self.assertEqual(status_map['FUNDS']['failed_days'], ['2026-11-12'])
 
             trades_page = read_account_days(
                 db_path, account_key, from_day='2026-11-10', to_day='2026-11-13', section='trades',
             )
             self.assertEqual(len(trades_page['records']), 1)
-            self.assertEqual(trades_page['records'][0]['record_id'], 't-hist-1')
+            self.assertEqual(trades_page['records'][0]['fact']['trade_id'], 't-hist-1')
             self.assertEqual(trades_page['sync_status']['POSITIONS']['status'], 'COMPLETE_EMPTY')
 
             rep = broker_report(db_path, account_key)
             self.assertEqual(len(rep['trades']), 1)
 
             with closing(sqlite3.connect(db_path)) as conn:
-                obs_count = conn.execute('SELECT COUNT(*) FROM observed_orders').fetchone()[0]
-            self.assertEqual(obs_count, 1)
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            self.assertNotIn('observed_orders', tables)
+            self.assertNotIn('broker_snapshots', tables)
+            self.assertNotIn('history_coverage', tables)
 
     def test_unavailable_source_marks_unavail_honestly(self) -> None:
         source = AccountChannelUnavailableSource(provider='TQ_SIMNOW')
-        status, rows, reason = source.fetch_category(
-            'FUNDS', account_key='SIM:TQ_SIMNOW:1', provider='TQ_SIMNOW',
-            from_day='2026-11-10', to_day='2026-11-13',
+        res = source.fetch_days(
+            ['2026-11-12'], account_key='SIM:TQ_SIMNOW:1', provider='TQ_SIMNOW',
         )
+        status, rows, reason = res['2026-11-12']['FUNDS']
         self.assertEqual(status, 'UNAVAILABLE')
         self.assertEqual(rows, [])
         self.assertTrue(reason)

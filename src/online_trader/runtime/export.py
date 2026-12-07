@@ -39,6 +39,7 @@ _ORDER_STATUS_LABELS = {
 }
 _SOURCE_STATUS_LABELS = {
     'OBSERVED': '柜台快照',
+    'SYNCED': '官方结算单',
     'CURRENT_SESSION': '当前会话',
     'CONFLICT': '核对冲突',
 }
@@ -584,7 +585,7 @@ def build_standalone_report(
         if not _inside_range(day, from_day, to_day):
             continue
         fact = record.get('fact') if isinstance(record.get('fact'), Mapping) else record
-        if record.get('status') not in (None, 'OBSERVED', 'CURRENT_SESSION'):
+        if record.get('status') not in (None, 'OBSERVED', 'SYNCED', 'CURRENT_SESSION'):
             continue
         funds_by_day[day] = {
             'trading_day': day,
@@ -699,9 +700,9 @@ def build_standalone_report(
         if isinstance(item, Mapping) and _inside_range(item.get('trading_day'), from_day, to_day)
     ]
     observed_days = sum(
-        1 for item in filtered_coverage if item.get('status') in {'OBSERVED_PARTIAL', 'OBSERVED_INCOMPLETE'}
+        1 for item in filtered_coverage if item.get('status') in {'OBSERVED_PARTIAL', 'OBSERVED_INCOMPLETE', 'COMPLETE', 'PARTIAL'}
     )
-    incomplete_days = sum(1 for item in filtered_coverage if item.get('status') == 'OBSERVED_INCOMPLETE')
+    incomplete_days = sum(1 for item in filtered_coverage if item.get('status') in {'OBSERVED_INCOMPLETE', 'PARTIAL', 'FAILED'})
     missing_days = sum(1 for item in filtered_coverage if item.get('status') == 'NOT_OBSERVED')
 
     latest_daily = daily_rows[-1] if daily_rows else {}
@@ -792,9 +793,9 @@ def slice_standalone_report(
         if isinstance(item, Mapping) and _inside_range(item.get('trading_day'), from_day, to_day)
     ]
     observed_days = sum(
-        1 for item in coverage if item.get('status') in {'OBSERVED_PARTIAL', 'OBSERVED_INCOMPLETE'}
+        1 for item in coverage if item.get('status') in {'OBSERVED_PARTIAL', 'OBSERVED_INCOMPLETE', 'COMPLETE', 'PARTIAL'}
     )
-    incomplete_days = sum(1 for item in coverage if item.get('status') == 'OBSERVED_INCOMPLETE')
+    incomplete_days = sum(1 for item in coverage if item.get('status') in {'OBSERVED_INCOMPLETE', 'PARTIAL', 'FAILED'})
     missing_days = sum(1 for item in coverage if item.get('status') == 'NOT_OBSERVED')
     all_days = sorted(
         {row['trading_day'] for row in daily_rows if row.get('trading_day')}

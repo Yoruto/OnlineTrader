@@ -65,28 +65,17 @@ class StandaloneReportMathAndCoverageTests(unittest.TestCase):
             db_path = Path(tmp) / "account-history.db"
             initialize_cache(db_path, "DEV:cache-gap", "TQSDK_SIM")
             with closing(sqlite3.connect(db_path)) as db:
-                for seq, (day, pre_bal, bal) in enumerate(
-                    [("2026-11-09", "100000", "102000"), ("2026-11-11", "102000", "105000")],
-                    start=1,
-                ):
-                    payload = {
-                        "account_key": "DEV:cache-gap",
-                        "snapshot_id": f"snap-{seq}",
-                        "trading_day": day,
-                        "gateway_identity": "gw-1",
-                        "source_epoch": 1,
-                        "complete": True,
-                        "funds": {"pre_balance": pre_bal, "balance": bal, "available": "85000", "margin": "20000"},
-                        "positions": [],
-                        "orders": [],
-                        "trades": [],
-                    }
-                    raw = json.dumps(payload, sort_keys=True)
+                for day, pre_bal, bal in [("2026-11-09", "100000", "102000"), ("2026-11-11", "102000", "105000")]:
+                    funds = {"trading_day": day, "pre_balance": pre_bal, "balance": bal, "available": "85000", "margin": "20000"}
                     db.execute(
-                        "INSERT INTO broker_snapshots"
-                        "(snapshot_id, trading_day, gateway_identity, source_epoch, observed_at_utc, complete, payload_json, payload_hash)"
-                        " VALUES(?,?,?,?,?,?,?,?)",
-                        (f"snap-{seq}", day, "gw-1", 1, f"{day}T07:00:00Z", 1, raw, f"hash-{seq}"),
+                        "INSERT INTO historical_funds(trading_day, source_name, payload_json, observed_at_utc)"
+                        " VALUES(?,?,?,?)",
+                        (day, "SIMNOW_CTP_SETTLEMENT", json.dumps(funds, sort_keys=True), f"{day}T07:00:00Z"),
+                    )
+                    db.execute(
+                        "INSERT INTO history_sync_status(trading_day, category, status, source_name, record_count, reason, updated_at_utc)"
+                        " VALUES(?,?,?,?,?,?,?)",
+                        (day, "FUNDS", "COMPLETE", "SIMNOW_CTP_SETTLEMENT", 1, None, f"{day}T07:00:00Z"),
                     )
                 db.commit()
 
