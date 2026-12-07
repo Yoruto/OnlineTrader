@@ -452,9 +452,14 @@ class RunLogSource:
                 'error'
                 if event == 'EFFECT_DISPATCH_UNKNOWN' or reason == 'EXIT_MANUAL_TAKEOVER_REQUIRED'
                 else None
-                if event in {'ORDER_UNBLOCKED', 'STARTUP_TARGET_INFERENCE', 'UNKNOWN_NEGATIVE_RECONCILED'}
+                if event in {
+                    'ORDER_UNBLOCKED',
+                    'STARTUP_TARGET_INFERENCE',
+                    'UNKNOWN_NEGATIVE_RECONCILED',
+                    'POSITION_RETIRED_BROKER_ZERO',
+                }
                 else 'warning'
-                if event in {'ORDER_BLOCKED', 'EFFECT_DISPATCH_DEFINITELY_NOT_SENT'}
+                if event in {'ORDER_BLOCKED', 'EFFECT_DISPATCH_DEFINITELY_NOT_SENT', 'REDUCE_ALLOCATION_UNALIGNED'}
                 else None
             )
             tag = (
@@ -462,8 +467,10 @@ class RunLogSource:
                 if event == 'ORDER_UNBLOCKED'
                 else '推演'
                 if event == 'STARTUP_TARGET_INFERENCE'
+                else '成交核对'
+                if event == 'REDUCE_ALLOCATION_UNALIGNED'
                 else '核对'
-                if event == 'UNKNOWN_NEGATIVE_RECONCILED'
+                if event in {'UNKNOWN_NEGATIVE_RECONCILED', 'POSITION_RETIRED_BROKER_ZERO'}
                 else '收敛'
                 if event == 'CONVERGENCE_ACTION'
                 else '阻挡'

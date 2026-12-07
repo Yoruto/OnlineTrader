@@ -298,6 +298,8 @@ DIAGNOSTIC_EVENT_MESSAGES = {
     'CONVERGENCE_ACTION': '持仓收敛执行',
     'CONVERGENCE_DEFERRED': '持仓收敛延后',
     'UNKNOWN_NEGATIVE_RECONCILED': '未知委托否定核清',
+    'REDUCE_ALLOCATION_UNALIGNED': '平仓成交桶位未对齐（已按实成交扣减）',
+    'POSITION_RETIRED_BROKER_ZERO': '柜台可用持仓已归零（策略持仓退休）',
     'EXIT_FAILURE_CLASSIFIED': '平仓受阻分类',
     'PRE_SEND_VALIDATION_REFUSED': '发单前校验拦截',
     'SDK_SEND_REFUSED_BEFORE_QUEUE': '入队前被柜台接口拒绝',

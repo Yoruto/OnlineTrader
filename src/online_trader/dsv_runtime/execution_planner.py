@@ -123,7 +123,7 @@ def plan_execution_round(
         if not item.allow_pricing and (position := item.row.get('position')):
             controller._observe_algo_market_pause(state, position, item.market)
     for item in work:
-        controller.settle(state, item.row)
+        controller.settle(state, item.row, item.market)
     # Prepared cancels retain their budget until a later native fact. This order
     # prioritizes all cancels at dispatch, including price changes found late.
     return sorted(effects, key=lambda effect: effect['kind'] != 'CANCEL')

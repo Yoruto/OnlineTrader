@@ -2636,6 +2636,8 @@
         "StandaloneSubtractionContractsTests.test_not_started_manual_partial_close_never_activates_auto_protection_and_start_resumes",
         "StandaloneSubtractionContractsTests.test_open_only_broker_phase_rejection_never_closes_can_close_or_can_cancel",
         "StandaloneSubtractionContractsTests.test_overnight_residual_shfe_split_and_manual_attribution_rules",
+        "StandaloneSubtractionContractsTests.test_reduce_lifecycle_manual_isolation_and_broker_zero_retirement",
+        "StandaloneSubtractionContractsTests.test_reduce_lifecycle_shfe_manual_deducted_only_from_today_and_settle_guards",
         "StandaloneSubtractionContractsTests.test_reduce_ttl_expiry_holds_8s_when_manual_same_side_lots_exist",
         "StandaloneSubtractionContractsTests.test_runner_preview_external_stats_uses_per_contract_position_known",
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_buckets_greater_than_owned_never_fabricates_fills",
@@ -2645,7 +2647,8 @@
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_offset_mismatch_preserves_native_fact_without_rewriting",
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_over_owned_qty_never_goes_negative_or_allocates_excess",
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_position_buckets_error_preserves_real_fill_and_resumes_close",
-        "StandaloneSubtractionContractsTests.test_unproved_same_side_inventory_adopts_and_tops_up_at_entry_point_without_flattening"
+        "StandaloneSubtractionContractsTests.test_unproved_same_side_inventory_adopts_and_tops_up_at_entry_point_without_flattening",
+        "StandaloneSubtractionContractsTests.test_workbench_log_classifies_reduce_allocation_unaligned_as_warning_not_block"
       ],
       "case_overrides": {}
     },

@@ -247,6 +247,60 @@ class ExplicitOrderController(
         return effect
 
     @staticmethod
+    def _protected_manual_qty(position, market) -> int:
+        if market.get('manual_force_close'):
+            return 0
+        side = position['direction'].lower()
+        raw = market.get(f'manual_{side}')
+        if type(raw) is int and raw > 0:
+            return raw
+        return 0
+
+    @staticmethod
+    def _standalone_available_buckets(position, market) -> tuple[int, int, int, int, bool, bool]:
+        """Return ``(avail_total, avail_today, avail_hist, manual_qty, separated, snapshot_complete)``.
+
+        Applies binary manual-position protection strictly from live broker facts:
+        - Combined exchanges: ``avail_total = max(0, total - manual_qty)``.
+        - SHFE / INE: deduct ``manual_qty`` from today only, never from historical.
+        - ``manual_force_close=True`` disables manual protection (``manual_qty = 0``).
+        - Unconfirmed or missing manual attribution defaults to 0.
+        """
+        side = position['direction'].lower()
+        contract = market['contract_id']
+        separated = contract.split('.')[0] in {'SHFE', 'INE'}
+        manual_qty = ExplicitOrderController._protected_manual_qty(position, market)
+        total_raw = market.get(f'{side}_qty')
+        has_valid_total = type(total_raw) is int and total_raw >= 0
+        total_qty = total_raw if has_valid_total else max(0, int(total_raw or 0))
+        if not separated:
+            avail_total = max(0, total_qty - manual_qty)
+            snapshot_complete = has_valid_total and market.get('position_known') is not False
+            return avail_total, avail_total, 0, manual_qty, False, snapshot_complete
+        if market.get('position_buckets_inconsistent'):
+            return 0, 0, 0, manual_qty, True, False
+        today_raw = market.get(f'{side}_today')
+        hist_raw = market.get(f'{side}_historical')
+        has_valid_buckets = (
+            type(today_raw) is int and today_raw >= 0
+            and type(hist_raw) is int and hist_raw >= 0
+        )
+        if not has_valid_buckets:
+            today, historical = total_qty, 0
+        else:
+            today = min(total_qty, today_raw)
+            historical = max(0, total_qty - today)
+        avail_today = max(0, today - manual_qty)
+        avail_hist = historical
+        avail_total = avail_today + avail_hist
+        snapshot_complete = (
+            has_valid_total
+            and market.get('position_known') is not False
+            and (total_qty == 0 or has_valid_buckets)
+        )
+        return avail_total, avail_today, avail_hist, manual_qty, True, snapshot_complete
+
+    @staticmethod
     def _position_proof_reason(state, position, market, *, for_effect=None):
         if market.get('position_known') is False:
             return 'POSITION_FACTS_UNAVAILABLE'
@@ -254,9 +308,12 @@ class ExplicitOrderController(
         other = 'short_qty' if own == 'long_qty' else 'long_qty'
         if market.get('standalone_external_model'):
             # Standalone non-blocking & binary principle: trust live broker positions directly;
-            # never block opens/exits/repricing on internal-ledger mismatch or external orders.
-            if for_effect == 'REDUCE' and position['owned'] and market[own] <= 0:
-                return f'OWN_QTY_UNDERCOVERED({position["owned"]}>{market[own]})'
+            # never block opens/exits/repricing on internal-ledger mismatch or external orders,
+            # while isolating protected local manual lots from strategy closes.
+            if for_effect == 'REDUCE' and position['owned']:
+                avail_total, *_ = ExplicitOrderController._standalone_available_buckets(position, market)
+                if avail_total <= 0:
+                    return f'OWN_QTY_UNDERCOVERED({position["owned"]}>{avail_total})'
             return None
         if market[own] != position['owned']:
             return f'OWN_QTY_MISMATCH({position["owned"]}!={market[own]})'
@@ -308,15 +365,11 @@ class ExplicitOrderController(
         if market.get('position_known') is False:
             return [], 'POSITION_FACTS_UNAVAILABLE'
         if market.get('standalone_external_model'):
-            total_qty = int(market.get(f'{side}_qty') or 0)
-            today_raw = market.get(f'{side}_today')
-            hist_raw = market.get(f'{side}_historical')
-            if today_raw is None or hist_raw is None:
-                today, historical = total_qty, 0
-            else:
-                today = min(total_qty, max(0, int(today_raw)))
-                historical = max(0, total_qty - today)
-            separated = contract.split('.')[0] in {'SHFE', 'INE'}
+            avail_total, avail_today, avail_hist, manual_qty, separated, _ = (
+                ExplicitOrderController._standalone_available_buckets(position, market)
+            )
+            if separated and market.get('position_buckets_inconsistent'):
+                return [], 'MISSING_TODAY_HIS_BUCKETS'
             budget = close_budget(
                 market=market, orders=state.get('orders', {}).values(), direction=position['direction'],
                 trading_day=day,
@@ -325,22 +378,25 @@ class ExplicitOrderController(
             remaining_need = needed
             if separated:
                 candidates = (
-                    (('CLOSETODAY', today), ('CLOSE', historical))
+                    (('CLOSETODAY', avail_today, manual_qty), ('CLOSE', avail_hist, 0))
                     if position.get('open_day') == day
-                    else (('CLOSE', historical), ('CLOSETODAY', today))
+                    else (('CLOSE', avail_hist, 0), ('CLOSETODAY', avail_today, manual_qty))
                 )
             else:
-                candidates = (('CLOSE', total_qty),)
-            for offset, cap_qty in candidates:
+                candidates = (('CLOSE', avail_total, manual_qty),)
+            for offset, cap_qty, deduct_manual in candidates:
                 if remaining_need <= 0 or cap_qty <= 0:
                     continue
-                free = cap_qty if budget is None else budget.available(offset=offset)
+                if budget is None:
+                    free = cap_qty
+                else:
+                    free = min(cap_qty, max(0, budget.available(offset=offset) - deduct_manual))
                 qty = min(free, remaining_need)
                 if qty > 0:
                     routes.append({'native_offset': offset, 'quantity': qty})
                     remaining_need -= qty
             if not routes:
-                return [], 'CLOSE_BUDGET_EXHAUSTED' if total_qty > 0 else 'EMPTY_CLOSE_ROUTES'
+                return [], 'CLOSE_BUDGET_EXHAUSTED' if avail_total > 0 else 'EMPTY_CLOSE_ROUTES'
             return routes, None
         if (include_pending_orders and market.get('external_active_orders')
                 and not market.get('external_order_reservations')):
@@ -1055,15 +1111,16 @@ class ExplicitOrderController(
     def plan(self, state, row, market, wall_time, *, mono_time=None):
         return plan_execution_round(self, state, (SymbolExecution(row, market, wall_time, mono_time),))
 
-    def settle(self, state, row):
+    def settle(self, state, row, market=None):
         position = row['position']
         if position is None or 'close_request_at' in position:
             return
         if position['owned'] == 0 and position['entry_stopped'] and not position['children']:
             row['position'] = None
             return
-        if (position['owned'] == 0 and position['children']
-                and all(execution_resolved(order) for order in self.child_orders(state, position))):
+        children = self.child_orders(state, position)
+        all_resolved = all(execution_resolved(order) for order in children)
+        if position['owned'] == 0 and position['children'] and all_resolved:
             opens = self.child_orders(state, position, 'OPEN')
             retryable_open_unsent = (
                 opens and not position['entry_filled'] and not position['entry_stopped']
@@ -1072,6 +1129,61 @@ class ExplicitOrderController(
             if not retryable_open_unsent and (
                     position['entry_filled'] or position['entry_stopped'] or
                     not opens or opens[-1]['cancel_reason'] != 'REPRICE' or opens[-1]['broker_state'] != 'CANCELLED'):
+                if position.get('gap_exit', {}).get('day_stop'):
+                    row['day_stop'] = True
+                state['retired_positions'][position['id']] = position
+                row['position'] = None
+                return
+        if (
+            market is not None
+            and market.get('standalone_external_model')
+            and state.get('synchronized', True)
+            and type(position.get('exit_target')) is int
+            and position['exit_target'] == 0
+            and all_resolved
+        ):
+            avail_total, avail_today, avail_hist, manual_qty, _separated, snapshot_complete = (
+                self._standalone_available_buckets(position, market)
+            )
+            if snapshot_complete and avail_total == 0:
+                contract_id = market['contract_id']
+                side = position['direction'].lower()
+                payload = {
+                    'contract_id': contract_id,
+                    'position_id': position['id'],
+                    'direction': position['direction'],
+                    'owned_ledger': position.get('owned'),
+                    'broker_total_qty': market.get(f'{side}_qty'),
+                    'broker_today_qty': market.get(f'{side}_today'),
+                    'broker_historical_qty': market.get(f'{side}_historical'),
+                    'available_today': avail_today,
+                    'available_historical': avail_hist,
+                    'protected_manual_qty': manual_qty,
+                    'manual_force_close': bool(market.get('manual_force_close')),
+                    'exit_target': position['exit_target'],
+                    'reason': 'BROKER_AVAILABLE_ZERO',
+                }
+                self.journal.event('POSITION_RETIRED_BROKER_ZERO', payload)
+                diag = self._diag()
+                diag.observe_block(
+                    ('controller', contract_id, 'REDUCE'),
+                    active=False,
+                    contract_id=contract_id,
+                    position_id=position['id'],
+                    effect='REDUCE',
+                )
+                diag.emit(
+                    'POSITION_RETIRED_BROKER_ZERO',
+                    level=logging.INFO,
+                    component='EXECUTION',
+                    priority='NORMAL',
+                    contract_id=contract_id,
+                    position_id=position['id'],
+                    owned_ledger=position.get('owned'),
+                    broker_total_qty=market.get(f'{side}_qty'),
+                    protected_manual_qty=manual_qty,
+                    reason='BROKER_AVAILABLE_ZERO',
+                )
                 if position.get('gap_exit', {}).get('day_stop'):
                     row['day_stop'] = True
                 state['retired_positions'][position['id']] = position
