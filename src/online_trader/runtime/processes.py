@@ -26,3 +26,76 @@ def parent_pid(process_id: int) -> int | None:
             valid=kernel.Process32NextW(handle,ctypes.byref(entry))
         return None
     finally:kernel.CloseHandle(handle)
+
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+class _FileTime(ctypes.Structure):
+    _fields_ = [('dwLowDateTime', wintypes.DWORD), ('dwHighDateTime', wintypes.DWORD)]
+
+
+def process_creation_time(process_id: int) -> int | None:
+    """Return the Windows 64-bit FILETIME creation timestamp for ``process_id``, or None if unavailable."""
+    if not isinstance(process_id, int) or process_id <= 0:
+        return None
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+    ]
+    kernel.GetProcessTimes.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, process_id)
+    if not handle:
+        return None
+    try:
+        created, exited, kernel_t, user_t = _FileTime(), _FileTime(), _FileTime(), _FileTime()
+        if not kernel.GetProcessTimes(
+            handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel_t),
+            ctypes.byref(user_t),
+        ):
+            return None
+        return (created.dwHighDateTime << 32) | created.dwLowDateTime
+    finally:
+        kernel.CloseHandle(handle)
+
+
+class TrustedClientGuard:
+    """Verify Named Pipe peer PID, ancestry, and process creation time to prevent PID reuse."""
+
+    def __init__(self, trusted_client_pid) -> None:
+        self._source = trusted_client_pid
+        self._pinned_pid: int | None = None
+        self._pinned_created: int | None = None
+
+    def allows(self, peer_pid: int) -> bool:
+        if self._source is None:
+            return True
+        allowed = self._source() if callable(self._source) else self._source
+        if not isinstance(allowed, int) or allowed <= 0:
+            return False
+        current_created = process_creation_time(allowed)
+        if self._pinned_pid != allowed:
+            self._pinned_pid = allowed
+            self._pinned_created = current_created
+        elif self._pinned_created is not None and current_created != self._pinned_created:
+            # PID was recycled by a different process or the original process exited.
+            return False
+        if peer_pid == allowed:
+            if self._pinned_created is not None:
+                return process_creation_time(peer_pid) == self._pinned_created
+            return True
+        if parent_pid(peer_pid) == allowed:
+            if self._pinned_created is not None:
+                return process_creation_time(allowed) == self._pinned_created
+            return True
+        return False

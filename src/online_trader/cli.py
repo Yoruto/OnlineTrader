@@ -35,6 +35,7 @@ def main(argv=None):
             command.add_argument('--mode', choices=('strategy',), default='strategy')
             command.add_argument('--use-profile-file', action='store_true', help='本次以明确选定的参数文件建立新范围')
             command.add_argument('--desktop-bootstrap', action='store_true', help=argparse.SUPPRESS)
+            command.add_argument('--trusted-workbench-pid', type=int, default=None, help=argparse.SUPPRESS)
         if name == 'history':
             from online_trader.runtime.account_cache import SECTIONS
 

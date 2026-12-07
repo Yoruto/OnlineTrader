@@ -7,6 +7,7 @@ import time
 
 from online_trader.contracts.codec import encode_frame
 from online_trader.errors import TraderError
+from online_trader.runtime.processes import TrustedClientGuard
 from online_trader.transport.named_pipe import PipeListener, connect
 
 
@@ -52,8 +53,9 @@ def _validate(message):
 
 
 class WorkbenchPublication:
-    def __init__(self, pipe, *, interval_ns=PUBLICATION_INTERVAL_NS, deferred=False):
+    def __init__(self, pipe, *, interval_ns=PUBLICATION_INTERVAL_NS, deferred=False, trusted_client_pid=None):
         self._listener = PipeListener(pipe + '.snapshot', validator=_validate)
+        self._trusted_guard = TrustedClientGuard(trusted_client_pid)
         self._stop = Event()
         self._current = None
         self._current_hits = 0
@@ -167,6 +169,8 @@ class WorkbenchPublication:
         while not self._stop.is_set():
             try:
                 with self._listener.accept(timeout=.2) as connection:
+                    if not self._trusted_guard.allows(connection.peer_pid):
+                        continue
                     request = connection.recv(timeout=.25)
                     if request.get('kind') != 'read':
                         continue

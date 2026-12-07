@@ -14,7 +14,7 @@ import uuid
 from online_trader.contracts.codec import content_hash, encode_frame
 from online_trader.dsv_runtime.standalone_projection import projection_batch
 from online_trader.errors import TraderError
-from online_trader.runtime.processes import parent_pid
+from online_trader.runtime.processes import TrustedClientGuard
 from online_trader.runtime.streams import StreamHub
 from online_trader.transport.named_pipe import PipeListener
 
@@ -120,6 +120,7 @@ class ControlServer:
         self._diagnostic_sink = diagnostic_sink
         self._target_owner = True
         self._trusted_client_pid = trusted_client_pid
+        self._trusted_guard = TrustedClientGuard(trusted_client_pid)
         self._direct_workbench = bool(direct_workbench)
         self._wb_inbound: queue.Queue = queue.Queue(64)
         self._wb_waiting: list[tuple[Any, str, dict[str, Any], Any]] = []
@@ -243,12 +244,7 @@ class ControlServer:
             peer.close()
 
     def _is_trusted_peer(self, peer_pid: int) -> bool:
-        trusted_pid = self._trusted_client_pid() if callable(self._trusted_client_pid) else self._trusted_client_pid
-        if trusted_pid is None:
-            return True
-        if trusted_pid <= 0:
-            return False
-        return peer_pid == trusted_pid or parent_pid(peer_pid) == trusted_pid
+        return self._trusted_guard.allows(peer_pid)
 
     def _wb_acceptor(self, wb_listener: PipeListener) -> None:
         """Accept direct Workbench command/receipt/preview-config requests and enqueue for Owner loop."""
@@ -812,9 +808,17 @@ class ControlServer:
 
                 try:
                     if standalone:
-                        publication = WorkbenchPublication(self.listener.name, interval_ns=0, deferred=True)
+                        publication = WorkbenchPublication(
+                            self.listener.name,
+                            interval_ns=0,
+                            deferred=True,
+                            trusted_client_pid=self._trusted_client_pid,
+                        )
                     else:
-                        publication = WorkbenchPublication(self.listener.name)
+                        publication = WorkbenchPublication(
+                            self.listener.name,
+                            trusted_client_pid=self._trusted_client_pid,
+                        )
                 except (OSError, TraderError):
                     pass
             while not self._stop.is_set() and not (stop_event and stop_event.is_set()):
