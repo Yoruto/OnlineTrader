@@ -160,7 +160,13 @@ class WorkbenchRuntimeBridge:
         host._owner_lifecycle = None
         host._owner_crash_notified_boot = None
         client_store = ClientStateStore(host)
-        coordinator = RuntimeClientCoordinator(pipe_name, client_store, host)
+        coordinator = RuntimeClientCoordinator(
+            pipe_name,
+            client_store,
+            host,
+            get_history_context=host.resolve_history_sync_context,
+            get_runtime_root=host.resolve_runtime_root,
+        )
         command_bus = CommandBus(coordinator, client_store, host)
         command_bus.migrate_legacy_pending()
         client_store.runtime_changed.connect(host._runtime_client_state_changed)

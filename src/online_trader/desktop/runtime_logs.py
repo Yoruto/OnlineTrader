@@ -80,6 +80,35 @@ def executor_log_path(directory):
     return inside if inside.is_file() else directory.with_name(directory.name + '.executor.log')
 
 
+def read_runtime_log_page(root, *, before=None, limit=100):
+    """Read bounded tail pages from local runtime logs inside Workbench's background worker."""
+    if not root:
+        return {'rows': [], 'next_before': None, 'complete': True}
+    root_path = Path(root).resolve()
+    candidates = [root_path / 'logs' / 'runtime.log', root_path / 'logs' / 'runtime-view.log']
+    path = next((p for p in candidates if p.is_file()), None)
+    if path is None:
+        return {'rows': [], 'next_before': None, 'complete': True}
+    try:
+        with path.open('rb') as stream:
+            stream.seek(0, 2)
+            size = stream.tell()
+            stream.seek(max(0, size - 1_048_576))
+            raw = stream.read(1_048_576)
+    except OSError:
+        from online_trader.errors import TraderError
+
+        raise TraderError('E_RUNTIME_LOG', 'The Runtime log file cannot be read') from None
+    lines = raw.decode('utf-8', errors='replace').splitlines()[-10_000:]
+    end = len(lines) if before is None else min(int(before), len(lines))
+    start = max(0, end - max(1, min(int(limit), 500)))
+    rows = [
+        {'sequence': str(index + 1), 'occurred_at': None, 'source': 'RUNTIME_LOG', 'message': line[:512]}
+        for index, line in enumerate(lines[start:end], start=start)
+    ]
+    return {'rows': rows, 'next_before': str(start) if start else None, 'complete': start == 0}
+
+
 def matches_operation_log_recovery(record, directory, identity):
     if (identity is not None and record.get('schema_version') == 'DSV_OPERATION_LOG_RECOVERY/1'
             and (record.get('account_key'), record.get('kernel_boot_id')) == identity):
