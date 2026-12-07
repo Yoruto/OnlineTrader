@@ -326,12 +326,15 @@ class ManualOriginNonBlockingTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         return Path(tmp.name)
 
-    def test_normal_missing_corrupt_quarantine_and_recreate(self) -> None:
+    def test_exact_id_current_day_cleanup_and_corrupt_non_blocking(self) -> None:
         root = self._temp_root()
         db_file = root / 'manual-origins-test.db'
         store = ManualOrderOrigins('DEV:a1', 'OFFLINE')
         with patch.object(ManualOrderOrigins, '_path', staticmethod(lambda: db_file)):
+            # No manual order yet -> does not create DB file.
             self.assertEqual(store.orders(DAY_1), {})
+            self.assertFalse(db_file.exists())
+
             store.record(
                 day=DAY_1, order_id='ord-m1', contract='SHFE.rb2701',
                 direction='BUY', offset='OPEN', origin='MANUAL_OPEN',
@@ -339,23 +342,37 @@ class ManualOriginNonBlockingTests(unittest.TestCase):
             )
             self.assertIn('ord-m1', store.orders(DAY_1))
 
-            # Reload from fresh instance on same day reads persisted record.
+            # Reload from fresh instance on same day reads persisted exact-ID record.
             store2 = ManualOrderOrigins('DEV:a1', 'OFFLINE')
             self.assertEqual(store2.orders(DAY_1)['ord-m1'], ('SHFE.rb2701', 'BUY', 'OPEN', 'MANUAL_OPEN'))
 
-            # Corrupt DB file -> read quarantines corrupt file and returns empty without raising.
+            # No exchange_order_id alias recovery: a different native order_id is NOT matched as manual.
+            alias_order = SimpleNamespace(
+                exchange_id='SHFE', instrument_id='rb2701', direction='BUY', offset='OPEN',
+                exchange_order_id='EX-999',
+            )
+            matched = store2.match_orders(DAY_1, {'ord-different-id': alias_order})
+            self.assertNotIn('ord-different-id', matched)
+
+            # Next trading day write cleans up old trading days without deleting current trading day.
+            store2.record(
+                day=DAY_2, order_id='ord-m2', contract='SHFE.rb2701',
+                direction='BUY', offset='OPEN', origin='MANUAL_OPEN',
+            )
+            store_day2 = ManualOrderOrigins('DEV:a1', 'OFFLINE')
+            self.assertEqual(store_day2.orders(DAY_1), {})
+            self.assertIn('ord-m2', store_day2.orders(DAY_2))
+
+            # Corrupt DB file -> no quarantine/rebuild, no exception, in-memory evidence still works.
             db_file.write_bytes(b'NOT-A-SQLITE-HEADER')
             store3 = ManualOrderOrigins('DEV:a1', 'OFFLINE')
-            self.assertEqual(store3.orders(DAY_1), {})
-            self.assertTrue(list(root.glob('manual-origins-test.db.corrupt.*')))
-            # Subsequent record recreates DB cleanly.
+            self.assertEqual(store3.orders(DAY_2), {})
+            self.assertEqual(list(root.glob('manual-origins-test.db.corrupt.*')), [])
             store3.record(
-                day=DAY_1, order_id='ord-m2', contract='SHFE.rb2701',
+                day=DAY_2, order_id='ord-m3', contract='SHFE.rb2701',
                 direction='BUY', offset='OPEN', origin='MANUAL_OPEN',
-                command_id='cmd-2', child_id='child-2',
             )
-            store4 = ManualOrderOrigins('DEV:a1', 'OFFLINE')
-            self.assertIn('ord-m2', store4.orders(DAY_1))
+            self.assertIn('ord-m3', store3.orders(DAY_2))
 
     def test_load_once_per_day_never_flips_attribution_mid_boot(self) -> None:
         root = self._temp_root()
