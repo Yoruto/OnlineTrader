@@ -66,12 +66,10 @@ class Journal:
                     self._db.execute('PRAGMA user_version=2')
                     self._db.execute('INSERT INTO scope VALUES(1,?)', (canonical_bytes(scope),))
                     self._db.execute('INSERT INTO checkpoint VALUES(1,?)', (canonical_bytes(initial),))
-                elif application != _APPLICATION_ID or version not in (1, 2, TIME_SCHEMA):
+                elif application != _APPLICATION_ID or version not in (2, TIME_SCHEMA):
                     raise TraderError('E_DSV_STORE_VERSION', 'Expected a new database or a supported DSV fact store')
                 if self._read('SELECT payload FROM scope WHERE id=1') != scope:
                     raise TraderError('E_DSV_SCOPE', 'Fact store belongs to a different account, provider, day or profile')
-                if version == 1:
-                    self._upgrade_native_facts(scope['trading_day'])
             # Validate schema/scope before changing an existing database's mode.
             # Only this owner writes/checkpoints; observers must use mode=ro.
             # WAL removes ordinary readers from the writer's COMMIT lock path.
@@ -80,7 +78,11 @@ class Journal:
             if mode != 'wal' and not (memory and mode == 'memory'):
                 raise TraderError('E_DSV_STORE_MODE', 'The local fact store requires WAL support')
             self._journal_mode = mode
-            self._db.execute('PRAGMA synchronous=FULL')
+            # NORMAL under WAL keeps atomicity/consistency but may lose the last
+            # commits on sudden power loss. Acceptable because the Journal is a
+            # per-boot temporary store: the next boot never reads it and always
+            # re-syncs broker facts and startup inference first.
+            self._db.execute('PRAGMA synchronous=NORMAL')
             self._db.execute('PRAGMA wal_autocheckpoint=1000')
         except BaseException:
             self.close()
@@ -136,16 +138,6 @@ class Journal:
 
     def sdk_scope_grant(self):
         return self._read("SELECT payload FROM events WHERE kind='SDK_SCOPE_BOUND' ORDER BY seq LIMIT 1")
-
-    def _upgrade_native_facts(self, day):
-        for name, ddl in zip(('native_orders', 'native_trades'), _SCHEMA[3:5]):
-            self._db.execute(f'ALTER TABLE {name} RENAME TO {name}_v1')
-            self._db.execute(ddl)
-        self._db.execute('INSERT INTO native_orders SELECT child,?,native_id,payload FROM native_orders_v1', (day,))
-        self._db.execute('INSERT INTO native_trades SELECT ?,native_order,native_trade,payload FROM native_trades_v1', (day,))
-        self._db.execute('DROP TABLE native_orders_v1')
-        self._db.execute('DROP TABLE native_trades_v1')
-        self._db.execute('PRAGMA user_version=2')
 
     def save(self, state):
         self.save_checkpoint(canonical_bytes(state))
