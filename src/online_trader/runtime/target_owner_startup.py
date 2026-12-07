@@ -8,7 +8,6 @@ DISARMED and the first complete native frame remains mandatory.
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
-import sqlite3
 import time
 
 from online_trader.contracts.codec import canonical_bytes
@@ -19,8 +18,7 @@ from online_trader.dsv_runtime.target_diagnostics import TargetMarketDiagnostics
 from online_trader.errors import TraderError, exception_record
 from online_trader.gateway.simnow import SimNowDsvPort, strategy_port
 from online_trader.runtime.control_server import ControlServer
-from online_trader.runtime.account_cache import BrokerHistoryWriter
-from online_trader.runtime.history_sync import AccountHistorySyncWorker, SimNowCtpHistorySource
+from online_trader.runtime.history_sync import SimNowCtpHistorySource
 from online_trader.runtime.identity import runtime_identity
 from online_trader.runtime.owner_tick import classify_owner_tick_error, execute_owner_tick
 from online_trader.runtime.startup_metadata import SDK_VERSION
@@ -188,8 +186,6 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
     output = Path(output).resolve()
     connection = None
     owner = None
-    history_writer = None
-    history_sync_worker = None
     market_feed_manager = None
     market_feed_owned_by_owner = False
     status = output / 'target-owner-status.json'
@@ -351,62 +347,8 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             owner.run_directory = None
         else:
             owner.run_directory = str(output)
-        def history_error(error):
-            if diagnostic_sink is not None:
-                code = getattr(error, 'code', 'E_HISTORY_CACHE_WRITE')
-                try:
-                    diagnostic_sink.record(
-                        'HISTORY_CACHE_WRITE_FAILED', component='HISTORY', severity='WARNING',
-                        priority='HIGH',
-                        error_code=code if isinstance(code, str) and code.startswith('E_') else 'E_HISTORY_CACHE_WRITE',
-                        payload={'authority_effect': 'NONE', 'exception_type': type(error).__name__},
-                    )
-                except Exception as diag_error:
-                    log_suppressed(_LOG, 'target_owner_startup.history_diag_record', diag_error)
-            try:
-                publish_runtime_file_bytes(canonical_bytes({
-                    'runtime_boot_id': binding.boot_id, 'account_key': binding.account_key,
-                    'execution_core': 'DSV_TARGET_EXECUTION', 'authority_effect': 'NONE',
-                    'diagnostic': getattr(error, 'code', 'E_HISTORY_CACHE_WRITE'),
-                    'observed_at_utc': _utc_now(),
-                }), diagnostics)
-            except (OSError, TraderError) as diag_publish_error:
-                log_suppressed(_LOG, 'target_owner_startup.publish_history_diagnostics', diag_publish_error)
-
-        try:
-            history_writer = BrokerHistoryWriter(
-                history_cache, binding.account_key, binding.provider,
-                on_error=history_error)
-            trading_days_cal = getattr(getattr(owner, 'adapter', None), 'trading_days', None)
-            history_source = _build_history_source(
-                binding,
-                connection=connection,
-                credentials=credentials,
-                trading_days=trading_days_cal,
-                contracts=tuple(grant.value.get('contracts', ())),
-            )
-            history_sync_worker = AccountHistorySyncWorker(
-                history_writer,
-                account_key=binding.account_key,
-                provider=binding.provider,
-                source=history_source,
-            )
-            history_sync_worker.request_startup_sync(
-                grant.value['trading_day'],
-                trading_days_cal,
-            )
-        except (sqlite3.Error, OSError, TraderError) as error:
-            history_writer = None
-            history_sync_worker = None
-            history_error(error)
-            if diagnostic_sink is not None:
-                code = getattr(error, 'code', 'E_HISTORY_CACHE_INIT')
-                diagnostic_sink.record(
-                    'HISTORY_CACHE_UNAVAILABLE', component='HISTORY', severity='WARNING',
-                    priority='HIGH',
-                    error_code=code if isinstance(code, str) and code.startswith('E_') else 'E_HISTORY_CACHE_INIT',
-                    payload={'authority_effect': 'NONE', 'exception_type': type(error).__name__},
-                )
+        # Official history cache writes & CTP settlement sync live in Workbench, never Owner.
+        _ = history_cache
         publish_runtime_file_bytes(canonical_bytes({
             'phase': 'WAITING_FOR_NATIVE_SYNC', 'runtime_boot_id': binding.boot_id,
             'account_key': binding.account_key, 'entry_authority': 'DISARMED',
@@ -429,7 +371,6 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                     )
         loop_state = {
             'last_status': {'phase': 'WAITING_FOR_NATIVE_SYNC', 'entry_authority': 'DISARMED'},
-            'last_history_capture': 0.0,
             'initial_start_pending': bool(arm) and not getattr(owner, 'config_apply_pending', False),
             'initial_arm_generation': getattr(owner, 'authority_generation', 0),
             'diagnostic_reported_close_keys': set(),
@@ -474,7 +415,7 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             nonlocal close_deadlines
             execute_owner_tick(
                 owner, binding=binding, current_trading_day=current_trading_day,
-                is_complete=is_complete, history_writer=history_writer,
+                is_complete=is_complete,
                 status_path=status, diagnostics_path=diagnostics,
                 loop_state=loop_state, market_diagnostics=market_diagnostics,
                 diagnostic_sink=diagnostic_sink,
@@ -604,16 +545,6 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                 log_suppressed(_LOG, 'target_owner_startup.publish_runtime_failure', publish_error)
         raise
     finally:
-        if history_sync_worker is not None:
-            history_sync_worker.close(timeout=1.5)
-        if history_writer is not None:
-            closed_cleanly = history_writer.close()
-            if closed_cleanly is False and diagnostic_sink is not None:
-                diagnostic_sink.record(
-                    'HISTORY_CACHE_CLOSE_PARTIAL', component='HISTORY', severity='WARNING',
-                    priority='HIGH',
-                    payload={'authority_effect': 'NONE', 'coverage_status': 'PARTIAL'},
-                )
         try:
             if owner is not None:
                 owner.close()
