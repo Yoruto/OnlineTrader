@@ -121,7 +121,7 @@ class MonthRuntimeTests(unittest.TestCase):
                                               {'contract_id': CODE, 'tick': None}, {}, {})
         self.assertEqual(result[0]['reason'], 'USER_STOPPED')
 
-    def test_loss_after_symbol_phase_is_not_recorded_as_monthly_until_next_round(self):
+    def test_current_day_loss_updates_month_stop_in_single_reducer(self):
         row = self.row()
         row.update(net_loss='40', stop_days=DAYS[:3])
         self.runtime._update_stops(row, CODE, DAY, {'stop_offset': '20'}, DAYS)
@@ -136,9 +136,10 @@ class MonthRuntimeTests(unittest.TestCase):
         self.assertEqual(self.row()['stop_days'], DAYS[:4])
         self.assertEqual(self.row()['month_stop'], '2026-11')
         self.assertEqual(self.row()['net_loss'], '0')
-        self.assertFalse(self.row()['day_stop'])
+        self.assertTrue(self.row()['day_stop'])
+        self.assertEqual(self.row()['day_stop_reason'], MONTH_STOP_REASON)
 
-    def test_subsequent_round_does_not_restore_whole_month_stop(self):
+    def test_subsequent_round_keeps_month_stop_active_until_month_changes(self):
         self.row().update(day_stop=True, day_stop_reason=MONTH_STOP_REASON,
                           net_loss='40', month_stop='2026-11', stop_days=DAYS[:4])
         self.round('2026-11-16')
@@ -190,7 +191,7 @@ class MonthRuntimeTests(unittest.TestCase):
         self.round()
         self.assertTrue(self.row()['day_stop'])
 
-    def test_journal_reopen_after_day_roll_does_not_resurrect_day_stop(self):
+    def test_journal_reopen_after_day_roll_keeps_month_stop_gate(self):
         self.row().update(net_loss='40', stop_days=DAYS[:3])
         self.round('2026-11-16')
         self.runtime._journal.close()
