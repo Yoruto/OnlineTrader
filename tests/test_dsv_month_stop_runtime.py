@@ -108,6 +108,19 @@ class MonthRuntimeTests(unittest.TestCase):
         self.assertEqual(row['month_stop'], '2026-11')
         self.assertEqual(row['stop_days'], DAYS[:4])
 
+    def test_apply_round_sets_month_gate_before_entry_evaluation(self):
+        self.runtime._state['running'] = True
+        self.row().update(month_stop='2026-11', day_stop=False, day_stop_reason=None)
+        observed = []
+
+        def evaluate(state, row, market, frame, spec, *, timing=None, all_markets=None):
+            observed.append((row['day_stop'], row['day_stop_reason']))
+            return []
+
+        with patch.object(self.runtime, '_evaluate_symbol', side_effect=evaluate):
+            self.round()
+        self.assertEqual(observed, [(True, MONTH_STOP_REASON)])
+
     def test_month_marker_is_reduced_to_a_day_gate_before_entry_evaluation(self):
         self.runtime._state['running'] = True
         self.row()['month_stop'] = '2026-11'
