@@ -1,7 +1,6 @@
 """PR-3 acceptance tests for official-settlement-only account-history.db (Schema v2)."""
 
 from contextlib import closing
-import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -11,14 +10,9 @@ import unittest
 from unittest.mock import patch
 
 from online_trader.runtime.account_cache import (
-    MIGRATION_CONFLICT,
-    MIGRATION_UNVERIFIED,
-    SCHEMA,
-    SCHEMA_V1,
     BrokerHistoryWriter,
     _open_readonly,
     broker_report,
-    initialize_cache,
     read_account_days,
     read_history_sync_days,
     read_history_sync_status,
@@ -90,57 +84,6 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
             self.assertEqual(status['TRADES']['status'], 'FAILED')
             rep = broker_report(db_path, account_key)
             self.assertEqual(rep['trades'], [])
-
-    def test_v1_to_v2_migration_creates_backup_drops_snapshots_and_marks_conflicts(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / 'account-history.db'
-            account_key = 'SIM:SIMNOW:mig'
-            with closing(sqlite3.connect(db_path)) as db:
-                db.executescript(f'''
-                    CREATE TABLE broker_history_scope(
-                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                        schema_version TEXT NOT NULL, account_key TEXT NOT NULL,
-                        environment TEXT NOT NULL, provider TEXT NOT NULL, created_at_utc TEXT NOT NULL
-                    );
-                    INSERT INTO broker_history_scope VALUES(1, '{SCHEMA_V1}', '{account_key}', 'ONLINE_SIM', 'TQ_SIMNOW', '2026-11-01T00:00:00Z');
-                    CREATE TABLE broker_snapshots(snapshot_seq INTEGER PRIMARY KEY, snapshot_id TEXT, trading_day TEXT, gateway_identity TEXT, source_epoch INTEGER, observed_at_utc TEXT, complete INTEGER, payload_json TEXT, payload_hash TEXT);
-                    CREATE TABLE observed_orders(trading_day TEXT, gateway_identity TEXT, order_id TEXT, state_hash TEXT, payload_json TEXT, observed_at_utc TEXT);
-                    CREATE TABLE history_coverage(trading_day TEXT, category TEXT, coverage_state TEXT, source_epoch INTEGER, updated_at_utc TEXT);
-                    CREATE TABLE historical_trades(trading_day TEXT, source_name TEXT, trade_id TEXT, payload_json TEXT, observed_at_utc TEXT, PRIMARY KEY (trading_day, source_name, trade_id));
-                    CREATE TABLE historical_positions(trading_day TEXT, source_name TEXT, contract_id TEXT, payload_json TEXT, observed_at_utc TEXT, PRIMARY KEY (trading_day, source_name, contract_id));
-                    CREATE TABLE historical_funds(trading_day TEXT, source_name TEXT, payload_json TEXT, observed_at_utc TEXT, PRIMARY KEY (trading_day, source_name));
-                    CREATE TABLE history_sync_status(category TEXT PRIMARY KEY, status TEXT, from_day TEXT, to_day TEXT, source_name TEXT, record_count INTEGER, reason TEXT, updated_at_utc TEXT);
-                ''')
-                same_trade = json.dumps({'trading_day': '2026-11-09', 'contract_id': 'SHFE.rb2701', 'direction': 'BUY', 'offset': 'OPEN', 'trade_id': '1', 'price': '3500'}, sort_keys=True)
-                # Identical payload from two sources -> idempotent dedup, marked MIGRATION_UNVERIFIED.
-                db.execute('INSERT INTO historical_trades VALUES(?,?,?,?,?)', ('2026-11-09', 'SRC_A', '1', same_trade, '2026-11-09T10:00:00Z'))
-                db.execute('INSERT INTO historical_trades VALUES(?,?,?,?,?)', ('2026-11-09', 'SRC_B', '1', same_trade, '2026-11-09T10:00:00Z'))
-                # Conflicting payload on 2026-11-10 -> never silently overwrite, mark MIGRATION_CONFLICT.
-                f1 = json.dumps({'trading_day': '2026-11-10', 'balance': '100000'}, sort_keys=True)
-                f2 = json.dumps({'trading_day': '2026-11-10', 'balance': '100500'}, sort_keys=True)
-                db.execute('INSERT INTO historical_funds VALUES(?,?,?,?)', ('2026-11-10', 'SRC_A', f1, '2026-11-10T10:00:00Z'))
-                db.execute('INSERT INTO historical_funds VALUES(?,?,?,?)', ('2026-11-10', 'SRC_B', f2, '2026-11-10T10:00:00Z'))
-                db.commit()
-
-            initialize_cache(db_path, account_key, 'TQ_SIMNOW')
-            backup = db_path.with_name('account-history.db.pre-v2.bak')
-            self.assertTrue(backup.is_file())
-
-            with closing(sqlite3.connect(db_path)) as db:
-                version = db.execute('SELECT schema_version FROM broker_history_scope').fetchone()[0]
-                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-            self.assertEqual(version, SCHEMA)
-            self.assertNotIn('broker_snapshots', tables)
-            self.assertNotIn('observed_orders', tables)
-            self.assertNotIn('history_coverage', tables)
-
-            sync_days = {(r['trading_day'], r['category']): r for r in read_history_sync_days(db_path, account_key)}
-            self.assertEqual(sync_days[('2026-11-09', 'TRADES')]['reason'], MIGRATION_UNVERIFIED)
-            self.assertEqual(sync_days[('2026-11-10', 'FUNDS')]['reason'], MIGRATION_CONFLICT)
-
-            rep = broker_report(db_path, account_key)
-            self.assertEqual(len(rep['trades']), 1)
-            self.assertEqual(len(rep['daily']), 1)
 
     def test_ended_trading_days_exclude_current_day_and_never_guess_mon_fri(self) -> None:
         self.assertEqual(resolve_ended_trading_days(current_trading_day='2026-11-16', trading_days_calendar=None), [])

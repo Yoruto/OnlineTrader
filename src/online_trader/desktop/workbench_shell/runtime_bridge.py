@@ -168,7 +168,6 @@ class WorkbenchRuntimeBridge:
             get_runtime_root=host.resolve_runtime_root,
         )
         command_bus = CommandBus(coordinator, client_store, host)
-        command_bus.migrate_legacy_pending()
         client_store.runtime_changed.connect(host._runtime_client_state_changed)
         client_store.connection_changed.connect(host._runtime_client_connection_changed)
         coordinator.publication_observed.connect(host._runtime_observed)

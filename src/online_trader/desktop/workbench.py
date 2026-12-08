@@ -19,12 +19,8 @@ from online_trader.desktop.settings import SettingsDialog
 from online_trader.desktop.tray import WorkbenchTray
 from online_trader.desktop.workbench_layout import QUOTE_TIME_MESSAGES, WorkbenchLayout, format_reason_text
 from online_trader.desktop.workbench_shell import (
-    CONNECTION_ERRORS,  # noqa: F401 - compatibility re-export
-    RECONNECT_TIMEOUT_NS,  # noqa: F401 - compatibility re-export
-    RuntimeShutdownWorker as _RuntimeShutdownWorker,  # noqa: F401 - compatibility re-export
     WorkbenchCommandsCoordinator,
     WorkbenchMaintenanceCoordinator,
-    WorkbenchRequest as _WorkbenchRequest,  # noqa: F401 - compatibility re-export
     WorkbenchRuntimeBridge,
     WorkbenchSessionToolsCoordinator,
 )
@@ -954,9 +950,6 @@ class WorkbenchWindow(QMainWindow):
             paired_root=paired_root,
             finished=finished,
         )
-
-    def open_legacy_daily_report(self) -> None:
-        self._session_tools.open_legacy_daily_report()
 
     def _render_position_details(self, view: ProjectionRecord) -> None:
         positions = {item['position_cycle_id']:item for item in view['cycles']}

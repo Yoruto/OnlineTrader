@@ -1,61 +1,10 @@
-"""Explicit one-round TqKq grant; no credentials or standing trading authority."""
+"""Explicit finite DSV strategy scope; no credentials or standing trading authority."""
 from dataclasses import dataclass
-from datetime import datetime,timezone
+from datetime import datetime
 from pathlib import Path
 import re
 from online_trader.contracts.codec import canonical_bytes,content_hash,strict_loads
 from online_trader.errors import TraderError
-
-
-@dataclass(frozen=True,slots=True)
-class SimulationGrant:
-    _bytes:bytes
-
-    @classmethod
-    def parse(cls,raw):
-        value=strict_loads(raw)
-        required={"schema_version","grant_id","account_fingerprint","ledger_path","contracts","trading_day","not_before_utc","not_after_utc","quantity","opening_attempts","hold_seconds","authorization_reference"}
-        if type(value) is not dict or value.keys()!=required or value["schema_version"]!="KQ_MANUAL_SIM/1":
-            raise TraderError("E_ONLINE_SCOPE","Invalid explicit simulation grant")
-        if (type(value['quantity']) is not int or value['quantity']!=1 or type(value['opening_attempts']) is not int or value['opening_attempts']!=1
-                or type(value['hold_seconds']) is not int or value['hold_seconds']!=60):
-            raise TraderError("E_ONLINE_SCOPE","This boundary supports one one-lot opening and a 60-second exit only")
-        if not isinstance(value['account_fingerprint'],str) or not re.fullmatch('[0-9a-f]{16}',value['account_fingerprint']):
-            raise TraderError('E_ONLINE_SCOPE','Invalid simulated account fingerprint')
-        for key in ('grant_id','authorization_reference'):
-            if type(value[key]) is not str or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9._:-]{0,127}',value[key]):
-                raise TraderError('E_ONLINE_SCOPE','Invalid grant identity')
-        contracts=value['contracts']
-        if (type(contracts) is not list or not 1<=len(contracts)<=8 or any(type(code) is not str or not re.fullmatch(r'DCE\.[a-z]{1,3}[0-9]{4}',code) for code in contracts)
-                or len(set(contracts))!=len(contracts)):
-            raise TraderError('E_ONLINE_SCOPE','Only explicit DCE future contracts are supported by this simulation stage')
-        try:
-            start,end=(datetime.fromisoformat(value[key].replace('Z','+00:00')) for key in ('not_before_utc','not_after_utc'))
-            if any(not value[key].endswith('Z') for key in ('not_before_utc','not_after_utc')) or not 0<(end-start).total_seconds()<=600:
-                raise ValueError()
-            if start.astimezone(timezone.utc).date().isoformat()!=value['trading_day']:raise ValueError()
-            path=Path(value['ledger_path'])
-            if not path.is_absolute() or path.name!='ledger.db':raise ValueError()
-        except (ValueError,TypeError,AttributeError):raise TraderError('E_ONLINE_SCOPE','Grant needs explicit UTC window, day and absolute ledger path') from None
-        return cls(canonical_bytes(value))
-
-    @classmethod
-    def load(cls,path):
-        try:
-            with Path(path).open('rb') as stream:raw=stream.read(32769)
-        except OSError as error:raise TraderError('E_ONLINE_SCOPE','Cannot read simulation grant') from error
-        if len(raw)>32768:raise TraderError('E_ONLINE_SCOPE','Simulation grant exceeds size limit')
-        return cls.parse(raw)
-
-    @property
-    def value(self):return strict_loads(self._bytes)
-    @property
-    def content_hash(self):return content_hash(self.value)
-    @property
-    def account_key(self):return 'SIM:KQ:'+self.value['account_fingerprint']
-    def in_window(self,now):
-        value=self.value
-        return datetime.fromisoformat(value['not_before_utc'].replace('Z','+00:00'))<=now<=datetime.fromisoformat(value['not_after_utc'].replace('Z','+00:00'))
 
 
 @dataclass(frozen=True,slots=True)
@@ -74,9 +23,8 @@ class DsvSimulationGrant:
                   'not_before_utc','not_after_utc','max_order_quantity','opening_attempts','risk_budget',
                   'profile_hash','calendar_hash','authorization_reference'}
         target_schemas = {'KQ_DSV_DESKTOP/1', 'SIMNOW_DSV_DESKTOP/1'}
-        replacement_schemas = {'KQ_DSV_REPLACEMENT/1', 'SIMNOW_DSV_REPLACEMENT/1'}
-        multi_day_schemas = target_schemas | replacement_schemas | {'KQ_DSV_SIM/2', 'SIMNOW_DSV_SIM/1', 'SIMNOW_DSV_AUTO/1',
-                                             'KQ_WORKBENCH_SIM/1', 'SIMNOW_WORKBENCH_SIM/1'}
+        multi_day_schemas = target_schemas | {'SIMNOW_DSV_SIM/1', 'SIMNOW_DSV_AUTO/1',
+                                              'KQ_WORKBENCH_SIM/1', 'SIMNOW_WORKBENCH_SIM/1'}
         if schema in target_schemas:
             required.remove('opening_attempts')
             required.add('daily_targets_per_contract')
@@ -87,7 +35,7 @@ class DsvSimulationGrant:
                     raise TraderError('E_ONLINE_SCOPE','External position allocation needs an explicit boolean policy')
                 required.add('allow_external_allocation')
         if schema=='SIMNOW_DSV_AUTO/1':required=required|{'auto_offsets'}
-        if value.keys()!=required or schema not in multi_day_schemas|{'KQ_DSV_SIM/1'}:
+        if value.keys()!=required or schema not in multi_day_schemas:
             raise TraderError('E_ONLINE_SCOPE','Expected an independent finite DSV simulation grant')
         if value['schema_version'] in multi_day_schemas:
             from online_trader.scheduling.calendar import _day
@@ -99,8 +47,6 @@ class DsvSimulationGrant:
             for day in days:_day(day)
             if value['schema_version'] in {'KQ_WORKBENCH_SIM/1','SIMNOW_WORKBENCH_SIM/1'} and value['resume_entries_on_day_change']:
                 raise TraderError('E_ONLINE_SCOPE','Manual workbench authority must be granted again after a cabinet-day change')
-            if schema in replacement_schemas and (value['resume_entries_on_day_change'] or 'allow_external_allocation' in value):
-                raise TraderError('E_ONLINE_SCOPE','Replacement requires explicit restart and owned-only execution')
         if value['schema_version']=='SIMNOW_DSV_AUTO/1':
             policy=value['auto_offsets']
             if (type(policy) is not dict or policy.keys()!={'schema_version','as_of_date','last_completed_day'}
@@ -131,7 +77,7 @@ class DsvSimulationGrant:
             raise TraderError('E_ONLINE_SCOPE','Explicit supported future contracts are required')
         try:
             start,end=(datetime.fromisoformat(value[key].replace('Z','+00:00')) for key in ('not_before_utc','not_after_utc'))
-            limit=86400 if value['schema_version'] in {'KQ_DSV_SIM/1','SIMNOW_DSV_AUTO/1'} else 366*86400
+            limit=86400 if value['schema_version']=='SIMNOW_DSV_AUTO/1' else 366*86400
             if not value['not_before_utc'].endswith('Z') or not value['not_after_utc'].endswith('Z') or not 0<(end-start).total_seconds()<=limit:
                 raise ValueError()
             from datetime import date
@@ -167,8 +113,6 @@ class DsvSimulationGrant:
         return {'opening_attempts': self.value['opening_attempts']}
     @property
     def manual_workbench(self):return self.value['schema_version'] in {'KQ_WORKBENCH_SIM/1','SIMNOW_WORKBENCH_SIM/1'}
-    @property
-    def replacement(self):return self.value['schema_version'] in {'KQ_DSV_REPLACEMENT/1','SIMNOW_DSV_REPLACEMENT/1'}
     @property
     def external_allocation_allowed(self):return self.value.get('allow_external_allocation',self.manual_workbench)
     @property

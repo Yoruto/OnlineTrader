@@ -27,7 +27,7 @@ def _deny_remote(uri: str) -> Resource:
 def _validators() -> dict[str, Draft202012Validator]:
     resources = files("online_trader").joinpath("resources")
     schemas = {name: strict_loads(resources.joinpath(name).read_bytes()) for name in
-               ("ipc.schema.json", "workbench-ipc.schema.json", "protection-plan.schema.json", "protection-plan-v1.1.schema.json", "protection-plan-v1.2.schema.json", "protection-plan-v1.3.schema.json")}
+               ("ipc.schema.json", "workbench-ipc.schema.json", "protection-plan.schema.json")}
     for schema in schemas.values():
         Draft202012Validator.check_schema(schema)
     registry = Registry(retrieve=_deny_remote).with_resources(
@@ -74,6 +74,4 @@ def validate_message(message: dict[str, Any]) -> None:
 
 
 def validate_plan(plan: dict[str, Any]) -> None:
-    version=plan.get("schema_version")
-    name = f"protection-plan-v{version}.schema.json" if version in ("1.1", "1.2", "1.3") else "protection-plan.schema.json"
-    _validate(name, plan)
+    _validate("protection-plan.schema.json", plan)

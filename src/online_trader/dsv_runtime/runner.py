@@ -939,7 +939,6 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 tick = None
             observed = market | {'tick': tick, 'external_order_reservations': external_by_contract.get(contract, ())}
             if timing:
-                self._identify_legacy_timers(row, contract, timing)
                 timing.recover(row, contract)
                 if position := row['position']:
                     timing.recover(position, position['id'])

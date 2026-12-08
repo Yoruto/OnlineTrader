@@ -1346,7 +1346,7 @@ def create_standalone_owner(database, *, binding, connection, profile, calendar,
     standalone_scope = schema in {'KQ_DSV_DESKTOP/1', 'SIMNOW_DSV_DESKTOP/1'} or (
         schema == 'SIMNOW_DSV_SIM/1'
         and str(grant.value.get('authorization_reference', '')).startswith('AUTO:'))
-    if (grant is None or grant.replacement
+    if (grant is None
             or not standalone_scope
             or (grant.account_key, grant.provider) != (binding.account_key, binding.provider)
             or not connection.broker_connected or connection.read_only or not connection.complete()):

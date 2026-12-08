@@ -339,7 +339,7 @@ class ManualOriginNonBlockingTests(unittest.TestCase):
             store.record(
                 day=DAY_1, order_id='ord-m1', contract='SHFE.rb2701',
                 direction='BUY', offset='OPEN', origin='MANUAL_OPEN',
-                command_id='cmd-1', child_id='child-1',
+                child_id='child-1',
             )
             self.assertIn('ord-m1', store.orders(DAY_1))
             self.assertTrue(store.flush(timeout_seconds=2.0))
@@ -395,7 +395,7 @@ class ManualOriginNonBlockingTests(unittest.TestCase):
             store.record(
                 day=DAY_1, order_id='ord-1', contract='SHFE.rb2701',
                 direction='BUY', offset='OPEN', origin='MANUAL_OPEN',
-                command_id='cmd-1', child_id='child-1',
+                child_id='child-1',
             )
             self.assertTrue(store.flush(timeout_seconds=2.0))
             loaded = store.orders(DAY_1)

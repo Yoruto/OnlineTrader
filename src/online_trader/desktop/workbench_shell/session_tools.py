@@ -254,9 +254,6 @@ class WorkbenchSessionToolsCoordinator:
             can_attach=can_reattach,
         )
 
-    def open_legacy_daily_report(self) -> None:
-        self.open_reports()
-
     def attach_selected(self) -> None:
         host = self._host
         if host._runtime_mode:

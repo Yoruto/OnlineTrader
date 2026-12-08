@@ -1,13 +1,11 @@
 """Persist the NTP anchor across owner processes in the same operating-system boot."""
 
-from contextlib import closing
 import ctypes
 from hashlib import sha256
 import json
 import math
 import os
 from pathlib import Path
-import sqlite3
 import sys
 from tempfile import NamedTemporaryFile
 import time
@@ -130,21 +128,3 @@ class ProtectionClockAnchor:
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     pass
-
-
-def legacy_protection_pending(grant):
-    """Inspect original responsibilities through the read-only ledger before login."""
-    ledger = Path(grant.value['ledger_path']).resolve()
-    if not ledger.is_file():
-        return False
-    try:
-        with closing(sqlite3.connect(ledger.as_uri() + '?mode=ro', uri=True, timeout=1)) as connection:
-            return connection.execute("""
-                SELECT 1 FROM position_cycles AS cycle
-                JOIN protection_plans AS plan USING (position_cycle_id)
-                WHERE cycle.lifecycle != 'CLOSED'
-                  AND json_extract(plan.plan_json, '$.approval_record_id') = ?
-                LIMIT 1
-            """, (grant.value['grant_id'],)).fetchone() is not None
-    except sqlite3.Error:
-        return False

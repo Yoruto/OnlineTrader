@@ -647,17 +647,6 @@ class CommandBus(QObject):
     def has_inflight(self):
         return bool(self._requests)
 
-    def migrate_legacy_pending(self):
-        """Ignore legacy durable pending slots under broker-authoritative startup."""
-        if self._pending_storage_error is not None:
-            return
-        try:
-            records = self._registry.migrate_legacy_slot()
-        except TraderError as error:
-            self._record_storage_error(error)
-            return
-        self._replace_pending(records)
-
     def _result(self, response):
         request = self._requests.pop(response.get('request_id'), None)
         if request is None:

@@ -36,7 +36,7 @@ from online_trader.desktop.workbench_ui.view_state import (  # noqa: E402
     derive_market_health_display,
     derive_tray_status,
 )
-from online_trader.transport.runtime_view import MAX_AGE_NS  # noqa: E402
+from online_trader.transport.workbench_snapshot import MAX_AGE_NS  # noqa: E402
 from qa.view_perf_baseline import (  # noqa: E402
     SCHEMA_VERSION,
     FakeRuntimeSnapshotBuilder,

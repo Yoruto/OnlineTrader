@@ -13,13 +13,8 @@ from online_trader.contracts.codec import strict_loads
 
 
 UPLOAD_SCHEMA = "ONLINE_TRADER_DIAGNOSTIC_UPLOAD/2"
-LEGACY_UPLOAD_SCHEMA = "ONLINE_TRADER_DIAGNOSTIC_UPLOAD/1"
 UPLOAD_BACKEND = "JIHULAB_GENERIC_PACKAGE"
-_CONFIG_KEYS_V1 = {
-    "schema_version", "enabled", "backend", "host", "project_id", "project_path",
-    "package_name", "private_token", "connect_timeout_seconds", "upload_timeout_seconds",
-}
-_CONFIG_KEYS_V2 = {
+_CONFIG_KEYS = {
     "schema_version", "enabled", "backend", "host", "project_id", "project_path",
     "package_name", "auth_kind", "token", "request_timeout_seconds",
 }
@@ -82,10 +77,9 @@ def load_upload_config(runtime_root) -> UploadConfig | None:
     if type(value) is not dict:
         raise ValueError("invalid diagnostic upload configuration fields")
     schema = value.get("schema_version")
-    expected_keys = _CONFIG_KEYS_V2 if schema == UPLOAD_SCHEMA else _CONFIG_KEYS_V1
-    if set(value) != expected_keys:
+    if set(value) != _CONFIG_KEYS:
         raise ValueError("invalid diagnostic upload configuration fields")
-    if schema not in {UPLOAD_SCHEMA, LEGACY_UPLOAD_SCHEMA} or type(value["enabled"]) is not bool:
+    if schema != UPLOAD_SCHEMA or type(value["enabled"]) is not bool:
         raise ValueError("invalid diagnostic upload configuration schema")
     if not value["enabled"]:
         return None
@@ -98,14 +92,9 @@ def load_upload_config(runtime_root) -> UploadConfig | None:
     package_name = value["package_name"]
     if not isinstance(package_name, str) or _SAFE_NAME.fullmatch(package_name) is None:
         raise ValueError("invalid diagnostic package name")
-    if schema == LEGACY_UPLOAD_SCHEMA:
-        auth_kind = "PERSONAL_ACCESS_TOKEN"
-        token = value["private_token"]
-        request_timeout = value["upload_timeout_seconds"]
-    else:
-        auth_kind = value["auth_kind"]
-        token = value["token"]
-        request_timeout = value["request_timeout_seconds"]
+    auth_kind = value["auth_kind"]
+    token = value["token"]
+    request_timeout = value["request_timeout_seconds"]
     if auth_kind not in _AUTH_HEADERS:
         raise ValueError("unsupported diagnostic upload authentication")
     if type(request_timeout) is not int or not 1 <= request_timeout <= 30:

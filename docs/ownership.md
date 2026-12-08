@@ -35,7 +35,7 @@ actual = MANUAL（本机人工份额） + OWNED（策略周期持有份额） + 
 - `MANUAL`：由本机当日成交按时间顺序回放得到的**可证明下界**（`manual_inventory.classify_manual_inventory`），且不超过 `actual`。
 - `OWNED`：当前策略周期（`row['position']`）记录的持有手数，仅当方向一致时计入。
 - `EXTERNAL = max(0, actual - MANUAL - OWNED)`，按非人工处理。
-- 在平仓预算里，`EXTERNAL` 与 `OWNED` 同属"非人工"，由策略目标统一收敛；`MANUAL` 仅在用户显式操作下减少。
+- 在平仓预算里，`EXTERNAL` 与 `OWNED` 同属"非人工"，由策略目标统一收敛。用户可显式平掉 `MANUAL`；自动收敛在当前盘段进入强平窗口时才释放对应人工份额。错过强平窗口的补平仅释放该收盘前成交且仍有剩余的人工份额，同交易日后续盘段新开的人工仓继续受保护。
 
 ### 3.1 人工份额回放规则（消耗顺序）
 

@@ -332,12 +332,17 @@ class OwnerProjectionOffloadAndIdleSkipTests(unittest.TestCase):
         adapter._last_committed_ref_status = 'TRUSTED_UTC'
         adapter._last_committed_round_mono_ns = 10 * NS_PER_SECOND
         adapter.account = object()
-        adapter.api = SimpleNamespace(get_order=lambda **_: {}, get_trade=lambda **_: {})
+        adapter.api = SimpleNamespace(
+            get_order=lambda **_: {},
+            get_trade=lambda **_: {},
+            get_position=lambda **_: {},
+        )
         state = {
             'synchronized': True,
             'sequence': 2,
             'trading_day': '2026-11-24',
             'running': True,
+            'startup_inferred': True,
             'owner_fault_code': None,
             'clock_recovery_required': False,
             'orders': {},

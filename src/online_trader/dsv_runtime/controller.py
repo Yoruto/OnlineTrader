@@ -121,9 +121,6 @@ class ExplicitOrderController(
             self._diagnostics = tracker
         return tracker
 
-    def _is_standalone(self) -> bool:
-        return True
-
     @staticmethod
     def _disarm_all_entries(state) -> None:
         """Globally disarm new entries and stop remaining open targets across every active contract."""

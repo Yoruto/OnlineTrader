@@ -31,7 +31,6 @@ from online_trader.runtime.control_server import ControlServer  # noqa: E402
 from online_trader.runtime.account_cache import BrokerHistoryWriter, initialize_cache  # noqa: E402
 from online_trader.runtime.account_publication import AccountPublication  # noqa: E402
 from online_trader.runtime.owner_tick import execute_owner_tick  # noqa: E402
-from online_trader.transport.runtime_view import ViewHistory  # noqa: E402
 from online_trader.transport.workbench_snapshot import (  # noqa: E402
     WorkbenchPublication,
     read_workbench_publication,
@@ -412,28 +411,6 @@ class OwnerAndProjectionHotPathTests(unittest.TestCase):
                 self.assertIn('status_projection', direct_view)
             finally:
                 owner.session.close()
-
-    def test_view_history_publish_skips_content_hash_for_duplicate_published_ns(self) -> None:
-        history = ViewHistory()
-        now = time.monotonic_ns()
-        pub = {
-            'published_ns': now,
-            'base': {'records': [{'record_type': 'ACCOUNT', 'record_id': 'DEV:hv', 'record_revision': '1'}]},
-            'view': {
-                'account_key': 'DEV:hv',
-                'kernel_boot_id': 'boot-1',
-                'entry_authority': 'DISARMED',
-                'markets': [],
-                'cycles': [],
-                'orders': [],
-                'trades': [],
-                'commands': [],
-            },
-        }
-        history.publish(pub)
-        with patch('online_trader.transport.runtime_view.content_hash', side_effect=AssertionError('should skip hash')):
-            history.publish(pub)
-            history.publish(pub | {'published_ns': now - 1})
 
 
 class ViewSemanticsAndDeferredRenderTests(unittest.TestCase):

@@ -37,7 +37,6 @@ _LOG = logging.getLogger(__name__)
 
 
 REQUEST_SCHEMA = "ONLINE_TRADER_DIAGNOSTIC_REPORT_REQUEST/2"
-LEGACY_REQUEST_SCHEMA = "ONLINE_TRADER_DIAGNOSTIC_REPORT_REQUEST/1"
 MANIFEST_SCHEMA = "ONLINE_TRADER_DIAGNOSTIC_MANIFEST/1"
 _MAX_SOURCE_FILE = 8 * 1024 * 1024
 _MAX_BUNDLE_INPUT = 32 * 1024 * 1024
@@ -253,19 +252,12 @@ def _read_request(path: Path) -> dict:
     if type(value) is not dict:
         raise ValueError("invalid diagnostic report request")
     schema = value.get("schema_version")
-    legacy = {
+    expected_keys = {
         "schema_version", "report_id", "report_reason", "requested_at_utc", "runtime_boot_id",
         "runtime_process_instance_id", "clean_shutdown", "diagnostic_protocol",
+        "trigger_key", "expected_sources",
     }
-    current = legacy | {"trigger_key", "expected_sources"}
-    if schema == LEGACY_REQUEST_SCHEMA and set(value) == legacy:
-        value = value | {
-            "trigger_key": None,
-            "expected_sources": {"runtime": bool(value.get("runtime_process_instance_id")),
-                                 "runtime_view": True,
-                                 "workbench": False},
-        }
-    elif schema != REQUEST_SCHEMA or set(value) != current:
+    if schema != REQUEST_SCHEMA or set(value) != expected_keys:
         raise ValueError("invalid diagnostic report request")
     if not isinstance(value["report_id"], str) or not value["report_id"].startswith("report-"):
         raise ValueError("invalid diagnostic report identity")

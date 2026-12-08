@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from html import escape
 
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout
@@ -51,6 +52,7 @@ class ManualTradingPanel:
         self._selection_binding: tuple[str, str, str | None] | None = None
         self._price_scope: tuple[str, str, str | None] | None = None
         self.manual_catalog: Sequence[str] | None = None
+        self._account_label = ''
 
     @staticmethod
     def _binding(view: ProjectionRecord) -> tuple[str, str, str | None]:
@@ -70,7 +72,8 @@ class ManualTradingPanel:
         self.manual_scoped_codes = ()
         self.manual_catalog_status.clear()
         self.manual_status.setText('等待所选账号同步')
-        self.manual_funds.setText('资金未知')
+        self._account_label = ''
+        self.manual_funds.setText('等待账户同步')
         self.manual_quote.setText('等待行情')
         for grid in self.manual_tables.values():
             grid.setRowCount(0)
@@ -82,10 +85,11 @@ class ManualTradingPanel:
     def set_connection_status(self, message: str) -> None:
         self.manual_status.setText(message)
 
-    def apply_context(self, view: ProjectionRecord, *, connection_text: str, funds_text: str) -> None:
+    def apply_context(self, view: ProjectionRecord, *, connection_text: str, account_label: str) -> None:
         self._view = view
+        self._account_label = account_label
         self.manual_status.setText(connection_text)
-        self.manual_funds.setText(funds_text.replace(' · ', '\n'))
+        self.render_funds()
         config = view['configuration']
         mode = config.get('manual_close_price_mode')
         scope = (view['account_key'], view['kernel_boot_id'], mode)
@@ -183,14 +187,15 @@ class ManualTradingPanel:
         self.manual_notice = QLabel('人工交易需要独立人工范围')
         order.addWidget(self.manual_notice)
         order.addStretch()
-        quote = group('实时行情（当前选中合约）', columns, stretch=4)
+        quote = group('行情盘口', columns, stretch=4)
         self.manual_quote = QLabel('等待行情')
         self.manual_quote.setAlignment(Qt.AlignTop)
+        self.manual_quote.setTextFormat(Qt.RichText)
         quote.addWidget(self.manual_quote)
-        funds = group('账户', columns, stretch=3)
+        funds = group('账户资金（元）', columns, stretch=3)
         self.manual_funds = QLabel('等待同步')
-        self.manual_funds.setWordWrap(True)
         self.manual_funds.setAlignment(Qt.AlignTop)
+        self.manual_funds.setTextFormat(Qt.RichText)
         funds.addWidget(self.manual_funds)
         layout.addLayout(columns, 3)
         summary = group('当日委托、成交与持仓', layout, stretch=4)
@@ -399,7 +404,7 @@ class ManualTradingPanel:
         return next(
             (
                 item
-                for item in (self._view or {}).get('markets', [])
+                for item in (self._get_current_view() or self._view or {}).get('markets', [])
                 if item['contract_id'] == self.manual_code.currentText()
             ),
             {},
@@ -411,35 +416,78 @@ class ManualTradingPanel:
         self.update_manual_open_controls()
         quote = self.current_market()
         stamp = quote.get('source_time_utc')
+        code = escape(self.manual_code.currentText())
+        if not quote:
+            self.manual_quote.setText(f'<b>{code}</b><br>等待行情' if code else '等待行情')
+            return
+        fresh = quote.get('fresh')
+        time_text = beijing(stamp).strftime('%H:%M:%S') if stamp else '—'
+        last = escape(display_value(quote.get('last')))
+        book = [
+            '<table width="100%" cellspacing="0" cellpadding="2">'
+            '<tr bgcolor="#edf2f8"><td>档位</td><td align="right">价格</td><td align="right">挂单量</td></tr>'
+        ]
+        for side, label, levels, color, highlight in (
+            ('ask', '卖', range(5, 0, -1), '#17674f', '#edf7f2'),
+            ('bid', '买', range(1, 6), '#a4313c', '#fff1f1'),
+        ):
+            for level in levels:
+                price = quote.get(f'{side}{level}') if fresh else None
+                size = quote.get(f'{side}_volume{level}') if price is not None else None
+                background = highlight if level == 1 else '#ffffff'
+                book.append(
+                    f'<tr bgcolor="{background}"><td style="color:{color}">{label}{level}</td>'
+                    f'<td align="right">{escape(display_value(price))}</td>'
+                    f'<td align="right">{escape(display_value(size))}</td></tr>'
+                )
+        book.append('</table>')
         rows = [
-            (('合约', self.manual_code.currentText()), ('最新价', quote.get('last'))),
-            (('买一', quote.get('bid1')), ('买一量', quote.get('bid_volume1'))),
-            (('卖一', quote.get('ask1')), ('卖一量', quote.get('ask_volume1'))),
             (('开盘', quote.get('open')), ('最高', quote.get('day_high'))),
             (('最低', quote.get('day_low')), ('昨结', quote.get('pre_settlement'))),
             (('今结', quote.get('settlement')), ('成交量', quote.get('volume'))),
             (('持仓量', quote.get('open_interest')), ('涨停', quote.get('upper_limit'))),
             (('跌停', quote.get('lower_limit')), ('保证金/手', quote.get('margin'))),
             (('手续费/手', quote.get('commission')), ('最小变动', quote.get('price_tick'))),
-            (('行情时间', beijing(stamp).strftime('%H:%M:%S') if stamp else None),),
         ]
-        self.manual_quote.setText(
-            '\n'.join('     '.join(f'{label}   {display_value(value)}' for label, value in line) for line in rows)
+        stats = ''.join(
+            '<tr>' + ''.join(
+                f'<td style="color:#52647d">{label}</td><td align="right">{escape(display_value(value))}</td>'
+                for label, value in line
+            ) + '</tr>'
+            for line in rows
         )
-        account = self._view.get('account_metrics')
-        if account:
-            fields = [
-                ('账户权益', 'balance'),
-                ('可用资金', 'available'),
-                ('占用保证金', 'margin'),
-                ('风险度', 'risk_ratio'),
-                ('平仓盈亏', 'close_profit'),
-                ('持仓盈亏', 'position_profit'),
-                ('手续费', 'commission'),
-                ('昨结权益', 'pre_balance'),
-            ]
-            values = {key: account.get(key) for _, key in fields}
-            risk = values['risk_ratio']
-            if risk is not None:
-                values['risk_ratio'] = f'{Decimal(risk):.2%}'
-            self.manual_funds.setText('\n'.join(f'{label}   {display_value(values[key])}' for label, key in fields))
+        status = time_text if fresh else f'{time_text} · 行情未更新'
+        self.manual_quote.setText(
+            f'<b>{code}</b> &nbsp; <span style="color:#52647d">{status}</span><br>'
+            f'最新价 &nbsp; <span style="font-size:17pt;font-weight:600">{last}</span>'
+            f'{"".join(book)}<table width="100%" cellspacing="0" cellpadding="2">{stats}</table>'
+        )
+
+    def render_funds(self) -> None:
+        account = (self._view or {}).get('account_metrics') or {}
+        fields = (
+            ('账户权益', 'balance'), ('可用资金', 'available'), ('占用保证金', 'margin'),
+            ('风险度', 'risk_ratio'), ('持仓盈亏', 'position_profit'), ('平仓盈亏', 'close_profit'),
+            ('手续费', 'commission'), ('昨结权益', 'pre_balance'),
+        )
+        rows = []
+        for label, key in fields:
+            raw = account.get(key)
+            value = Decimal(raw) if raw is not None else None
+            amount = '—'
+            if value is not None:
+                amount = f'{value:.2%}' if key == 'risk_ratio' else f'{value:,.2f}'
+            accent = key in {'balance', 'available'}
+            color = '#102d52'
+            if key in {'position_profit', 'close_profit'} and value:
+                color = '#a4313c' if value > 0 else '#17674f'
+            style = f'color:{color};font-size:{"13pt" if accent else "10pt"}'
+            background = '#edf2f8' if accent else '#ffffff'
+            rows.append(
+                f'<tr bgcolor="{background}"><td style="color:#52647d">{label}</td>'
+                f'<td align="right" style="{style}">{amount}</td></tr>'
+            )
+        heading = escape(self._account_label)
+        self.manual_funds.setText(
+            f'<b>{heading}</b><table width="100%" cellspacing="0" cellpadding="5">{"".join(rows)}</table>'
+        )

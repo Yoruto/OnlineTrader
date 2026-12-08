@@ -13,12 +13,12 @@ from online_trader.configuration.rollover import expiry_date
 from online_trader.contracts.codec import canonical_bytes, content_hash
 from online_trader.domain.values import decimal_text, decimal_value, identifier, quantity
 from online_trader.dsv_core.transition import _lots, _open_quantity_issue, price_value
-from online_trader.dsv_runtime.target_execution import occupied_contracts
+from online_trader.dsv_runtime.target_execution import occupied_contracts, protected_manual_qty
 from online_trader.dsv_runtime.controller import CancelNotAttempted, SendNotAttempted, legal_price
 from online_trader.dsv_runtime.controller_convergence import active_startup_disposals
 from online_trader.dsv_runtime.order_risk import execution_resolved, order_risk
 from online_trader.dsv_runtime.market_health import evaluate_market_health
-from online_trader.dsv_runtime.manual_inventory import classify_manual_inventory
+from online_trader.dsv_runtime.manual_inventory import replay_manual_inventory
 from online_trader.dsv_runtime.market_permissions import (
     classify_market_phase_rejection,
     evaluate_market_permissions,
@@ -117,7 +117,6 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             and str(grant.value.get('authorization_reference', '')).startswith('AUTO:'))
         if account is None or (_connection is None and not account_key.startswith('DEV:')) or (
                 _connection is not None and (type(grant) is not DsvSimulationGrant
-                or grant.replacement
                 or not standalone_scope
                 or grant.account_key != account_key or _connection.api is not api or _connection.account is not account
                 or not _connection.broker_connected or _connection.read_only)):
@@ -484,7 +483,6 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             receipt = session.command(command)
             if (
                 command.get('action') == 'RECONCILE'
-                and getattr(self, 'owner_mode', None) == 'STANDALONE'
                 and any(
                     isinstance(rec, dict) and rec.get('status') == 'EVIDENCE_PENDING'
                     for rec in (session.snapshot().get('startup_recovery') or {}).values()
@@ -1150,9 +1148,7 @@ class DsvSdkAdapter(SdkReconciliationMixin):
         return None
 
     def _live_trading_status(self, code):
-        if getattr(self, 'owner_mode', None) != 'STANDALONE':
-            return None
-        getter = getattr(self.api, 'get_trading_status', None)
+        getter = getattr(getattr(self, 'api', None), 'get_trading_status', None)
         if not callable(getter) or getattr(self.api, '_backtest', False):
             return None
         if getattr(self, '_trading_status_supported', None) is False:
@@ -1931,16 +1927,27 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             code = market['contract_id']
             if code not in affected or code not in facts:
                 continue
-            retained, result[code] = classify_manual_inventory(facts[code]['today_trades'], origins, contract=code)
             cutoff = market.get('liquidation_at')
             prior = market.get('prior_liquidation') or {}
             force_close = bool(
-                (cutoff and (datetime.fromisoformat(cutoff) - sample.utc).total_seconds() <= close_seconds)
-                or prior.get('trading_day') == day
+                cutoff and 0 < (datetime.fromisoformat(cutoff) - sample.utc).total_seconds() <= close_seconds
+            )
+            prior_close_ns = None
+            if close_seconds and prior.get('trading_day') == day:
+                prior_close_ns = delta_ns(
+                    datetime.fromisoformat(prior['close_utc']), datetime(1970, 1, 1, tzinfo=timezone.utc),
+                )
+            retained, overdue, result[code] = replay_manual_inventory(
+                facts[code]['today_trades'], origins, contract=code, prior_close_ns=prior_close_ns,
             )
             market['manual_force_close'] = force_close
             for side in ('long', 'short'):
-                market['manual_' + side] = min(retained[side.upper()], market[side + '_today'])
+                total = retained[side.upper()]
+                manual_qty = min(total, market[side + '_today'])
+                market[f'manual_{side}'] = manual_qty
+                market[f'manual_protected_{side}'] = 0 if force_close else min(
+                    manual_qty, total - overdue[side.upper()],
+                )
         return result
 
     def _append_startup_trades(self, facts, day, trades, calendar, *, calendar_for=None):
@@ -2080,36 +2087,34 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             if (q := self.quotes.get(code)) is not None
         )
         trades = self.api.get_trade(account=self.account)
-        standalone_sig = None
-        if getattr(self, 'owner_mode', None) == 'STANDALONE':
-            all_pos, positions_complete = self._read_all_positions()
-            pending_targets = self._contracts_needing_startup_facts(state, trading_day)
-            startup_sig = tuple(
-                (
-                    code,
-                    self._startup_serial_fingerprint(code),
-                    self._startup_trade_fingerprint(code, trades),
-                )
-                for code in pending_targets
+        all_pos, positions_complete = self._read_all_positions()
+        pending_targets = self._contracts_needing_startup_facts(state, trading_day)
+        startup_sig = tuple(
+            (
+                code,
+                self._startup_serial_fingerprint(code),
+                self._startup_trade_fingerprint(code, trades),
             )
-            standalone_sig = (
-                bool(state.get('startup_inferred')),
-                int(state.get('startup_recovery_refresh_seq') or 0),
-                startup_sig,
-                len(state.get('convergence_cancels', {})),
-                bool(positions_complete),
-                tuple(sorted(
-                    (c, getattr(p, 'pos_long', 0), getattr(p, 'pos_short', 0))
-                    for c, p in all_pos.items()
-                    if getattr(p, 'pos_long', 0) or getattr(p, 'pos_short', 0)
-                )),
-                tuple(sorted(
-                    (nid, getattr(o, 'status', None), getattr(o, 'volume_left', 0))
-                    for nid, o in (self.api.get_order(account=self.account) or {}).items()
-                    if getattr(o, 'status', None) == 'ALIVE'
-                )),
-                tuple((c, self._live_trading_status(c)) for c in self.contracts),
-            )
+            for code in pending_targets
+        )
+        standalone_sig = (
+            bool(state.get('startup_inferred')),
+            int(state.get('startup_recovery_refresh_seq') or 0),
+            startup_sig,
+            len(state.get('convergence_cancels', {})),
+            bool(positions_complete),
+            tuple(sorted(
+                (c, getattr(p, 'pos_long', 0), getattr(p, 'pos_short', 0))
+                for c, p in all_pos.items()
+                if getattr(p, 'pos_long', 0) or getattr(p, 'pos_short', 0)
+            )),
+            tuple(sorted(
+                (nid, getattr(o, 'status', None), getattr(o, 'volume_left', 0))
+                for nid, o in (self.api.get_order(account=self.account) or {}).items()
+                if getattr(o, 'status', None) == 'ALIVE'
+            )),
+            tuple((c, self._live_trading_status(c)) for c in self.contracts),
+        )
         return (
             trading_day,
             bool(state.get('running')),
@@ -2130,36 +2135,35 @@ class DsvSdkAdapter(SdkReconciliationMixin):
             return False
         if trading_day != state.get('trading_day'):
             return False
-        if getattr(self, 'owner_mode', None) == 'STANDALONE':
-            recovery = state.get('startup_recovery')
-            if recovery is None:
-                if not state.get('startup_inferred'):
-                    return False
-            else:
-                refresh_seq = int(state.get('startup_recovery_refresh_seq') or 0)
-                if any(code not in recovery for code in self.contracts):
-                    return False
-                if any(
-                    not (rec := recovery[code]).get('locked_by_boot')
-                    and refresh_seq > int(rec.get('last_refresh_seq') or 0)
-                    for code in self.contracts
-                ):
-                    return False
-                if any(
-                    isinstance(rec, dict) and active_startup_disposals(rec, 'MANUAL_CLOSE')
-                    for rec in recovery.values()
-                ):
-                    return False
-            if state.get('running'):
-                if any(getattr(o, 'status', None) == 'ALIVE' and getattr(o, 'volume_left', 0)
-                       for o in (self.api.get_order(account=self.account) or {}).values()):
-                    return False
-                all_pos, positions_complete = self._read_all_positions()
-                if not positions_complete:
-                    return False
-                if any(getattr(p, 'pos_long', 0) or getattr(p, 'pos_short', 0)
-                       for p in all_pos.values()):
-                    return False
+        recovery = state.get('startup_recovery')
+        if recovery is None:
+            if not state.get('startup_inferred'):
+                return False
+        else:
+            refresh_seq = int(state.get('startup_recovery_refresh_seq') or 0)
+            if any(code not in recovery for code in self.contracts):
+                return False
+            if any(
+                not (rec := recovery[code]).get('locked_by_boot')
+                and refresh_seq > int(rec.get('last_refresh_seq') or 0)
+                for code in self.contracts
+            ):
+                return False
+            if any(
+                isinstance(rec, dict) and active_startup_disposals(rec, 'MANUAL_CLOSE')
+                for rec in recovery.values()
+            ):
+                return False
+        if state.get('running'):
+            if any(getattr(o, 'status', None) == 'ALIVE' and getattr(o, 'volume_left', 0)
+                   for o in (self.api.get_order(account=self.account) or {}).values()):
+                return False
+            all_pos, positions_complete = self._read_all_positions()
+            if not positions_complete:
+                return False
+            if any(getattr(p, 'pos_long', 0) or getattr(p, 'pos_short', 0)
+                   for p in all_pos.values()):
+                return False
         health = self._health or {}
         if health.get('reason') or health.get('reference_status') != getattr(self, '_last_committed_ref_status', None):
             return False
@@ -2506,14 +2510,16 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 origin = 'STRATEGY_CLOSE'
                 if source == 'MANUAL_OPEN':
                     origin = 'MANUAL_OPEN'
-                elif order.get('inventory_source') in {'MANUAL', 'ALL'} or (
-                    order.get('convergence_order') and market.get('manual_force_close')
-                ):
+                elif order.get('inventory_source') in {'MANUAL', 'ALL'}:
                     origin = 'MANUAL_CLOSE'
+                elif order.get('convergence_order'):
+                    side = 'LONG' if effect['direction'] == 'SELL' else 'SHORT'
+                    if market[f'manual_{side.lower()}'] > protected_manual_qty(market, side):
+                        origin = 'MANUAL_CLOSE'
                 manual_origins.record(
                     day=effect['trading_day'], order_id=native, contract=effect['contract_id'],
                     direction=effect['direction'], offset=effect['native_offset'], origin=origin,
-                    command_id=effect.get('command_id', effect['id']), child_id=effect['child_order_id'],
+                    child_id=effect['child_order_id'],
                 )
         except Exception as error:
             error_code = getattr(error, 'code', 'E_DSV_PRE_SEND')

@@ -7,8 +7,8 @@ Enforces the iron law:
 - ``NOT_STARTED``: zero automatic closes and zero automatic cancels (only explicit
   operator ``MANUAL_CLOSE`` requests execute).
 - ``TRADING``: single unified convergence path closes all non-manual excess
-  (overnight, today, external, unconfigured, restart residual) while protecting
-  provable local same-day manual lots until ``manual_force_close``.
+  (overnight, today, external, unconfigured, restart residual) while reserving
+  local same-day manual lots until their liquidation window.
 - ``USER_STOPPED``: cancels in-flight automatic convergence orders, runs no new
   automatic convergence, and allows explicit ``MANUAL_CLOSE`` requests.
 """
@@ -644,6 +644,10 @@ class ControllerConvergenceMixin:
             'quantity': send_qty,
             'limit_price': desired,
             'configured': is_configured,
+            'target_close_qty': target_close_qty,
+            'manual_qty': market.get(f'manual_{pos_side.lower()}', 0),
+            'protected_manual_qty': budget.manual_protected,
+            'manual_force_close': bool(market.get('manual_force_close')),
         })
         return None, None, 0, True
 

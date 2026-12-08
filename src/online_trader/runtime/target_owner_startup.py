@@ -177,7 +177,7 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
                      configuration_revision='1', entry_point=None, configured_store=None,
                      diagnostic_sink=None, diagnostic_report_request=None):
     """Run the single target owner on the calling Runtime thread."""
-    if grant.replacement or grant.manual_workbench:
+    if grant.manual_workbench:
         raise TraderError('E_ONLINE_SCOPE', 'Standalone target execution requires a strategy desktop scope')
     if Path(grant.value['ledger_path']).resolve() != session_storage.ledger:
         raise TraderError('E_DSV_SCOPE', 'Target execution must use this boot temporary Journal')

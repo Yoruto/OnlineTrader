@@ -496,6 +496,15 @@ def display_market_details(
                 value = None
             if value is not None:
                 details[field] = value
+        for side in ('ask', 'bid'):
+            for level in range(2, 6):
+                price = number(getattr(quote, f'{side}_price{level}', None))
+                if price is None or price_value(price) is None:
+                    continue
+                details[f'{side}{level}'] = price
+                size = number(getattr(quote, f'{side}_volume{level}', None))
+                if size is not None and Decimal(size) >= 0:
+                    details[f'{side}_volume{level}'] = size
     reader = getattr(adapter.connection, 'rollover_market_facts', None)
     if callable(reader) and trading_day:
         try:
@@ -526,7 +535,8 @@ def projection_market_snapshot(
         if mtick is not None and mtick.get('last') is not None:
             dispatch_copy[contract]['last_price'] = mtick.get('last')
         dispatch_copy[contract].update({key: market[key] for key in
-            ('manual_long', 'manual_short', 'manual_force_close', 'position_known')
+            ('manual_long', 'manual_short', 'manual_protected_long', 'manual_protected_short',
+             'manual_force_close', 'position_known')
             if key in market})
         sym = (symbols_state or {}).get(contract) or {}
         tick = sym.get('tick') or {}
@@ -547,6 +557,8 @@ def projection_market_snapshot(
             'long_qty': market.get('long_qty', 0),
             'manual_long': market.get('manual_long', 0),
             'manual_short': market.get('manual_short', 0),
+            'manual_protected_long': market.get('manual_protected_long', market.get('manual_long', 0)),
+            'manual_protected_short': market.get('manual_protected_short', market.get('manual_short', 0)),
             'manual_force_close': market.get('manual_force_close', False),
             'short_qty': market.get('short_qty', 0),
             'long_today': market.get('long_today', 0),

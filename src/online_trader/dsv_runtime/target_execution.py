@@ -107,7 +107,8 @@ def protected_manual_qty(market: Mapping[str, Any], direction: str) -> int:
     """Return protected local manual lots for one side (0 on force-close or unconfirmed)."""
     if market.get('manual_force_close'):
         return 0
-    raw = market.get(f'manual_{direction.lower()}')
+    side = direction.lower()
+    raw = market.get(f'manual_protected_{side}', market.get(f'manual_{side}'))
     if type(raw) is int and raw > 0:
         return raw
     return 0

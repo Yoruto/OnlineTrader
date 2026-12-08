@@ -28,12 +28,10 @@ _LOGGER = logging.getLogger(__name__)
 _WARN_INTERVAL_SECONDS = 60.0
 _WRITE_QUEUE_MAXSIZE = 256
 
-# Retain existing nullable columns (command_id, child_id, exchange_id) for zero-migration
-# compatibility with existing same-day databases; new code neither reads nor relies on them.
 _CREATE_TABLE_SQL = (
     'CREATE TABLE IF NOT EXISTS order_origins (account TEXT, provider TEXT, day TEXT, '
-    'order_id TEXT, contract TEXT, direction TEXT, offset TEXT, origin TEXT, command_id TEXT, '
-    'child_id TEXT, exchange_id TEXT, PRIMARY KEY(account, provider, day, order_id))'
+    'order_id TEXT, contract TEXT, direction TEXT, offset TEXT, origin TEXT, '
+    'PRIMARY KEY(account, provider, day, order_id))'
 )
 
 
@@ -139,7 +137,9 @@ class ManualOrderOrigins:
                         (*self.scope, day),
                     )
                     conn.execute(
-                        'INSERT OR REPLACE INTO order_origins VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)',
+                        'INSERT OR REPLACE INTO order_origins '
+                        '(account, provider, day, order_id, contract, direction, offset, origin) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                         (*self.scope, day, order_id, contract, direction, offset, origin),
                     )
 
@@ -296,11 +296,9 @@ class ManualOrderOrigins:
         direction: str,
         offset: str,
         origin: str,
-        command_id: str = '',
         child_id: str = '',
     ) -> None:
         """Record manual provenance in memory immediately and enqueue best-effort async persistence."""
-        del command_id
         if self._loaded_day != day:
             self.orders(day)
         self._orders[order_id] = (contract, direction, offset, origin)

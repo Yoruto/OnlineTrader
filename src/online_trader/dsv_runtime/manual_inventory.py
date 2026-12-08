@@ -40,9 +40,22 @@ def classify_manual_inventory(
     trades: list[dict], origins: Mapping[str, tuple[str, str, str, str]], *, contract: str,
 ) -> tuple[dict[str, int], list[dict]]:
     """Return proven remaining manual lots and the fills relevant to strategy inference."""
+    retained, _, strategy_trades = replay_manual_inventory(trades, origins, contract=contract)
+    return retained, strategy_trades
+
+
+def replay_manual_inventory(
+    trades: list[dict],
+    origins: Mapping[str, tuple[str, str, str, str]],
+    *,
+    contract: str,
+    prior_close_ns: int | None = None,
+) -> tuple[dict[str, int], dict[str, int], list[dict]]:
+    """Return remaining manual lots, overdue manual lots, and strategy fills."""
     retained = {'LONG': 0, 'SHORT': 0}
+    overdue = dict(retained)
     if not origins:
-        return retained, trades
+        return retained, overdue, trades
     by_time: dict[int, list[dict]] = defaultdict(list)
     strategy_trades = []
     for idx, trade in enumerate(trades):
@@ -62,16 +75,20 @@ def classify_manual_inventory(
             source = origin[3] if origin and origin[:3] == (contract, direction, offset) else None
             if offset == 'OPEN':
                 if source == 'MANUAL_OPEN':
-                    retained['LONG' if direction == 'BUY' else 'SHORT'] += qty
+                    side = 'LONG' if direction == 'BUY' else 'SHORT'
+                    retained[side] += qty
+                    if prior_close_ns is not None and tr.get('source_time_ns') and stamp < prior_close_ns:
+                        overdue[side] += qty
                     continue
             elif offset != 'CLOSEYESTERDAY' and (not separated or offset == 'CLOSETODAY'):
                 if source != 'STRATEGY_CLOSE':
                     side = 'SHORT' if direction == 'BUY' else 'LONG'
                     consumed = min(qty, retained[side])
                     retained[side] -= consumed
+                    overdue[side] = max(0, overdue[side] - consumed)
                     if source == 'MANUAL_CLOSE' and consumed:
                         if qty == consumed:
                             continue
                         tr = tr | {'quantity': qty - consumed}
             strategy_trades.append(tr)
-    return retained, strategy_trades
+    return retained, overdue, strategy_trades

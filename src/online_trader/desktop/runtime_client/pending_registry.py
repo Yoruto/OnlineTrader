@@ -75,7 +75,3 @@ class PendingCommandRegistry:
                     self._records[command_id] = value
                     changed[command_id] = value
             return self._records.copy(), changed
-
-    def migrate_legacy_slot(self):
-        """Ignore old durable pending metadata; broker sync replaces it."""
-        return self._records.copy()

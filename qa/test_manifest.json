@@ -1483,7 +1483,6 @@
         "OfficialSettlementHistoryV2Tests.test_owner_tick_never_touches_history_writer",
         "OfficialSettlementHistoryV2Tests.test_readonly_connection_rejects_writes_and_coexists_with_wal_writer",
         "OfficialSettlementHistoryV2Tests.test_trade_primary_key_allows_cross_exchange_and_direction_offset_coexistence",
-        "OfficialSettlementHistoryV2Tests.test_v1_to_v2_migration_creates_backup_drops_snapshots_and_marks_conflicts",
         "OfficialSettlementHistoryV2Tests.test_write_failure_propagates_failed_status_and_recovers_on_retry"
       ],
       "case_overrides": {}
@@ -2362,32 +2361,6 @@
       ],
       "case_overrides": {}
     },
-    "test_runtime_view": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "RuntimeViewContractTests.test_baseline_contiguous_delta_and_current_reconstruct_one_state",
-        "RuntimeViewContractTests.test_expired_publication_is_unavailable_and_contains_no_state",
-        "RuntimeViewContractTests.test_gap_or_wrong_generation_cannot_be_applied_as_current_state",
-        "RuntimeViewContractTests.test_owner_boot_change_requires_a_new_baseline_generation"
-      ],
-      "case_overrides": {}
-    },
     "test_runtime_workbench": {
       "tier": "T2",
       "domains": [
@@ -2910,7 +2883,6 @@
         "OwnerAndProjectionHotPathTests.test_lightweight_readers_avoid_session_snapshot_and_preserve_sequence_semantics",
         "OwnerAndProjectionHotPathTests.test_owner_tick_boundary_and_checkpoint_use_lightweight_readers",
         "OwnerAndProjectionHotPathTests.test_prepare_workbench_publication_computes_projection_batch_once",
-        "OwnerAndProjectionHotPathTests.test_view_history_publish_skips_content_hash_for_duplicate_published_ns",
         "UnifiedAccountAndConditionalIpcTests.test_official_settlement_batch_failure_preserves_prior_good_cache",
         "UnifiedAccountAndConditionalIpcTests.test_reusable_account_snapshot_and_owner_tick_never_writes_history",
         "UnifiedAccountAndConditionalIpcTests.test_workbench_publication_conditional_read_and_preencoded_send",

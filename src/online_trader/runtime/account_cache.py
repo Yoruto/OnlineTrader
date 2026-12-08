@@ -20,12 +20,6 @@ _LOG = logging.getLogger(__name__)
 
 
 SCHEMA = 'ONLINE_TRADER_BROKER_HISTORY/2'
-# TODO(subtraction-cleanup): v1 is only accepted to run the one-shot v1->v2 migration below.
-# Remove SCHEMA_V1, _migrate_v1_to_v2() and the MIGRATION_* status reasons in a later release
-# once deployed caches have been upgraded (see docs/plans/second-round-subtraction/README.md).
-SCHEMA_V1 = 'ONLINE_TRADER_BROKER_HISTORY/1'
-MIGRATION_UNVERIFIED = 'MIGRATION_UNVERIFIED'
-MIGRATION_CONFLICT = 'MIGRATION_CONFLICT'
 DAY_SCHEMA = 'ONLINE_TRADER_ACCOUNT_DAY_HISTORY/1'
 SECTIONS = ('coverage', 'funds', 'positions', 'orders', 'trades', 'owned-trades')
 HISTORY_SYNC_CATEGORIES = ('TRADES', 'POSITIONS', 'FUNDS')
@@ -116,12 +110,10 @@ def _initialize_cache_once(
         if not scope:
             db.execute('INSERT INTO broker_history_scope VALUES(1,?,?,?,?,?)', (*expected, _utc_now()))
             db.commit()
-        elif tuple(scope[0])[1:] != expected[1:] or scope[0][0] not in (SCHEMA, SCHEMA_V1):
+        elif tuple(scope[0]) != expected:
             raise TraderError('E_SCOPE', 'The broker history cache belongs to another account or provider')
         else:
             db.commit()
-            if scope[0][0] == SCHEMA_V1:
-                _migrate_v1_to_v2(db, target)
         for statement in _OFFICIAL_HISTORY_DDL:
             db.execute(statement)
         db.commit()
@@ -187,101 +179,6 @@ def _position_key(row: dict) -> tuple[str, str] | None:
     if type(day) is not str or type(cid) is not str or '.' not in cid.strip('.'):
         return None
     return day, cid
-
-
-def _backup_path(target: Path) -> Path:
-    candidate = target.with_name(f'{target.name}.pre-v2.bak')
-    if candidate.exists():
-        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-        candidate = target.with_name(f'{target.name}.pre-v2-{stamp}.bak')
-    return candidate
-
-
-def _migrate_v1_to_v2(db, target: Path) -> None:
-    """One-shot, transactional, re-entrant v1->v2 upgrade of the official history tables.
-
-    TODO(subtraction-cleanup): remove together with SCHEMA_V1 in a later release.
-
-    - A full pre-migration backup is written first and kept until v2 acceptance passes.
-    - Identical rows colliding on the new key are de-duplicated; differing rows are never
-      silently overwritten: the day/category is marked MIGRATION_CONFLICT for re-fetch.
-    - Rows that cannot form the new key (no exchange prefix, direction or offset) are dropped
-      from v2 (still present in the backup) and their day/category is marked for re-fetch.
-    - The old category-level status cannot prove any single day complete, so every migrated
-      day is marked MIGRATION_UNVERIFIED and is re-verified by the next official sync.
-    - On any failure the transaction rolls back and the file stays a readable v1 cache.
-    """
-    with closing(sqlite3.connect(_backup_path(target))) as backup:
-        db.backup(backup)
-    previous_isolation = db.isolation_level
-    db.isolation_level = None
-    try:
-        db.execute('BEGIN IMMEDIATE')
-        tables = _existing_tables(db)
-        for name in ('historical_trades', 'historical_positions', 'historical_funds', 'history_sync_status'):
-            if name in tables:
-                db.execute(f'ALTER TABLE {name} RENAME TO {name}_v1')
-        for statement in _OFFICIAL_HISTORY_DDL:
-            db.execute(statement)
-        marks: dict[tuple[str, str], str] = {}
-
-        def _mark(day: str, category: str, reason: str) -> None:
-            if marks.get((day, category)) != MIGRATION_CONFLICT:
-                marks[(day, category)] = reason
-
-        def _copy(old: str, category: str, key_fn, insert_sql: str, key_cols: tuple[str, ...]) -> None:
-            if old not in tables:
-                return
-            for row in db.execute(f'SELECT * FROM {old}_v1').fetchall():
-                day = row['trading_day']
-                try:
-                    payload = json.loads(row['payload_json'])
-                except (TypeError, ValueError):
-                    payload = None
-                if type(payload) is not dict:
-                    _mark(day, category, MIGRATION_CONFLICT)
-                    continue
-                payload.setdefault('trading_day', day)
-                if category == 'POSITIONS':
-                    payload.setdefault('contract_id', row['contract_id'])
-                key = key_fn(payload)
-                if key is None:
-                    _mark(day, category, MIGRATION_CONFLICT)
-                    continue
-                where = ' AND '.join(f'{col}=?' for col in key_cols)
-                existing = db.execute(f'SELECT payload_json FROM {old} WHERE {where}', key).fetchone()
-                if existing is not None:
-                    if existing[0] != row['payload_json']:
-                        _mark(day, category, MIGRATION_CONFLICT)
-                    continue
-                db.execute(insert_sql, (*key, row['source_name'], row['payload_json'], row['observed_at_utc']))
-                _mark(day, category, MIGRATION_UNVERIFIED)
-
-        _copy('historical_trades', 'TRADES', _trade_key,
-              'INSERT INTO historical_trades VALUES(?,?,?,?,?,?,?,?)',
-              ('trading_day', 'contract_id', 'direction', 'offset', 'trade_id'))
-        _copy('historical_positions', 'POSITIONS', _position_key,
-              'INSERT INTO historical_positions VALUES(?,?,?,?,?)', ('trading_day', 'contract_id'))
-        _copy('historical_funds', 'FUNDS',
-              lambda p: (p['trading_day'],) if type(p.get('trading_day')) is str else None,
-              'INSERT INTO historical_funds VALUES(?,?,?,?)', ('trading_day',))
-        now = _utc_now()
-        for (day, category), reason in marks.items():
-            db.execute('INSERT INTO history_sync_status VALUES(?,?,?,?,?,?,?)',
-                       (day, category, 'FAILED', None, 0, reason, now))
-        for name in ('historical_trades', 'historical_positions', 'historical_funds', 'history_sync_status'):
-            db.execute(f'DROP TABLE IF EXISTS {name}_v1')
-        # Drop intraday snapshot tables only after official history migration succeeds.
-        for legacy_table in ('broker_snapshots', 'observed_orders', 'history_coverage'):
-            db.execute(f'DROP TABLE IF EXISTS {legacy_table}')
-        db.execute('UPDATE broker_history_scope SET schema_version=? WHERE singleton=1', (SCHEMA,))
-        db.execute('COMMIT')
-    except BaseException:
-        if db.in_transaction:
-            db.execute('ROLLBACK')
-        raise
-    finally:
-        db.isolation_level = previous_isolation
 
 
 def initialize_cache(
@@ -655,52 +552,6 @@ def read_history_sync_days(path, account_key, *, from_day: str | None = None, to
         raise TraderError('E_STORAGE', 'Cannot read the broker history sync status') from None
 
 
-def _read_archived_orders(
-    target: Path, account_key: str, from_day: str, to_day: str, contract: str | None,
-) -> list[dict]:
-    """Read the latest saved state per order from the existing v1 migration backup."""
-    backups = sorted(target.parent.glob(f'{target.name}.pre-v2-*.bak'), reverse=True)
-    backups.append(target.with_name(f'{target.name}.pre-v2.bak'))
-    backup = next((path for path in backups if path.is_file()), None)
-    if backup is None:
-        return []
-    with closing(_open_readonly(backup)) as db:
-        scope = db.execute('SELECT schema_version, account_key FROM broker_history_scope').fetchall()
-        if len(scope) != 1 or tuple(scope[0]) != (SCHEMA_V1, account_key):
-            raise TraderError('E_SCOPE', 'Order archive does not belong to the selected account')
-        if 'broker_snapshots' not in _existing_tables(db):
-            return []
-        latest = {}
-        for row in db.execute(
-            """SELECT trading_day, gateway_identity, source_epoch, snapshot_seq, observed_at_utc,
-                      json_extract(payload_json, '$.orders') AS orders
-               FROM broker_snapshots
-               WHERE complete = 1 AND trading_day BETWEEN ? AND ?
-               ORDER BY snapshot_seq""",
-            (from_day, to_day),
-        ):
-            if row['orders'] is None:
-                continue
-            for order in _loads_cached_section(row['orders'], list):
-                if not isinstance(order, dict) or not isinstance(order.get('order_id'), str) or not order['order_id']:
-                    continue
-                if contract is not None and order.get('contract_id') != contract:
-                    continue
-                order_id = order['order_id']
-                order_key = (row['trading_day'], row['gateway_identity'], order_id)
-                event_seq = str(row['snapshot_seq'])
-                previous = latest.get(order_key)
-                latest[order_key] = {
-                    'trading_day': row['trading_day'], 'gateway_identity': row['gateway_identity'],
-                    'source_epoch': row['source_epoch'], 'trading_day_basis': 'BROKER_OBSERVATION_DAY',
-                    'record_id': order_id, 'event_type': 'BROKER_ACCOUNT_SNAPSHOT', 'event_seq': event_seq,
-                    'first_event_seq': previous['first_event_seq'] if previous is not None else event_seq,
-                    'observed_at_utc': row['observed_at_utc'], 'status': 'ARCHIVED_OBSERVATION',
-                    'fact': {field: order.get(field) for field in _FIELDS['orders']},
-                }
-        return [latest[key] for key in sorted(latest)]
-
-
 def read_account_days(path, account_key, *, from_day, to_day, section='coverage', contract=None, cursor=None, limit=50):
     first, last = _day(from_day), _day(to_day)
     if (not 0 <= (last - first).days < 366 or section not in SECTIONS
@@ -795,8 +646,6 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
                         'fact': {f: material.get(f) for f in _FIELDS['positions']},
                     }
             records = [selected[key] for key in sorted(selected)]
-        if section == 'orders':
-            records = _read_archived_orders(target, account_key, from_day, to_day, contract)
     except sqlite3.Error:
         raise TraderError('E_STORAGE', 'Cannot read the broker history cache') from None
     coverage = []

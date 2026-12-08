@@ -132,8 +132,6 @@ class RuntimeWorkbenchTests(unittest.TestCase):
 
     def test_new_workbench_process_starts_without_legacy_pending_state(self):
         self.assertEqual(self.window._runtime_client_store.pending, {})
-        self.window._runtime_command_bus.migrate_legacy_pending()
-        self.assertEqual(self.window._runtime_client_store.pending, {})
 
     def _portable_runtime_root(self, initial_profile):
         root = Path(self.temp.name) / 'portable-runtime'

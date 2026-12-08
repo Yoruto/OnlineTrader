@@ -1018,9 +1018,7 @@ class WorkbenchLayout:
             if dot.styleSheet() != style:
                 dot.setStyleSheet(style)
         identity = config.get('runtime_identity') or {}
-        engine = {'DSV_LEGACY_KERNEL': '原 DSV 执行链',
-                  'DSV_REPLACEMENT': 'DSV 替代执行链',
-                  'DSV_TARGET_EXECUTION': 'DSV 目标执行链'}.get(identity.get('engine_kind'))
+        engine = {'DSV_TARGET_EXECUTION': 'DSV 目标执行链'}.get(identity.get('engine_kind'))
         self.connection_monitor.render_connection(
             state=state,
             description=description if snapshot_age is None else f'{description} · 界面快照 {snapshot_age} 秒未更新',
@@ -1334,7 +1332,7 @@ class WorkbenchLayout:
         if self.window.runtime_mode:
             self.account_history.export_standalone_daily_report_dialog()
         else:
-            self.window.open_legacy_daily_report()
+            self.window.open_reports()
 
     @staticmethod
     def _context_may_have_logs(context: RunLogContext | None) -> bool:
@@ -1690,12 +1688,6 @@ class WorkbenchLayout:
                 contracts=contracts,
                 trading_day=self.current_trading_day(view),
             )
-        if dirty('connection', 'config_profile', 'config_strategy_monitor', 'account_metrics', 'base', 'entry_authority', 'truncated'):
-            self.manual.apply_context(
-                view,
-                connection_text=self.window.connection_detail.text(),
-                funds_text=self.window.funds_label.text(),
-            )
         markets = {item['contract_id']: item for item in view['markets']}
         if dirty('markets', 'config_profile'):
             if defer_hidden and not self._is_page_active(self.symbol_tab):
@@ -1751,6 +1743,12 @@ class WorkbenchLayout:
             skip_dashboard_events=True,
             skip_market_feed=True,
         )
+        if dirty('connection', 'config_profile', 'config_strategy_monitor', 'account_metrics', 'base', 'entry_authority', 'truncated'):
+            self.manual.apply_context(
+                view,
+                connection_text=self.window.connection_detail.text(),
+                account_label=self.toolbar_account.text(),
+            )
         if dirty('base', 'account_metrics', 'connection'):
             self.equity_display.record_balance(account, view)
             if defer_hidden and not self._is_page_active(self.reports_tab):

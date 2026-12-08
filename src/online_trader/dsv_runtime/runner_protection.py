@@ -91,24 +91,6 @@ class RunnerProtectionMixin:
         row['timer_recovery_uncertain'] = unresolved
         return SymbolExecution(row, market, timing.sample.utc.timestamp(), timing.sample.monotonic / NS_PER_SECOND)
 
-    def _identify_legacy_timers(self, row, contract, timing):
-        if (row.get('last_stop') or {}).get('until') is not None:
-            timing.missing_legacy_start(row, 'stop_cooldown', contract, float(self._trade['stop_cooldown_minutes']) * 60)
-        position = row['position']
-        if position is None:
-            return
-        identity = position['id']
-        timing.missing_legacy_start(position, 'entry_confirm', identity, self._trade['entry_confirm_timeout'], strict=True)
-        if position['mode'] == 'PASSIVE':
-            timing.missing_legacy_start(position, 'passive_wait', identity, self._trade.get('passive_wait_seconds', '3'))
-        if position['mode'] != 'ACTIVE':
-            timing.missing_legacy_start(position, 'price_context', identity, 90, strict=True)
-        if 'close_request_at' in position:
-            timing.missing_legacy_start(position, 'protection_sync', identity, 5)
-        if 'close_started' in position:
-            timing.missing_legacy_start(position, 'close_span', identity, self._trade['close_before_seconds'])
-            timing.missing_legacy_start(position, 'close_refresh', identity, 3)
-
     def _update_stops(self, row, contract, day, spec, calendar):
         result = reduce_stops(
             contract, day, loss=Decimal(row['net_loss']), stop_streak=row.get('stop_streak', 0),

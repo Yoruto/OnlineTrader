@@ -104,17 +104,6 @@ class RoundTimers:
                 self.events.append({"result": "INVALIDATED", "timer_id": timer["timer_id"],
                                     "generation": timer["generation"], "handled_mono_ns": self.sample.monotonic_ns})
 
-    def missing_legacy_start(self, responsibility, kind, target, seconds, *, strict=False):
-        if self.get(responsibility, kind) is not None:
-            return
-        self.arm(responsibility, kind, target, seconds, strict=strict)
-        timer = self.get(responsibility, kind)
-        timer.update(start_event_id=None, start_utc=None, start_mono_ns=None, utc_error_ns=None,
-                     clock_epoch=None, phase="RECOVERY_UNCERTAIN")
-        self.events.append({"result": "TIMER_RECOVERY_UNCERTAIN", "reason": "LEGACY_START_UNPROVED",
-                            "timer_id": timer["timer_id"], "generation": timer["generation"],
-                            "handled_mono_ns": self.sample.monotonic_ns})
-
     def recover(self, responsibility, expected_target):
         for timer in responsibility.get("timers", {}).values():
             if timer["target_id"] != expected_target:
