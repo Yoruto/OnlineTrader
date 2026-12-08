@@ -22,6 +22,7 @@ OnlineTrader 生产运行、启动、重启、验收与打包统一采用 **Stan
 | 项目交接与全局上手 | [HANDOVER.md](docs/HANDOVER.md) | 启动入口、任务导航、未决事项与版本核实 |
 | 架构与模块定位 | [architecture.md](docs/architecture.md) | 确认执行路径、模块入口与禁止越权边界 |
 | 执行、订单、持仓收敛、权限、时钟 | [runtime.md](docs/runtime.md) | 单 Owner/Sender、临时 Journal、收敛与市场门禁 |
+| 委托/成交/持仓归属、份额记账、"目标"术语 | [ownership.md](docs/ownership.md) | 二元归属、人工份额回放、重启跨日归属、状态词汇对照 |
 | DSV 策略规则与参数 | [strategy.md](docs/strategy.md) | B01–B20 基准、慢部分成交差异、纯逻辑边界 |
 | Qt 界面与工作台交互 | [workbench.md](docs/workbench.md) | CommandBus、过期快照放行、柜台核对提示、托盘退出 |
 | 配置、缓存与持久化 | [storage.md](docs/storage.md) | 柜台权威、临时执行库、可重建历史缓存、对账单边界 |
