@@ -12,7 +12,7 @@ from threading import get_ident
 import unittest
 from unittest.mock import patch
 
-from online_trader.dsv_core.business_statistics import MONTH_STOP_REASON
+from online_trader.dsv_core.business_statistics import MONTH_STOP_REASON, reduce_stops
 from online_trader.dsv_runtime.runner import DsvSession, initial_state
 from online_trader.dsv_storage.journal import Journal
 from online_trader.errors import TraderError
@@ -180,6 +180,20 @@ class MonthRuntimeTests(unittest.TestCase):
         self.round()
         self.assertFalse(self.row()['day_stop'])
         self.assertEqual(self.row()['month_stop'], '2026-11')
+
+    def test_rolling_stop_window_can_trigger_across_month_boundary(self):
+        result = reduce_stops(
+            CODE, '2026-12-01', loss=40, stop_streak=0, continuation_stopped=False,
+            day_stopped=False, day_stopped_reason=None,
+            history=['2026-11-30'], month_stop='2026-11',
+            calendar=['2026-11-30', '2026-12-01'], stop_offset='20',
+            trade={'month_stop_days': 2, 'max_net_loss_stops': 2,
+                   'continuation_entry': False, 'cont_stop_day_stop': True},
+        )
+        self.assertEqual(result['state']['stop_days'], ['2026-11-30', '2026-12-01'])
+        self.assertEqual(result['state']['month_stop'], '2026-12')
+        self.assertTrue(result['state']['day_stopped'])
+        self.assertEqual(result['state']['day_stopped_reason'], MONTH_STOP_REASON)
 
     def test_cross_month_clear_occurs_in_next_observation_not_in_roll(self):
         self.row().update(month_stop='2026-11')
