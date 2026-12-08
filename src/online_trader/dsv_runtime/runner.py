@@ -15,7 +15,6 @@ from online_trader.configuration.dsv import DsvProfile
 from online_trader.contracts.codec import canonical_bytes, content_hash
 from online_trader.domain.values import decimal_text, decimal_value, identifier, quantity
 from online_trader.dsv_core.entry_rules import trigger_prices
-from online_trader.dsv_core.month_stop import observe_month_stop
 from online_trader.dsv_core.transition import continuation_entry, ordinary_entry, price_value, protect
 from online_trader.dsv_runtime.controller import ExplicitOrderController
 from online_trader.dsv_runtime.execution_planner import SymbolExecution, plan_execution_round
@@ -793,17 +792,12 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 raise TraderError('E_DSV_SCOPE', 'Observed cabinet day cannot move backward')
         if day != old_day and frame.get('synchronized') is not True and not standalone_mode:
             raise TraderError('E_DSV_SCOPE', 'Day rollover requires an explicit cabinet-day snapshot')
-        # Source monthly observation precedes per-symbol trading-day reset.
-        # Evaluate saved loss/day first, so the last round's loss is not lost.
-        for contract, spec in self._symbols.items():
-            row = state['symbols'][contract]
-            stops = observe_month_stop(
-                old_day, loss=row['net_loss'], stop_offset=spec['stop_offset'], trade=self._trade,
-                history=row.get('stop_days', []), month_stop=row.get('month_stop'),
-                day_stopped=row['day_stop'], day_stopped_reason=row.get('day_stop_reason'),
-                calendar=frame.get('trading_days', []))
-            row.update(stop_days=stops['stop_days'], month_stop=stops['month_stop'],
-                       day_stop=stops['day_stopped'], day_stop_reason=stops['day_stopped_reason'])
+        # Reduce the completed trading day before its counters are reset.
+        # The same reducer is also applied on the new day before entry evaluation.
+        if day != old_day:
+            for contract, spec in self._symbols.items():
+                self._update_stops(state['symbols'][contract], contract, old_day, spec,
+                                   frame.get('trading_days', []))
         if day != old_day:
             self._roll_day(state, day, expire_prior_orders=not standalone_mode)
             self._reset_algo_velocity_baselines()
@@ -999,10 +993,12 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                     observed['allow_protective_exit'] = perm['can_close']
                 if 'allow_new_order' not in observed:
                     observed['allow_new_order'] = observed['allow_new_entry'] or observed['allow_protective_exit']
+            # Apply the monthly marker before evaluating entries. Otherwise a marker
+            # carried across a same-month day rollover could allow one extra opening.
+            self._update_stops(row, contract, day, spec, frame.get('trading_days', []))
             values = self._evaluate_symbol(
                 state, row, observed, symbol_frame, spec, timing=timing, all_markets=market_rows,
             )
-            self._update_stops(row, contract, day, spec, frame.get('trading_days', []))
             self._record_evaluation_diagnostics(row, observed, values, timing=timing)
             observed_configured[contract] = observed
             frozen_plan_b = bool(row['position'] is not None and row['position'].get('awaiting_start_arm')
