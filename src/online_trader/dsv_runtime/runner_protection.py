@@ -117,7 +117,7 @@ class RunnerProtectionMixin:
             month_stop=row.get('month_stop'), calendar=calendar, stop_offset=spec['stop_offset'],
             trade=self._trade)
         # Preserve a stop cause established by an earlier phase of this round.
-        if row['day_stop']:
+        if row['day_stop'] and result['state']['day_stopped']:
             result['state']['day_stopped_reason'] = row.get('day_stop_reason')
         stops = result['state']
         row.update(day_stop=stops['day_stopped'], day_stop_reason=stops['day_stopped_reason'],
