@@ -587,6 +587,7 @@
       "requirements": [],
       "timeout_seconds": 120,
       "cases": [
+        "DesktopBootstrapTests.test_bootstrap_controller_shutdown_detaches_stuck_worker_within_timeout",
         "DesktopBootstrapTests.test_friday_night_metadata_compiles_one_monday_cabinet_day_without_rollover_authority",
         "DesktopBootstrapTests.test_invalid_calendar_and_multiplier_facts_never_create_a_scope",
         "DesktopBootstrapTests.test_request_is_offline_selected_account_snapshot_without_plaintext_credentials",
@@ -2332,6 +2333,7 @@
         "MarketHealthClassificationTests.test_zero_max_quote_age_flags_disabled_but_keeps_feed_health_gate",
         "OwnerProjectionOffloadAndIdleSkipTests.test_control_server_skips_stream_projection_without_subscribers",
         "OwnerProjectionOffloadAndIdleSkipTests.test_idle_round_skip_respects_open_positions_orders_timers_and_1s_cadence",
+        "OwnerProjectionOffloadAndIdleSkipTests.test_minute_chart_raw_snapshot_detects_mid_window_bar_correction",
         "OwnerProjectionOffloadAndIdleSkipTests.test_prepare_workbench_publication_defers_projection_and_formats_bars_in_background",
         "StaleSnapshotRecheckTests.test_recheck_operations_remain_allowed_when_stale_or_synchronizing",
         "StaleSnapshotRecheckTests.test_snapshot_age_tiers_and_symbol_quote_labels",

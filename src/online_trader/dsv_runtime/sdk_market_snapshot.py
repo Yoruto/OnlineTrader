@@ -9,6 +9,7 @@ from collections.abc import Mapping
 import copy
 from datetime import datetime
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+import math
 import time
 from typing import Any
 
@@ -321,6 +322,14 @@ def build_market(
     return result
 
 
+def _minute_chart_rows_signature(rows: list[tuple[Any, ...]]) -> tuple[int, tuple[tuple[Any, ...], ...]]:
+    normalized = tuple(
+        tuple(('NaN',) if isinstance(v, float) and math.isnan(v) else v for v in row)
+        for row in rows
+    )
+    return len(rows), normalized
+
+
 def minute_chart_raw_snapshot(adapter: Any) -> dict[str, Any]:
     """Extract raw minute OHLC tuples on the Owner thread with signature + 2s cache."""
     now = time.monotonic()
@@ -346,7 +355,7 @@ def minute_chart_raw_snapshot(adapter: Any) -> dict[str, Any]:
                 continue
             tail = serial.tail(48)
             rows = adapter._extract_raw_bar_rows(tail)
-            sig = (len(rows), rows[-1] if rows else None)
+            sig = _minute_chart_rows_signature(rows)
             if sig_cache.get(code) == sig and code in raw_cache:
                 raw_result[code] = raw_cache[code]
             else:

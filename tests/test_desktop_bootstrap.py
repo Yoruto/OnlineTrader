@@ -131,5 +131,48 @@ class DesktopBootstrapTests(unittest.TestCase):
         with self.assertRaises(TraderError):
             compile_start_scope(request, self.store, self.metadata(request), now=self.now)
 
+    def test_bootstrap_controller_shutdown_detaches_stuck_worker_within_timeout(self):
+        import threading
+        import time
+        from PySide6.QtCore import QThread
+        from PySide6.QtWidgets import QApplication
+        from online_trader.desktop.runtime_bootstrap import (
+            BootstrapController,
+            _DETACHED_BOOTSTRAP_WORKERS,
+        )
+
+        app = QApplication.instance() or QApplication([])
+        release = threading.Event()
+        started = threading.Event()
+
+        class _BlockingWorker(QThread):
+            def run(self):
+                started.set()
+                release.wait(timeout=5.0)
+
+        controller = BootstrapController(self.root)
+        blocking = _BlockingWorker(controller)
+        blocking.phase_changed = controller.worker.phase_changed
+        blocking.ready = controller.worker.ready
+        blocking.failed = controller.worker.failed
+        blocking.cancelled = controller.worker.cancelled
+        controller.worker = blocking
+        try:
+            blocking.start()
+            self.assertTrue(started.wait(timeout=2.0))
+            t0 = time.monotonic()
+            controller.shutdown(timeout_ms=80)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.5)
+            self.assertIsNone(blocking.parent())
+            self.assertIn(blocking, _DETACHED_BOOTSTRAP_WORKERS)
+        finally:
+            release.set()
+            self.assertTrue(blocking.wait(2000))
+            for _ in range(5):
+                app.processEvents()
+            self.assertNotIn(blocking, _DETACHED_BOOTSTRAP_WORKERS)
+
+
 if __name__ == '__main__':
     unittest.main()

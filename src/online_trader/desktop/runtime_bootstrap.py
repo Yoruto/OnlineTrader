@@ -522,6 +522,9 @@ class BootstrapWorker(QThread):
             self.failed.emit(failure)
 
 
+_DETACHED_BOOTSTRAP_WORKERS: set[QThread] = set()
+
+
 class BootstrapController(QObject):
     """Own the bootstrap UI and worker, but never the Runtime Owner lifetime."""
 
@@ -573,10 +576,27 @@ class BootstrapController(QObject):
         else:
             self._cancelled()
 
-    def shutdown(self):
-        if self.worker.isRunning():
-            self.worker.requestInterruption()
-            self.worker.wait()
+    def shutdown(self, timeout_ms: int = 3000):
+        worker = self.worker
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            if not worker.wait(timeout_ms):
+                for sig in (worker.phase_changed, worker.ready, worker.failed, worker.cancelled):
+                    try:
+                        sig.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+                # Detach from parent so Qt never destroys a still-running QThread on window close.
+                worker.setParent(None)
+                _DETACHED_BOOTSTRAP_WORKERS.add(worker)
+
+                def _release_detached(target: QThread = worker) -> None:
+                    _DETACHED_BOOTSTRAP_WORKERS.discard(target)
+                    target.deleteLater()
+
+                worker.finished.connect(_release_detached)
+                if not worker.isRunning():
+                    _release_detached()
         self._terminal = True
         self.progress.close()
 

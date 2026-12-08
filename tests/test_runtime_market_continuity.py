@@ -266,6 +266,43 @@ class OwnerProjectionOffloadAndIdleSkipTests(unittest.TestCase):
             self.assertEqual(len(formatted['DCE.p2701']), 1)
             self.assertEqual(formatted['DCE.p2701'][0][4], '1060')
 
+    def test_minute_chart_raw_snapshot_detects_mid_window_bar_correction(self):
+        from online_trader.dsv_runtime.sdk_market_snapshot import minute_chart_raw_snapshot
+        from online_trader.dsv_runtime.sdk_native_facts import extract_raw_bar_rows
+
+        class _FakeSerial:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def tail(self, n):
+                records = self._rows[-n:]
+                return SimpleNamespace(to_dict=lambda _orient='records': list(records))
+
+        bars = [
+            {'datetime': 100, 'open': 10.0, 'high': 12.0, 'low': 9.0, 'close': 11.0},
+            {'datetime': 200, 'open': 11.0, 'high': 13.0, 'low': 10.0, 'close': 12.0},
+            {'datetime': 300, 'open': 12.0, 'high': 14.0, 'low': 11.0, 'close': 13.0},
+        ]
+        adapter = SimpleNamespace(
+            api=SimpleNamespace(is_serial_ready=lambda _s: True),
+            minutes={'DCE.p2701': _FakeSerial(bars)},
+            _extract_raw_bar_rows=extract_raw_bar_rows,
+            _minute_chart_sample_at=None,
+            _minute_chart_cache={'stale': True},
+        )
+        snap1 = minute_chart_raw_snapshot(adapter)
+        self.assertEqual(snap1['DCE.p2701'][1][4], 12.0)
+        adapter._minute_chart_cache = {'cached': True}
+
+        # Advance past 2s TTL and mutate middle bar only (same length, same last bar).
+        adapter._minute_chart_sample_at -= 5.0
+        bars[1] = {'datetime': 200, 'open': 11.0, 'high': 13.5, 'low': 10.0, 'close': 12.5}
+        snap2 = minute_chart_raw_snapshot(adapter)
+        self.assertEqual(len(snap2['DCE.p2701']), 3)
+        self.assertEqual(snap2['DCE.p2701'][1][4], 12.5)
+        self.assertEqual(snap2['DCE.p2701'][2][4], 13.0)
+        self.assertEqual(adapter._minute_chart_cache, {})
+
     def test_control_server_skips_stream_projection_without_subscribers(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             with OfflineTargetRuntime(temp_dir) as runtime:
