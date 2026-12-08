@@ -7,7 +7,7 @@
 在项目测试环境运行：
 
 ```bash
-python -m unittest tests.test_month_stop_history -v
+python -m unittest discover -s tests -p 'test_month_stop_history.py' -v
 ```
 
 测试直接调用生产代码中的 `day_loss_points`、`rebuild_stop_days` 和
