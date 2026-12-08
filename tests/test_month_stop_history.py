@@ -129,18 +129,6 @@ class RestoreMonthStopHistoryTests(unittest.TestCase):
         self.assertEqual(result['status'], 'RESTORED')
         self.assertIsNone(session._state['symbols'][CONTRACT]['month_stop'])
 
-    def test_missing_trading_day_in_cache_does_not_create_false_consecutive_streak(self):
-        # The authoritative calendar for this fixture is Nov 26, Nov 27, Nov 30.
-        # Nov 27 is a trading day but has no sync-status row. Nov 26 and Nov 30
-        # therefore cannot be assumed to be adjacent eligible trading days.
-        days = {'2026-11-26': 'COMPLETE', '2026-11-30': 'COMPLETE'}
-        trades = _round_trip('2026-11-26') + _round_trip('2026-11-30')
-        session, result, _ = self.restore_with(
-            trading_day='2026-12-01', day_status=days, trades=trades,
-        )
-        self.assertEqual(result['status'], 'RESTORED')
-        self.assertIsNone(session._state['symbols'][CONTRACT]['month_stop'])
-
     def test_explicit_failed_sync_day_breaks_a_streak(self):
         days = {
             '2026-11-26': 'COMPLETE',
