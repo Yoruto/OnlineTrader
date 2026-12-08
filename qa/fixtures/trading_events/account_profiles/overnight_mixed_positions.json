@@ -1,0 +1,52 @@
+{
+  "schema_version": "ONLINE_TRADER_ACCOUNT_PROFILE/1",
+  "profile_id": "overnight_mixed_positions",
+  "initial_balance": "1000000.00",
+  "available": "820000.00",
+  "initial_positions": {
+    "SHFE.ag2702": {
+      "long_today": 0,
+      "long_historical": 3,
+      "short_today": 0,
+      "short_historical": 0,
+      "avg_price": "10080"
+    },
+    "DCE.p2701": {
+      "long_today": 0,
+      "long_historical": 0,
+      "short_today": 0,
+      "short_historical": 4,
+      "avg_price": "8310"
+    }
+  },
+  "initial_external_orders": [
+    {
+      "native_order_id": "ext-overnight-001",
+      "contract_id": "SHFE.ag2702",
+      "direction": "SELL",
+      "native_offset": "CLOSEYESTERDAY",
+      "volume_left": 1,
+      "limit_price": "10120"
+    }
+  ],
+  "contracts": {
+    "SHFE.ag2702": {
+      "exchange_id": "SHFE",
+      "volume_multiple": "15",
+      "margin_rate": "0.12",
+      "open_commission_rate": "0.00005",
+      "close_commission_rate": "0.00005",
+      "close_today_commission_rate": "0.00005",
+      "per_lot_commission": "0"
+    },
+    "DCE.p2701": {
+      "exchange_id": "DCE",
+      "volume_multiple": "10",
+      "margin_rate": "0.10",
+      "open_commission_rate": "0",
+      "close_commission_rate": "0",
+      "close_today_commission_rate": "0",
+      "per_lot_commission": "2.50"
+    }
+  }
+}

@@ -1,0 +1,253 @@
+{
+  "added_contract_specs": [
+    {
+      "base_price": "5000",
+      "cadence_ms": 500,
+      "depth_levels": 1,
+      "exchange_id": "CZCE",
+      "expire_date": "2027-01-15",
+      "has_night": true,
+      "instrument_id": "TA701",
+      "limit_pct": "0.04",
+      "night_end": "23:00:00",
+      "price_tick": "2",
+      "spec_source": "CZCE PTA official contract rules: tick=2, mult=5t/lot, limit=+-4%, night 21:00-23:00, L1",
+      "symbol": "CZCE.TA701",
+      "volume_multiple": "5"
+    },
+    {
+      "base_price": "4000",
+      "cadence_ms": 500,
+      "depth_levels": 5,
+      "exchange_id": "CFFEX",
+      "expire_date": "2027-01-15",
+      "has_night": false,
+      "instrument_id": "IF2701",
+      "limit_pct": "0.1",
+      "night_end": null,
+      "price_tick": "0.2",
+      "spec_source": "CFFEX CSI300 IF official contract rules: tick=0.2, mult=300/pt, limit=+-10%, day 09:30-11:30/13:00-15:00, L5",
+      "symbol": "CFFEX.IF2701",
+      "volume_multiple": "300"
+    },
+    {
+      "base_price": "540",
+      "cadence_ms": 500,
+      "depth_levels": 5,
+      "exchange_id": "INE",
+      "expire_date": "2027-01-15",
+      "has_night": true,
+      "instrument_id": "sc2701",
+      "limit_pct": "0.04",
+      "night_end": "02:30:00",
+      "price_tick": "0.1",
+      "spec_source": "INE Crude Oil SC official contract rules: tick=0.1, mult=1000bbl/lot, limit=+-4%, night 21:00-02:30, L5",
+      "symbol": "INE.sc2701",
+      "volume_multiple": "1000"
+    },
+    {
+      "base_price": "78000",
+      "cadence_ms": 600,
+      "depth_levels": 1,
+      "exchange_id": "GFEX",
+      "expire_date": "2027-01-15",
+      "has_night": false,
+      "instrument_id": "lc2701",
+      "limit_pct": "0.04",
+      "night_end": null,
+      "price_tick": "20",
+      "spec_source": "GFEX Lithium Carbonate LC official contract rules (2024-12 tick=20): tick=20, mult=1t/lot, limit=+-4%, day only, L1",
+      "symbol": "GFEX.lc2701",
+      "volume_multiple": "1"
+    }
+  ],
+  "dataset_id": "ot-synthetic-2026-11-25-10contracts-6exchanges-v1",
+  "generation_seed": 2026112501,
+  "night_date": "2026-11-24",
+  "parent_dataset": {
+    "database_path": "qa/fixtures/market/recorded/2026-11-25/market_fixture.sqlite3",
+    "database_sha256": "7ad218c3bd8eea12df7ded0fbb695c78ce1c8c451c2d1fd4436cb39cfa9a4914",
+    "dataset_id": "ot-market-2026-11-25-6contracts-recorded"
+  },
+  "schema_version": "ONLINE_TRADER_SYNTHETIC_RECIPE/1",
+  "segments": [
+    {
+      "description": "Real CZCE night call auction pre-open quotes and 20:59 match tick.",
+      "end_cst": "2026-11-24T21:00:00+08:00",
+      "regime_tag": "CALL_AUCTION",
+      "segment_id": "SEG-01-NIGHT-AUCTION",
+      "session_kind": "night",
+      "source_mode": "PRESERVED_RECORDED",
+      "start_cst": "2026-11-24T20:55:00+08:00",
+      "symbol": "CZCE.OI701"
+    },
+    {
+      "description": "Synthetic CZCE.TA701 night call auction declaration + 20:59 match tick.",
+      "end_cst": "2026-11-24T21:00:00+08:00",
+      "regime_tag": "CALL_AUCTION",
+      "segment_id": "SEG-02-NIGHT-AUCTION-TA",
+      "session_kind": "night",
+      "source_mode": "SYNTHETIC_SPEC",
+      "start_cst": "2026-11-24T20:55:00+08:00",
+      "symbol": "CZCE.TA701"
+    },
+    {
+      "description": "Steady upward trend overlay on DCE.p2701 preserving real microstructure.",
+      "end_cst": "2026-11-24T21:35:00+08:00",
+      "regime_tag": "TREND_UP",
+      "segment_id": "SEG-03-NIGHT-TREND-UP-P",
+      "session_kind": "night",
+      "source_mode": "RECORDED_DELTA_OVERLAY",
+      "start_cst": "2026-11-24T21:10:00+08:00",
+      "symbol": "DCE.p2701",
+      "target_delta_ticks": 36
+    },
+    {
+      "description": "Tight sideways range on DCE.l2701 (<= 4 ticks band) testing no-signal stillness.",
+      "end_cst": "2026-11-24T22:50:00+08:00",
+      "max_band_ticks": 4,
+      "regime_tag": "LOW_VOL_SIDEWAYS",
+      "segment_id": "SEG-04-NIGHT-CHOP-L",
+      "session_kind": "night",
+      "source_mode": "RECORDED_RANGE_CLAMP",
+      "start_cst": "2026-11-24T22:20:00+08:00",
+      "symbol": "DCE.l2701"
+    },
+    {
+      "description": "Cross-midnight continuous night session (same trading day 2026-11-25).",
+      "end_cst": "2026-11-25T00:20:00+08:00",
+      "regime_tag": "MIDNIGHT_CONTINUOUS",
+      "segment_id": "SEG-05-MIDNIGHT-CROSS-DAY-AG",
+      "session_kind": "night",
+      "source_mode": "PRESERVED_RECORDED",
+      "start_cst": "2026-11-24T23:50:00+08:00",
+      "symbol": "SHFE.ag2612"
+    },
+    {
+      "description": "Rapid night rally followed by sharp reversal on SHFE.ag2702.",
+      "end_cst": "2026-11-25T00:50:00+08:00",
+      "regime_tag": "SHARP_REVERSAL",
+      "segment_id": "SEG-06-NIGHT-REVERSAL-AG",
+      "session_kind": "night",
+      "source_mode": "RECORDED_DELTA_OVERLAY",
+      "start_cst": "2026-11-25T00:30:00+08:00",
+      "symbol": "SHFE.ag2702",
+      "target_end_ticks": -20,
+      "target_peak_ticks": 32
+    },
+    {
+      "description": "Upward morning opening gap (+60 CNY / +1.2%) + morning trend on CZCE.TA701.",
+      "end_cst": "2026-11-25T09:15:00+08:00",
+      "gap_ticks": 30,
+      "regime_tag": "OPENING_GAP",
+      "segment_id": "SEG-07-DAY-GAP-OPEN-TA",
+      "session_kind": "day",
+      "source_mode": "SYNTHETIC_SPEC",
+      "start_cst": "2026-11-25T09:00:00+08:00",
+      "symbol": "CZCE.TA701"
+    },
+    {
+      "description": "CFFEX.IF2701 no-night-session morning open discovery and trend impulse.",
+      "end_cst": "2026-11-25T09:50:00+08:00",
+      "regime_tag": "NO_NIGHT_MORNING_OPEN",
+      "segment_id": "SEG-08-DAY-OPEN-IF",
+      "session_kind": "day",
+      "source_mode": "SYNTHETIC_SPEC",
+      "start_cst": "2026-11-25T09:30:00+08:00",
+      "symbol": "CFFEX.IF2701"
+    },
+    {
+      "description": "Repeated false-breakout oscillations on DCE.l2701.",
+      "end_cst": "2026-11-25T10:10:00+08:00",
+      "regime_tag": "WIDE_CHOP",
+      "segment_id": "SEG-09-MORNING-WIDE-CHOP-L",
+      "session_kind": "day",
+      "source_mode": "RECORDED_DELTA_OVERLAY",
+      "start_cst": "2026-11-25T09:40:00+08:00",
+      "symbol": "DCE.l2701"
+    },
+    {
+      "description": "CFFEX.IF2701 actively trading while commodity exchanges are in 10:15-10:30 break.",
+      "end_cst": "2026-11-25T10:30:00+08:00",
+      "regime_tag": "STAGGERED_SESSION_ACTIVE",
+      "segment_id": "SEG-10-EXCHANGE-BREAK-STAGGER-IF",
+      "session_kind": "day",
+      "source_mode": "SYNTHETIC_SPEC",
+      "start_cst": "2026-11-25T10:15:00+08:00",
+      "symbol": "CFFEX.IF2701"
+    },
+    {
+      "description": "Sharp morning spike and V-reversal on SHFE.ag2702 triggering entry -> stop/trailing.",
+      "end_cst": "2026-11-25T10:55:00+08:00",
+      "regime_tag": "SHARP_REVERSAL",
+      "segment_id": "SEG-11-MORNING-V-REVERSAL-AG",
+      "session_kind": "day",
+      "source_mode": "RECORDED_DELTA_OVERLAY",
+      "start_cst": "2026-11-25T10:35:00+08:00",
+      "symbol": "SHFE.ag2702",
+      "target_end_ticks": -30,
+      "target_peak_ticks": 45
+    },
+    {
+      "description": "CFFEX.IF2701 afternoon open 13:00-13:30 prior to commodity 13:30 resume.",
+      "end_cst": "2026-11-25T13:30:00+08:00",
+      "regime_tag": "STAGGERED_SESSION_ACTIVE",
+      "segment_id": "SEG-12-MIDDAY-EARLY-RESUME-IF",
+      "session_kind": "day",
+      "source_mode": "SYNTHETIC_SPEC",
+      "start_cst": "2026-11-25T13:00:00+08:00",
+      "symbol": "CFFEX.IF2701"
+    },
+    {
+      "description": "Wide 4-6 tick spread and thin L1 depth (1-2 lots) on CZCE.TA701.",
+      "end_cst": "2026-11-25T14:00:00+08:00",
+      "regime_tag": "WIDE_SPREAD_THIN_LIQ",
+      "segment_id": "SEG-13-WIDE-SPREAD-THIN-LIQ-TA",
+      "session_kind": "day",
+      "source_mode": "SYNTHETIC_SPEC",
+      "start_cst": "2026-11-25T13:40:00+08:00",
+      "symbol": "CZCE.TA701"
+    },
+    {
+      "description": "Limit-up ramp and one-sided book lock (ask empty, bid1=upper_limit) on SHFE.bu2701.",
+      "end_cst": "2026-11-25T13:55:00+08:00",
+      "regime_tag": "LIMIT_UP_LOCK",
+      "segment_id": "SEG-14-LIMIT-UP-LOCK-BU",
+      "session_kind": "day",
+      "source_mode": "RECORDED_LIMIT_OVERLAY",
+      "start_cst": "2026-11-25T13:45:00+08:00",
+      "symbol": "SHFE.bu2701"
+    },
+    {
+      "description": "Limit-down plunge and one-sided book lock (bid empty, ask1=lower_limit) on SHFE.bu2701.",
+      "end_cst": "2026-11-25T14:20:00+08:00",
+      "regime_tag": "LIMIT_DOWN_LOCK",
+      "segment_id": "SEG-15-LIMIT-DOWN-TEST-BU",
+      "session_kind": "day",
+      "source_mode": "RECORDED_LIMIT_OVERLAY",
+      "start_cst": "2026-11-25T14:10:00+08:00",
+      "symbol": "SHFE.bu2701"
+    },
+    {
+      "description": "Afternoon multi-contract directional resonance window (INE.sc2701).",
+      "end_cst": "2026-11-25T14:50:00+08:00",
+      "regime_tag": "TREND_UP",
+      "segment_id": "SEG-16-MULTI-RESONANCE-SC",
+      "session_kind": "day",
+      "source_mode": "SYNTHETIC_SPEC",
+      "start_cst": "2026-11-25T14:25:00+08:00",
+      "symbol": "INE.sc2701"
+    },
+    {
+      "description": "Final minute covering 10s / 5s force-close threshold ticks up to 14:59:59.",
+      "end_cst": "2026-11-25T15:00:00+08:00",
+      "regime_tag": "SESSION_CLOSE_FORCE_WINDOW",
+      "segment_id": "SEG-17-SESSION-CLOSE-WINDOW",
+      "session_kind": "day",
+      "source_mode": "PRESERVED_RECORDED",
+      "start_cst": "2026-11-25T14:59:00+08:00",
+      "symbol": "DCE.p2701"
+    }
+  ],
+  "trading_day": "2026-11-25"
+}

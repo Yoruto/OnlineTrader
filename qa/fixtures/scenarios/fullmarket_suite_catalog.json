@@ -1,0 +1,26 @@
+{
+  "schema_version": "ONLINE_TRADER_FULLMARKET_CATALOG/1",
+  "datasets": {
+    "market_layer_a": "qa/fixtures/market/synthetic/2026-11-25-fullmarket-v1/market_fixture.sqlite3",
+    "market_segments": "qa/fixtures/market/synthetic/2026-11-25-fullmarket-v1/segments.json",
+    "trading_events_layer_b": "qa/fixtures/trading_events/",
+    "multiday_aux_layer_b": "qa/fixtures/multiday/2026-12-rollover-v1/rollover_events.json"
+  },
+  "acceptance_criteria": {
+    "no_internal_coupling": "Assertions observe outbound orders, FakeBroker facts, ReferenceOracle, IndependentAccountLedger, and real Qt Workbench UI widgets only.",
+    "zero_auto_actions_when_disarmed": "NOT_STARTED (cold start & day rollover) emits zero automatic opens, closes, or cancels.",
+    "three_way_truth_separation": "Market truth (Layer A), Broker facts (Layer B / FakeBroker), and Software outcomes are verified independently."
+  },
+  "domains": [
+    { "id": "01_MARKET_AND_TIME", "priority": "P0", "module": "qa.scenarios.fullmarket.domain_01_market_time", "case_count": 12 },
+    { "id": "02_STRATEGY_LIFECYCLE", "priority": "P0", "module": "qa.scenarios.fullmarket.domain_02_strategy_lifecycle", "case_count": 7 },
+    { "id": "03_ORDER_EXECUTION", "priority": "P0", "module": "qa.scenarios.fullmarket.domain_03_order_execution", "case_count": 6, "parameterized_exchanges": ["SHFE.ag2702", "DCE.p2701", "CZCE.TA701", "CFFEX.IF2701"] },
+    { "id": "04_POSITION_MANAGEMENT", "priority": "P0", "module": "qa.scenarios.fullmarket.domain_04_position_management", "case_count": 4 },
+    { "id": "05_RISK_CONTROL", "priority": "P0", "module": "qa.scenarios.fullmarket.domain_05_risk_control", "case_count": 4 },
+    { "id": "06_ACCOUNT_AND_FUNDS", "priority": "P0", "module": "qa.scenarios.fullmarket.domain_06_account_funds", "case_count": 3 },
+    { "id": "07_TRADING_DAY_ROLLOVER", "priority": "P0", "module": "qa.scenarios.fullmarket.domain_07_trading_day_rollover", "case_count": 4 },
+    { "id": "08_PERSISTENCE_AND_RECOVERY", "priority": "P0", "module": "qa.scenarios.fullmarket.domain_08_persistence_recovery", "case_count": 3 },
+    { "id": "09_UI_AND_USER_ACTIONS", "priority": "P0", "module": "qa.scenarios.fullmarket.domain_09_ui_operations", "case_count": 1 },
+    { "id": "10_STATS_AND_PERFORMANCE", "priority": "P1", "module": "qa.scenarios.fullmarket.domain_10_stats_performance", "case_count": 3 }
+  ]
+}

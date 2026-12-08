@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ONLINE_TRADER_TRADING_EVENTS/1",
+  "type": "object",
+  "required": ["schema_version", "timeline_id", "trading_day", "account_profile", "events"],
+  "properties": {
+    "schema_version": { "const": "ONLINE_TRADER_TRADING_EVENTS/1" },
+    "timeline_id": { "type": "string", "minLength": 1 },
+    "trading_day": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "account_profile": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["seq", "trigger", "action"],
+        "properties": {
+          "seq": { "type": "integer", "minimum": 1 },
+          "wall_time": { "type": "string" },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "TIME",
+              "ON_OPEN_SEND",
+              "ON_CLOSE_SEND",
+              "ON_CANCEL_SEND",
+              "ON_TICK_STEP",
+              "ON_ROLLOVER"
+            ]
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "ACCEPT",
+              "REJECT",
+              "PARTIAL_FILL",
+              "FILL",
+              "CONFIRM_CANCEL",
+              "LATE_FILL",
+              "REPLAY_TRADE",
+              "TRADE_BEFORE_ORDER",
+              "HOLD_FACTS",
+              "RELEASE_FACTS",
+              "DISCONNECT",
+              "RECONNECT",
+              "SNAPSHOT_MISMATCH",
+              "ROLL_TRADING_DAY"
+            ]
+          },
+          "contract_id": { "type": "string" },
+          "quantity": { "type": "integer", "minimum": 1 },
+          "price": { "type": "string" },
+          "delay_seconds": { "type": "number", "minimum": 0 },
+          "reverse_fact_order": { "type": "boolean" },
+          "expected_checkpoint": { "type": "object" }
+        }
+      }
+    }
+  }
+}

@@ -17,6 +17,7 @@ from online_trader.runtime.account_cache import (
     read_history_sync_days,
     read_history_sync_status,
 )
+from online_trader.runtime.export import load_standalone_report_from_cache
 from online_trader.runtime.history_sync import (
     AccountHistorySyncWorker,
     compute_recent_trading_days,
@@ -26,6 +27,58 @@ from online_trader.runtime.owner_tick import execute_owner_tick
 
 
 class OfficialSettlementHistoryV2Tests(unittest.TestCase):
+    def test_old_trade_cache_upgrades_and_history_table_distinguishes_zero_fee(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from online_trader.desktop.workbench_ui.account_history import ACCOUNT_TRADE_HEADERS, account_trade_cells
+        from online_trader.desktop.workbench_ui.tables import populate, table
+
+        app = QApplication.instance() or QApplication([])
+        day = '2026-12-08'
+        account = 'SIM:SIMNOW:commission-test'
+        trade = {'trading_day': day, 'contract_id': 'SHFE.rb2701', 'direction': 'BUY',
+                 'offset': 'OPEN', 'trade_id': 'legacy', 'quantity': 1, 'price': '3500'}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'account-history.db'
+            writer = BrokerHistoryWriter(path, account, 'TQ_SIMNOW')
+            try:
+                writer.submit_day_results(day, source_name='SIMNOW_CTP_SETTLEMENT',
+                                          results={'TRADES': ('COMPLETE', [trade], None)})
+            finally:
+                writer.close()
+            with closing(sqlite3.connect(path)) as db:
+                db.execute('ALTER TABLE historical_trades DROP COLUMN commission')
+                db.commit()
+
+            old_report = load_standalone_report_from_cache(path, account, from_day=day, to_day=day)
+            self.assertEqual({row['trade_id']: row['commission'] for row in old_report['trades']},
+                             {'legacy': None})
+            writer = BrokerHistoryWriter(path, account, 'TQ_SIMNOW')
+            try:
+                with closing(sqlite3.connect(path)) as db:
+                    self.assertIn('commission', {row[1] for row in db.execute('PRAGMA table_info(historical_trades)')})
+                legacy = read_account_days(path, account, from_day=day, to_day=day, section='trades')['records'][0]
+                self.assertIsNone(legacy['fact']['commission'])
+                zero = dict(trade, trade_id='zero', commission=0.0)
+                paid = dict(trade, trade_id='paid', commission=1234.5)
+                writer.submit_day_results(day, source_name='SIMNOW_CTP_SETTLEMENT',
+                                          results={'TRADES': ('COMPLETE', [trade, zero, paid], None)})
+            finally:
+                writer.close()
+
+            page = read_account_days(path, account, from_day=day, to_day=day, section='trades')
+            grid = table(ACCOUNT_TRADE_HEADERS)
+            populate(grid, (account_trade_cells(row) for row in page['records']))
+            app.processEvents()
+            fee_col = next(col for col, title in enumerate(ACCOUNT_TRADE_HEADERS) if '手续费' in title)
+            self.assertEqual({grid.item(row, 1).text(): grid.item(row, fee_col).text()
+                              for row in range(grid.rowCount())},
+                             {'legacy': '—', 'zero': '0.00', 'paid': '1234.50'})
+            grid.close()
+            report = load_standalone_report_from_cache(path, account, from_day=day, to_day=day)
+            self.assertEqual({row['trade_id']: row['commission'] for row in report['trades']},
+                             {'legacy': None, 'zero': '0', 'paid': '1234.5'})
+
     def test_trade_primary_key_allows_cross_exchange_and_direction_offset_coexistence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / 'account-history.db'

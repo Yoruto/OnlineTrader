@@ -48,7 +48,7 @@ from evidence_schema import build_unified_evidence_bundle, write_evidence_bundle
 PROFILES = (
     "Unit", "Quick", "Affected", "Trading", "Runtime", "FullOffline",
     "SmokeE2E", "TradingE2E", "TradingExtended", "DesktopE2E",
-    "FaultE2E", "StatefulE2E", "SimAll", "ReleaseGate", "LivePreflight",
+    "FaultE2E", "StatefulE2E", "FullMarket10D", "SimAll", "ReleaseGate", "LivePreflight",
 )
 NON_PASS = {"FAIL", "ERROR", "SKIP", "BLOCKED", "NOT_RUN"}
 
@@ -91,6 +91,18 @@ E2E_PROFILES: dict[str, tuple[str, ...]] = {
     "StatefulE2E": (
         "stateful/stateful_001_seeded_fault_sequence.py",
         "stateful/stateful_002_oracle_negative_control.py",
+    ),
+    "FullMarket10D": (
+        "fullmarket/domain_01_market_time.py",
+        "fullmarket/domain_02_strategy_lifecycle.py",
+        "fullmarket/domain_03_order_execution.py",
+        "fullmarket/domain_04_position_management.py",
+        "fullmarket/domain_05_risk_control.py",
+        "fullmarket/domain_06_account_funds.py",
+        "fullmarket/domain_07_trading_day_rollover.py",
+        "fullmarket/domain_08_persistence_recovery.py",
+        "fullmarket/domain_09_ui_operations.py",
+        "fullmarket/domain_10_stats_performance.py",
     ),
 }
 E2E_PROFILES["SimAll"] = tuple(dict.fromkeys([

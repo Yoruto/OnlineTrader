@@ -1,0 +1,41 @@
+{
+  "schema_version": "ONLINE_TRADER_TRADING_EVENTS/1",
+  "timeline_id": "snapshot_vs_trade_inconsistency",
+  "trading_day": "2026-11-25",
+  "account_profile": "account_profiles/standard_intraday_100w.json",
+  "description": "Transient broker fund/position snapshot lag vs trade facts; broker snapshot stays authoritative without blocking close.",
+  "events": [
+    {
+      "seq": 1,
+      "trigger": "ON_OPEN_SEND",
+      "action": "ACCEPT",
+      "contract_id": "CZCE.TA701",
+      "quantity": 4
+    },
+    {
+      "seq": 2,
+      "trigger": "ON_TICK_STEP",
+      "action": "FILL",
+      "contract_id": "CZCE.TA701",
+      "quantity": 4,
+      "price": "5020"
+    },
+    {
+      "seq": 3,
+      "trigger": "ON_TICK_STEP",
+      "action": "SNAPSHOT_MISMATCH",
+      "contract_id": "CZCE.TA701",
+      "expected_checkpoint": {
+        "trading_remains_non_blocking": true
+      }
+    },
+    {
+      "seq": 4,
+      "trigger": "ON_CLOSE_SEND",
+      "action": "FILL",
+      "contract_id": "CZCE.TA701",
+      "quantity": 4,
+      "price": "5006"
+    }
+  ]
+}

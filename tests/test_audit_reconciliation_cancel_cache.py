@@ -616,7 +616,9 @@ class TestAccountHistoryCheckpointConsistency(unittest.TestCase):
                 wdb.execute('INSERT INTO historical_funds VALUES(?,?,?,?)', (DAY_1, 'SIMNOW_CTP_SETTLEMENT', json.dumps(funds, sort_keys=True), f'{DAY_1}T07:00:00Z'))
                 wdb.execute('DELETE FROM historical_trades WHERE trading_day=?', (DAY_1,))
                 for tr in trades_acc:
-                    wdb.execute('INSERT INTO historical_trades VALUES(?,?,?,?,?,?,?,?)', (
+                    wdb.execute('''INSERT INTO historical_trades
+                        (trading_day, contract_id, direction, offset, trade_id, source_name, payload_json, observed_at_utc)
+                        VALUES(?,?,?,?,?,?,?,?)''', (
                         DAY_1, tr['contract_id'], tr['direction'], tr['offset'], tr['trade_id'],
                         'SIMNOW_CTP_SETTLEMENT', json.dumps(tr, sort_keys=True), f'{DAY_1}T07:00:00Z',
                     ))

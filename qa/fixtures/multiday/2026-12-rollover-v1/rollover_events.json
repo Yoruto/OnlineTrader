@@ -1,0 +1,262 @@
+{
+  "schema_version": "ONLINE_TRADER_MULTIDAY_AUX/1",
+  "dataset_id": "ot-multiday-2026-12-rollover-v1",
+  "description": "Multi-day trade/order attribution dataset verifying Dec 4 isolation, Dec 7 night -> Dec 8 attribution, and Dec 8 rollover.",
+  "trading_calendar": [
+    { "date": "2026-12-04", "trading": true },
+    { "date": "2026-12-05", "trading": false },
+    { "date": "2026-12-06", "trading": false },
+    { "date": "2026-12-07", "trading": true },
+    { "date": "2026-12-08", "trading": true }
+  ],
+  "contracts": ["SHFE.ag2702", "DCE.p2701", "CZCE.TA701", "CFFEX.IF2701"],
+  "days": {
+    "2026-12-04": {
+      "session_type": "DAY_AND_NIGHT",
+      "orders": [
+        {
+          "native_order_id": "ord-1204-001",
+          "contract_id": "DCE.p2701",
+          "direction": "BUY",
+          "native_offset": "OPEN",
+          "quantity": 3,
+          "limit_price": "8320",
+          "status": "FILLED",
+          "trading_day": "2026-12-04",
+          "natural_time_cst": "2026-12-04T09:15:00+08:00"
+        },
+        {
+          "native_order_id": "ord-1204-002",
+          "contract_id": "DCE.p2701",
+          "direction": "SELL",
+          "native_offset": "CLOSE",
+          "quantity": 3,
+          "limit_price": "8350",
+          "status": "FILLED",
+          "trading_day": "2026-12-04",
+          "natural_time_cst": "2026-12-04T14:20:00+08:00"
+        }
+      ],
+      "trades": [
+        {
+          "native_trade_id": "trd-1204-001",
+          "native_order_id": "ord-1204-001",
+          "contract_id": "DCE.p2701",
+          "direction": "BUY",
+          "native_offset": "OPEN",
+          "quantity": 3,
+          "price": "8320",
+          "commission": "7.50",
+          "trading_day": "2026-12-04",
+          "natural_time_cst": "2026-12-04T09:15:02+08:00"
+        },
+        {
+          "native_trade_id": "trd-1204-002",
+          "native_order_id": "ord-1204-002",
+          "contract_id": "DCE.p2701",
+          "direction": "SELL",
+          "native_offset": "CLOSE",
+          "quantity": 3,
+          "price": "8350",
+          "commission": "7.50",
+          "realized_pnl": "900.00",
+          "trading_day": "2026-12-04",
+          "natural_time_cst": "2026-12-04T14:20:02+08:00"
+        }
+      ],
+      "expected_day_summary": {
+        "trade_count": 2,
+        "realized_pnl": "900.00",
+        "commission": "15.00",
+        "must_not_appear_in_days": ["2026-12-07", "2026-12-08"]
+      }
+    },
+    "2026-12-07": {
+      "session_type": "DAY_SESSION_ONLY_BEFORE_NIGHT",
+      "orders": [
+        {
+          "native_order_id": "ord-1207-001",
+          "contract_id": "SHFE.ag2702",
+          "direction": "BUY",
+          "native_offset": "OPEN",
+          "quantity": 4,
+          "limit_price": "10100",
+          "status": "FILLED",
+          "trading_day": "2026-12-07",
+          "natural_time_cst": "2026-12-07T09:30:00+08:00",
+          "origin": "MANUAL_OPEN"
+        },
+        {
+          "native_order_id": "ord-1207-002",
+          "contract_id": "SHFE.ag2702",
+          "direction": "SELL",
+          "native_offset": "CLOSETODAY",
+          "quantity": 2,
+          "limit_price": "10080",
+          "status": "FILLED",
+          "trading_day": "2026-12-07",
+          "natural_time_cst": "2026-12-07T14:10:00+08:00"
+        },
+        {
+          "native_order_id": "ord-1207-alive-overnight",
+          "contract_id": "CZCE.TA701",
+          "direction": "BUY",
+          "native_offset": "OPEN",
+          "quantity": 2,
+          "limit_price": "4980",
+          "status": "ALIVE",
+          "trading_day": "2026-12-07",
+          "natural_time_cst": "2026-12-07T14:55:00+08:00"
+        }
+      ],
+      "trades": [
+        {
+          "native_trade_id": "trd-1207-001",
+          "native_order_id": "ord-1207-001",
+          "contract_id": "SHFE.ag2702",
+          "direction": "BUY",
+          "native_offset": "OPEN",
+          "quantity": 4,
+          "price": "10100",
+          "trading_day": "2026-12-07",
+          "natural_time_cst": "2026-12-07T09:30:01+08:00"
+        },
+        {
+          "native_trade_id": "trd-1207-002",
+          "native_order_id": "ord-1207-002",
+          "contract_id": "SHFE.ag2702",
+          "direction": "SELL",
+          "native_offset": "CLOSETODAY",
+          "quantity": 2,
+          "price": "10080",
+          "realized_pnl": "-600.00",
+          "trading_day": "2026-12-07",
+          "natural_time_cst": "2026-12-07T14:10:01+08:00"
+        }
+      ],
+      "end_of_day_positions": {
+        "SHFE.ag2702": { "long_today": 2, "long_historical": 0, "short_today": 0, "short_historical": 0 }
+      }
+    },
+    "2026-12-08": {
+      "session_type": "NIGHT_OF_1207_PLUS_DAY_OF_1208",
+      "overnight_rollover_positions": {
+        "SHFE.ag2702": { "long_today": 0, "long_historical": 2, "short_today": 0, "short_historical": 0 }
+      },
+      "orders": [
+        {
+          "native_order_id": "ord-1207-night-001",
+          "contract_id": "CZCE.TA701",
+          "direction": "BUY",
+          "native_offset": "OPEN",
+          "quantity": 3,
+          "limit_price": "5010",
+          "status": "FILLED",
+          "trading_day": "2026-12-08",
+          "natural_time_cst": "2026-12-07T21:12:00+08:00",
+          "attribution_rule": "2026-12-07 night session belongs to trading_day=2026-12-08"
+        },
+        {
+          "native_order_id": "ord-1208-day-001",
+          "contract_id": "CZCE.TA701",
+          "direction": "SELL",
+          "native_offset": "CLOSE",
+          "quantity": 3,
+          "limit_price": "5040",
+          "status": "FILLED",
+          "trading_day": "2026-12-08",
+          "natural_time_cst": "2026-12-08T10:05:00+08:00"
+        },
+        {
+          "native_order_id": "ord-1208-if-001",
+          "contract_id": "CFFEX.IF2701",
+          "direction": "BUY",
+          "native_offset": "OPEN",
+          "quantity": 1,
+          "limit_price": "4010.0",
+          "status": "FILLED",
+          "trading_day": "2026-12-08",
+          "natural_time_cst": "2026-12-08T09:40:00+08:00"
+        },
+        {
+          "native_order_id": "ord-1208-if-002",
+          "contract_id": "CFFEX.IF2701",
+          "direction": "SELL",
+          "native_offset": "CLOSE",
+          "quantity": 1,
+          "limit_price": "4022.0",
+          "status": "FILLED",
+          "trading_day": "2026-12-08",
+          "natural_time_cst": "2026-12-08T14:15:00+08:00"
+        }
+      ],
+      "trades": [
+        {
+          "native_trade_id": "trd-1207-night-001",
+          "native_order_id": "ord-1207-night-001",
+          "contract_id": "CZCE.TA701",
+          "direction": "BUY",
+          "native_offset": "OPEN",
+          "quantity": 3,
+          "price": "5010",
+          "trading_day": "2026-12-08",
+          "natural_time_cst": "2026-12-07T21:12:01+08:00"
+        },
+        {
+          "native_trade_id": "trd-1208-day-001",
+          "native_order_id": "ord-1208-day-001",
+          "contract_id": "CZCE.TA701",
+          "direction": "SELL",
+          "native_offset": "CLOSE",
+          "quantity": 3,
+          "price": "5040",
+          "realized_pnl": "450.00",
+          "trading_day": "2026-12-08",
+          "natural_time_cst": "2026-12-08T10:05:01+08:00"
+        },
+        {
+          "native_trade_id": "trd-1208-if-001",
+          "native_order_id": "ord-1208-if-001",
+          "contract_id": "CFFEX.IF2701",
+          "direction": "BUY",
+          "native_offset": "OPEN",
+          "quantity": 1,
+          "price": "4010.0",
+          "trading_day": "2026-12-08",
+          "natural_time_cst": "2026-12-08T09:40:01+08:00"
+        },
+        {
+          "native_trade_id": "trd-1208-if-002",
+          "native_order_id": "ord-1208-if-002",
+          "contract_id": "CFFEX.IF2701",
+          "direction": "SELL",
+          "native_offset": "CLOSE",
+          "quantity": 1,
+          "price": "4022.0",
+          "realized_pnl": "3600.00",
+          "trading_day": "2026-12-08",
+          "natural_time_cst": "2026-12-08T14:15:01+08:00"
+        }
+      ],
+      "prior_day_late_trade": {
+        "native_trade_id": "trd-1207-late-001",
+        "native_order_id": "ord-1207-001",
+        "contract_id": "SHFE.ag2702",
+        "direction": "BUY",
+        "native_offset": "OPEN",
+        "quantity": 1,
+        "price": "10102",
+        "fill_day": "2026-12-07",
+        "arrived_during_trading_day": "2026-12-08",
+        "expected_rule": "Record in journal/trades only; MUST NOT restore 2026-12-07 strategy cycle or emit auto-orders"
+      },
+      "expected_day_summary": {
+        "trade_count": 4,
+        "includes_night_trades_from_1207": ["trd-1207-night-001"],
+        "excludes_prior_days": ["trd-1204-001", "trd-1204-002", "trd-1207-001", "trd-1207-002"],
+        "realized_pnl": "4050.00",
+        "manual_protection_on_1207_ag2702_must_be_false": true
+      }
+    }
+  }
+}

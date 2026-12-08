@@ -1,0 +1,69 @@
+{
+  "schema_version": "ONLINE_TRADER_TRADING_EVENTS/1",
+  "timeline_id": "normal_partial_cancel_cycle",
+  "trading_day": "2026-11-25",
+  "account_profile": "account_profiles/standard_intraday_100w.json",
+  "description": "5-lot open -> 2-lot fill -> 1-lot fill -> cancel remaining 2 lots -> exit close all 3 lots.",
+  "events": [
+    {
+      "seq": 1,
+      "wall_time": "2026-11-25T01:00:02Z",
+      "trigger": "ON_OPEN_SEND",
+      "action": "ACCEPT",
+      "contract_id": "DCE.p2701",
+      "quantity": 5
+    },
+    {
+      "seq": 2,
+      "wall_time": "2026-11-25T01:00:05Z",
+      "trigger": "ON_TICK_STEP",
+      "action": "PARTIAL_FILL",
+      "contract_id": "DCE.p2701",
+      "quantity": 2,
+      "price": "8330"
+    },
+    {
+      "seq": 3,
+      "wall_time": "2026-11-25T01:00:07Z",
+      "trigger": "ON_TICK_STEP",
+      "action": "PARTIAL_FILL",
+      "contract_id": "DCE.p2701",
+      "quantity": 1,
+      "price": "8332"
+    },
+    {
+      "seq": 4,
+      "wall_time": "2026-11-25T01:00:10Z",
+      "trigger": "ON_CANCEL_SEND",
+      "action": "CONFIRM_CANCEL",
+      "contract_id": "DCE.p2701",
+      "expected_checkpoint": {
+        "long_qty": 3,
+        "avg_entry_price": "8330.666666666666666666666667",
+        "commission": "7.50"
+      }
+    },
+    {
+      "seq": 5,
+      "wall_time": "2026-11-25T01:30:02Z",
+      "trigger": "ON_CLOSE_SEND",
+      "action": "ACCEPT",
+      "contract_id": "DCE.p2701",
+      "quantity": 3
+    },
+    {
+      "seq": 6,
+      "wall_time": "2026-11-25T01:30:05Z",
+      "trigger": "ON_TICK_STEP",
+      "action": "FILL",
+      "contract_id": "DCE.p2701",
+      "quantity": 3,
+      "price": "8360",
+      "expected_checkpoint": {
+        "long_qty": 0,
+        "realized_pnl": "880.00",
+        "commission": "15.00"
+      }
+    }
+  ]
+}

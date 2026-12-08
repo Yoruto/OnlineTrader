@@ -1,0 +1,49 @@
+{
+  "schema_version": "ONLINE_TRADER_TRADING_EVENTS/1",
+  "timeline_id": "exec_faults_order_race",
+  "trading_day": "2026-11-25",
+  "account_profile": "account_profiles/standard_intraday_100w.json",
+  "description": "Delayed order ack, trade-before-order status, cancel-race late fill, and duplicate trade replay.",
+  "events": [
+    {
+      "seq": 1,
+      "trigger": "ON_OPEN_SEND",
+      "action": "HOLD_FACTS",
+      "contract_id": "SHFE.ag2702",
+      "delay_seconds": 4
+    },
+    {
+      "seq": 2,
+      "trigger": "ON_TICK_STEP",
+      "action": "TRADE_BEFORE_ORDER",
+      "contract_id": "SHFE.ag2702",
+      "quantity": 2,
+      "price": "10110"
+    },
+    {
+      "seq": 3,
+      "trigger": "ON_TICK_STEP",
+      "action": "RELEASE_FACTS",
+      "contract_id": "SHFE.ag2702",
+      "reverse_fact_order": true
+    },
+    {
+      "seq": 4,
+      "trigger": "ON_CANCEL_SEND",
+      "action": "LATE_FILL",
+      "contract_id": "SHFE.ag2702",
+      "quantity": 1,
+      "price": "10112"
+    },
+    {
+      "seq": 5,
+      "trigger": "ON_TICK_STEP",
+      "action": "REPLAY_TRADE",
+      "contract_id": "SHFE.ag2702",
+      "expected_checkpoint": {
+        "dedup_unique_trades_only": true,
+        "long_qty": 3
+      }
+    }
+  ]
+}

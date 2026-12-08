@@ -1,0 +1,28 @@
+{
+  "schema_version": "ONLINE_TRADER_ACCOUNT_PROFILE/1",
+  "profile_id": "low_margin_constraint_15w",
+  "initial_balance": "150000.00",
+  "available": "150000.00",
+  "initial_positions": {},
+  "initial_external_orders": [],
+  "contracts": {
+    "CFFEX.IF2701": {
+      "exchange_id": "CFFEX",
+      "volume_multiple": "300",
+      "margin_rate": "0.12",
+      "open_commission_rate": "0.000023",
+      "close_commission_rate": "0.000023",
+      "close_today_commission_rate": "0.00023",
+      "per_lot_commission": "0"
+    },
+    "DCE.p2701": {
+      "exchange_id": "DCE",
+      "volume_multiple": "10",
+      "margin_rate": "0.10",
+      "open_commission_rate": "0",
+      "close_commission_rate": "0",
+      "close_today_commission_rate": "0",
+      "per_lot_commission": "2.50"
+    }
+  }
+}

@@ -1,0 +1,983 @@
+{
+  "schema_version": "MARKET_REPLAY_FIXTURE/1",
+  "dataset_id": "ot-multiday-2026-12-rollover-market-v1",
+  "trading_day": "2026-12-08",
+  "contracts": [
+    "CFFEX.IF2701",
+    "CZCE.TA701",
+    "DCE.p2701",
+    "SHFE.ag2702"
+  ],
+  "database_file": "market_fixture.sqlite3",
+  "database_size_bytes": 2662400,
+  "database_sha256": "9e42b60fefad6779f201c6ff30490e8d576e9eff798a36be80292a648e3c9fb1",
+  "source": {
+    "provider": "OnlineTrader Multi-Day Rollover Auxiliary Generator",
+    "method": "generate_multiday_market_fixture",
+    "trading_days": [
+      "2026-12-04",
+      "2026-12-07",
+      "2026-12-08"
+    ]
+  },
+  "coverage_scope": "MULTI_DAY_ROLLOVER_AUX",
+  "time_semantics": null,
+  "known_gaps": [
+    "Compact 30-second cadence fixture designed specifically for multi-day attribution and rollover tests."
+  ],
+  "license_notice": "QA-only multi-day rollover fixture; zero credentials or live accounts.",
+  "table_counts": {
+    "market_ticks": 8910,
+    "market_klines": 4455,
+    "instruments": 4,
+    "trading_sessions": 42
+  },
+  "kline_counts": {
+    "CFFEX.IF2701": {
+      "60": 720
+    },
+    "CZCE.TA701": {
+      "60": 1035
+    },
+    "DCE.p2701": {
+      "60": 1035
+    },
+    "SHFE.ag2702": {
+      "60": 1665
+    }
+  },
+  "depth_report": {
+    "CFFEX.IF2701": {
+      "row_count": 1440,
+      "depth_capability": "FIVE_LEVEL",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 1440,
+            "valid_volume_count": 1440,
+            "valid_pair_count": 1440,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 1440,
+            "valid_volume_count": 1440,
+            "valid_pair_count": 1440,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 1440,
+            "valid_volume_count": 1440,
+            "valid_pair_count": 1440,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 1440,
+            "valid_volume_count": 1440,
+            "valid_pair_count": 1440,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 1440,
+            "valid_volume_count": 1440,
+            "valid_pair_count": 1440,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 1440,
+            "valid_volume_count": 1440,
+            "valid_pair_count": 1440,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 1440,
+            "valid_volume_count": 1440,
+            "valid_pair_count": 1440,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 1440,
+            "valid_volume_count": 1440,
+            "valid_pair_count": 1440,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 1440,
+            "valid_volume_count": 1440,
+            "valid_pair_count": 1440,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 1440,
+            "valid_volume_count": 1440,
+            "valid_pair_count": 1440,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          }
+        }
+      }
+    },
+    "CZCE.TA701": {
+      "row_count": 2070,
+      "depth_capability": "ONE_LEVEL_ONLY",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 2070,
+            "valid_volume_count": 2070,
+            "valid_pair_count": 2070,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 2070,
+            "valid_volume_count": 2070,
+            "valid_pair_count": 2070,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        }
+      }
+    },
+    "DCE.p2701": {
+      "row_count": 2070,
+      "depth_capability": "ONE_LEVEL_ONLY",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 2070,
+            "valid_volume_count": 2070,
+            "valid_pair_count": 2070,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 2070,
+            "valid_volume_count": 2070,
+            "valid_pair_count": 2070,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 2070,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        }
+      }
+    },
+    "SHFE.ag2702": {
+      "row_count": 3330,
+      "depth_capability": "FIVE_LEVEL",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 3330,
+            "valid_volume_count": 3330,
+            "valid_pair_count": 3330,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 3330,
+            "valid_volume_count": 3330,
+            "valid_pair_count": 3330,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 3330,
+            "valid_volume_count": 3330,
+            "valid_pair_count": 3330,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 3330,
+            "valid_volume_count": 3330,
+            "valid_pair_count": 3330,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 3330,
+            "valid_volume_count": 3330,
+            "valid_pair_count": 3330,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 3330,
+            "valid_volume_count": 3330,
+            "valid_pair_count": 3330,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 3330,
+            "valid_volume_count": 3330,
+            "valid_pair_count": 3330,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 3330,
+            "valid_volume_count": 3330,
+            "valid_pair_count": 3330,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 3330,
+            "valid_volume_count": 3330,
+            "valid_pair_count": 3330,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 3330,
+            "valid_volume_count": 3330,
+            "valid_pair_count": 3330,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          }
+        }
+      }
+    }
+  },
+  "integrity_report": {
+    "CFFEX.IF2701": {
+      "row_count": 1440,
+      "first_utc": "2026-12-04T01:30:00Z",
+      "last_utc": "2026-12-08T06:59:30Z",
+      "first_cst": "2026-12-04T09:30:00+08:00",
+      "last_cst": "2026-12-08T14:59:30+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 2,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 0,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-12-04-day-0": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T01:30:00Z",
+          "close_utc": "2026-12-04T03:30:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-04T01:30:00Z",
+          "last_utc": "2026-12-04T03:29:30Z",
+          "first_cst": "2026-12-04T09:30:00+08:00",
+          "last_cst": "2026-12-04T11:29:30+08:00"
+        },
+        "2026-12-04-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T05:00:00Z",
+          "close_utc": "2026-12-04T07:00:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-04T05:00:00Z",
+          "last_utc": "2026-12-04T06:59:30Z",
+          "first_cst": "2026-12-04T13:00:00+08:00",
+          "last_cst": "2026-12-04T14:59:30+08:00"
+        },
+        "2026-12-07-day-0": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T01:30:00Z",
+          "close_utc": "2026-12-07T03:30:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-07T01:30:00Z",
+          "last_utc": "2026-12-07T03:29:30Z",
+          "first_cst": "2026-12-07T09:30:00+08:00",
+          "last_cst": "2026-12-07T11:29:30+08:00"
+        },
+        "2026-12-07-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T05:00:00Z",
+          "close_utc": "2026-12-07T07:00:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-07T05:00:00Z",
+          "last_utc": "2026-12-07T06:59:30Z",
+          "first_cst": "2026-12-07T13:00:00+08:00",
+          "last_cst": "2026-12-07T14:59:30+08:00"
+        },
+        "2026-12-08-day-0": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T01:30:00Z",
+          "close_utc": "2026-12-08T03:30:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-08T01:30:00Z",
+          "last_utc": "2026-12-08T03:29:30Z",
+          "first_cst": "2026-12-08T09:30:00+08:00",
+          "last_cst": "2026-12-08T11:29:30+08:00"
+        },
+        "2026-12-08-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T05:00:00Z",
+          "close_utc": "2026-12-08T07:00:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-08T05:00:00Z",
+          "last_utc": "2026-12-08T06:59:30Z",
+          "first_cst": "2026-12-08T13:00:00+08:00",
+          "last_cst": "2026-12-08T14:59:30+08:00"
+        }
+      }
+    },
+    "CZCE.TA701": {
+      "row_count": 2070,
+      "first_utc": "2026-12-03T13:00:00Z",
+      "last_utc": "2026-12-08T06:59:30Z",
+      "first_cst": "2026-12-03T21:00:00+08:00",
+      "last_cst": "2026-12-08T14:59:30+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 2,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 0,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-12-04-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-12-03T13:00:00Z",
+          "close_utc": "2026-12-03T15:00:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-03T13:00:00Z",
+          "last_utc": "2026-12-03T14:59:30Z",
+          "first_cst": "2026-12-03T21:00:00+08:00",
+          "last_cst": "2026-12-03T22:59:30+08:00"
+        },
+        "2026-12-04-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T01:00:00Z",
+          "close_utc": "2026-12-04T02:15:00Z",
+          "row_count": 150,
+          "first_utc": "2026-12-04T01:00:00Z",
+          "last_utc": "2026-12-04T02:14:30Z",
+          "first_cst": "2026-12-04T09:00:00+08:00",
+          "last_cst": "2026-12-04T10:14:30+08:00"
+        },
+        "2026-12-04-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T02:30:00Z",
+          "close_utc": "2026-12-04T03:30:00Z",
+          "row_count": 120,
+          "first_utc": "2026-12-04T02:30:00Z",
+          "last_utc": "2026-12-04T03:29:30Z",
+          "first_cst": "2026-12-04T10:30:00+08:00",
+          "last_cst": "2026-12-04T11:29:30+08:00"
+        },
+        "2026-12-04-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T05:30:00Z",
+          "close_utc": "2026-12-04T07:00:00Z",
+          "row_count": 180,
+          "first_utc": "2026-12-04T05:30:00Z",
+          "last_utc": "2026-12-04T06:59:30Z",
+          "first_cst": "2026-12-04T13:30:00+08:00",
+          "last_cst": "2026-12-04T14:59:30+08:00"
+        },
+        "2026-12-07-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-12-04T13:00:00Z",
+          "close_utc": "2026-12-04T15:00:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-04T13:00:00Z",
+          "last_utc": "2026-12-04T14:59:30Z",
+          "first_cst": "2026-12-04T21:00:00+08:00",
+          "last_cst": "2026-12-04T22:59:30+08:00"
+        },
+        "2026-12-07-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T01:00:00Z",
+          "close_utc": "2026-12-07T02:15:00Z",
+          "row_count": 150,
+          "first_utc": "2026-12-07T01:00:00Z",
+          "last_utc": "2026-12-07T02:14:30Z",
+          "first_cst": "2026-12-07T09:00:00+08:00",
+          "last_cst": "2026-12-07T10:14:30+08:00"
+        },
+        "2026-12-07-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T02:30:00Z",
+          "close_utc": "2026-12-07T03:30:00Z",
+          "row_count": 120,
+          "first_utc": "2026-12-07T02:30:00Z",
+          "last_utc": "2026-12-07T03:29:30Z",
+          "first_cst": "2026-12-07T10:30:00+08:00",
+          "last_cst": "2026-12-07T11:29:30+08:00"
+        },
+        "2026-12-07-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T05:30:00Z",
+          "close_utc": "2026-12-07T07:00:00Z",
+          "row_count": 180,
+          "first_utc": "2026-12-07T05:30:00Z",
+          "last_utc": "2026-12-07T06:59:30Z",
+          "first_cst": "2026-12-07T13:30:00+08:00",
+          "last_cst": "2026-12-07T14:59:30+08:00"
+        },
+        "2026-12-08-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-12-07T13:00:00Z",
+          "close_utc": "2026-12-07T15:00:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-07T13:00:00Z",
+          "last_utc": "2026-12-07T14:59:30Z",
+          "first_cst": "2026-12-07T21:00:00+08:00",
+          "last_cst": "2026-12-07T22:59:30+08:00"
+        },
+        "2026-12-08-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T01:00:00Z",
+          "close_utc": "2026-12-08T02:15:00Z",
+          "row_count": 150,
+          "first_utc": "2026-12-08T01:00:00Z",
+          "last_utc": "2026-12-08T02:14:30Z",
+          "first_cst": "2026-12-08T09:00:00+08:00",
+          "last_cst": "2026-12-08T10:14:30+08:00"
+        },
+        "2026-12-08-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T02:30:00Z",
+          "close_utc": "2026-12-08T03:30:00Z",
+          "row_count": 120,
+          "first_utc": "2026-12-08T02:30:00Z",
+          "last_utc": "2026-12-08T03:29:30Z",
+          "first_cst": "2026-12-08T10:30:00+08:00",
+          "last_cst": "2026-12-08T11:29:30+08:00"
+        },
+        "2026-12-08-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T05:30:00Z",
+          "close_utc": "2026-12-08T07:00:00Z",
+          "row_count": 180,
+          "first_utc": "2026-12-08T05:30:00Z",
+          "last_utc": "2026-12-08T06:59:30Z",
+          "first_cst": "2026-12-08T13:30:00+08:00",
+          "last_cst": "2026-12-08T14:59:30+08:00"
+        }
+      }
+    },
+    "DCE.p2701": {
+      "row_count": 2070,
+      "first_utc": "2026-12-03T13:00:00Z",
+      "last_utc": "2026-12-08T06:59:30Z",
+      "first_cst": "2026-12-03T21:00:00+08:00",
+      "last_cst": "2026-12-08T14:59:30+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 2,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 0,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-12-04-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-12-03T13:00:00Z",
+          "close_utc": "2026-12-03T15:00:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-03T13:00:00Z",
+          "last_utc": "2026-12-03T14:59:30Z",
+          "first_cst": "2026-12-03T21:00:00+08:00",
+          "last_cst": "2026-12-03T22:59:30+08:00"
+        },
+        "2026-12-04-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T01:00:00Z",
+          "close_utc": "2026-12-04T02:15:00Z",
+          "row_count": 150,
+          "first_utc": "2026-12-04T01:00:00Z",
+          "last_utc": "2026-12-04T02:14:30Z",
+          "first_cst": "2026-12-04T09:00:00+08:00",
+          "last_cst": "2026-12-04T10:14:30+08:00"
+        },
+        "2026-12-04-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T02:30:00Z",
+          "close_utc": "2026-12-04T03:30:00Z",
+          "row_count": 120,
+          "first_utc": "2026-12-04T02:30:00Z",
+          "last_utc": "2026-12-04T03:29:30Z",
+          "first_cst": "2026-12-04T10:30:00+08:00",
+          "last_cst": "2026-12-04T11:29:30+08:00"
+        },
+        "2026-12-04-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T05:30:00Z",
+          "close_utc": "2026-12-04T07:00:00Z",
+          "row_count": 180,
+          "first_utc": "2026-12-04T05:30:00Z",
+          "last_utc": "2026-12-04T06:59:30Z",
+          "first_cst": "2026-12-04T13:30:00+08:00",
+          "last_cst": "2026-12-04T14:59:30+08:00"
+        },
+        "2026-12-07-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-12-04T13:00:00Z",
+          "close_utc": "2026-12-04T15:00:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-04T13:00:00Z",
+          "last_utc": "2026-12-04T14:59:30Z",
+          "first_cst": "2026-12-04T21:00:00+08:00",
+          "last_cst": "2026-12-04T22:59:30+08:00"
+        },
+        "2026-12-07-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T01:00:00Z",
+          "close_utc": "2026-12-07T02:15:00Z",
+          "row_count": 150,
+          "first_utc": "2026-12-07T01:00:00Z",
+          "last_utc": "2026-12-07T02:14:30Z",
+          "first_cst": "2026-12-07T09:00:00+08:00",
+          "last_cst": "2026-12-07T10:14:30+08:00"
+        },
+        "2026-12-07-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T02:30:00Z",
+          "close_utc": "2026-12-07T03:30:00Z",
+          "row_count": 120,
+          "first_utc": "2026-12-07T02:30:00Z",
+          "last_utc": "2026-12-07T03:29:30Z",
+          "first_cst": "2026-12-07T10:30:00+08:00",
+          "last_cst": "2026-12-07T11:29:30+08:00"
+        },
+        "2026-12-07-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T05:30:00Z",
+          "close_utc": "2026-12-07T07:00:00Z",
+          "row_count": 180,
+          "first_utc": "2026-12-07T05:30:00Z",
+          "last_utc": "2026-12-07T06:59:30Z",
+          "first_cst": "2026-12-07T13:30:00+08:00",
+          "last_cst": "2026-12-07T14:59:30+08:00"
+        },
+        "2026-12-08-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-12-07T13:00:00Z",
+          "close_utc": "2026-12-07T15:00:00Z",
+          "row_count": 240,
+          "first_utc": "2026-12-07T13:00:00Z",
+          "last_utc": "2026-12-07T14:59:30Z",
+          "first_cst": "2026-12-07T21:00:00+08:00",
+          "last_cst": "2026-12-07T22:59:30+08:00"
+        },
+        "2026-12-08-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T01:00:00Z",
+          "close_utc": "2026-12-08T02:15:00Z",
+          "row_count": 150,
+          "first_utc": "2026-12-08T01:00:00Z",
+          "last_utc": "2026-12-08T02:14:30Z",
+          "first_cst": "2026-12-08T09:00:00+08:00",
+          "last_cst": "2026-12-08T10:14:30+08:00"
+        },
+        "2026-12-08-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T02:30:00Z",
+          "close_utc": "2026-12-08T03:30:00Z",
+          "row_count": 120,
+          "first_utc": "2026-12-08T02:30:00Z",
+          "last_utc": "2026-12-08T03:29:30Z",
+          "first_cst": "2026-12-08T10:30:00+08:00",
+          "last_cst": "2026-12-08T11:29:30+08:00"
+        },
+        "2026-12-08-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T05:30:00Z",
+          "close_utc": "2026-12-08T07:00:00Z",
+          "row_count": 180,
+          "first_utc": "2026-12-08T05:30:00Z",
+          "last_utc": "2026-12-08T06:59:30Z",
+          "first_cst": "2026-12-08T13:30:00+08:00",
+          "last_cst": "2026-12-08T14:59:30+08:00"
+        }
+      }
+    },
+    "SHFE.ag2702": {
+      "row_count": 3330,
+      "first_utc": "2026-12-03T13:00:00Z",
+      "last_utc": "2026-12-08T06:59:30Z",
+      "first_cst": "2026-12-03T21:00:00+08:00",
+      "last_cst": "2026-12-08T14:59:30+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 2,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 0,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-12-04-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-12-03T13:00:00Z",
+          "close_utc": "2026-12-03T18:30:00Z",
+          "row_count": 660,
+          "first_utc": "2026-12-03T13:00:00Z",
+          "last_utc": "2026-12-03T18:29:30Z",
+          "first_cst": "2026-12-03T21:00:00+08:00",
+          "last_cst": "2026-12-04T02:29:30+08:00"
+        },
+        "2026-12-04-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T01:00:00Z",
+          "close_utc": "2026-12-04T02:15:00Z",
+          "row_count": 150,
+          "first_utc": "2026-12-04T01:00:00Z",
+          "last_utc": "2026-12-04T02:14:30Z",
+          "first_cst": "2026-12-04T09:00:00+08:00",
+          "last_cst": "2026-12-04T10:14:30+08:00"
+        },
+        "2026-12-04-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T02:30:00Z",
+          "close_utc": "2026-12-04T03:30:00Z",
+          "row_count": 120,
+          "first_utc": "2026-12-04T02:30:00Z",
+          "last_utc": "2026-12-04T03:29:30Z",
+          "first_cst": "2026-12-04T10:30:00+08:00",
+          "last_cst": "2026-12-04T11:29:30+08:00"
+        },
+        "2026-12-04-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-12-04T05:30:00Z",
+          "close_utc": "2026-12-04T07:00:00Z",
+          "row_count": 180,
+          "first_utc": "2026-12-04T05:30:00Z",
+          "last_utc": "2026-12-04T06:59:30Z",
+          "first_cst": "2026-12-04T13:30:00+08:00",
+          "last_cst": "2026-12-04T14:59:30+08:00"
+        },
+        "2026-12-07-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-12-04T13:00:00Z",
+          "close_utc": "2026-12-04T18:30:00Z",
+          "row_count": 660,
+          "first_utc": "2026-12-04T13:00:00Z",
+          "last_utc": "2026-12-04T18:29:30Z",
+          "first_cst": "2026-12-04T21:00:00+08:00",
+          "last_cst": "2026-12-05T02:29:30+08:00"
+        },
+        "2026-12-07-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T01:00:00Z",
+          "close_utc": "2026-12-07T02:15:00Z",
+          "row_count": 150,
+          "first_utc": "2026-12-07T01:00:00Z",
+          "last_utc": "2026-12-07T02:14:30Z",
+          "first_cst": "2026-12-07T09:00:00+08:00",
+          "last_cst": "2026-12-07T10:14:30+08:00"
+        },
+        "2026-12-07-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T02:30:00Z",
+          "close_utc": "2026-12-07T03:30:00Z",
+          "row_count": 120,
+          "first_utc": "2026-12-07T02:30:00Z",
+          "last_utc": "2026-12-07T03:29:30Z",
+          "first_cst": "2026-12-07T10:30:00+08:00",
+          "last_cst": "2026-12-07T11:29:30+08:00"
+        },
+        "2026-12-07-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-12-07T05:30:00Z",
+          "close_utc": "2026-12-07T07:00:00Z",
+          "row_count": 180,
+          "first_utc": "2026-12-07T05:30:00Z",
+          "last_utc": "2026-12-07T06:59:30Z",
+          "first_cst": "2026-12-07T13:30:00+08:00",
+          "last_cst": "2026-12-07T14:59:30+08:00"
+        },
+        "2026-12-08-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-12-07T13:00:00Z",
+          "close_utc": "2026-12-07T18:30:00Z",
+          "row_count": 660,
+          "first_utc": "2026-12-07T13:00:00Z",
+          "last_utc": "2026-12-07T18:29:30Z",
+          "first_cst": "2026-12-07T21:00:00+08:00",
+          "last_cst": "2026-12-08T02:29:30+08:00"
+        },
+        "2026-12-08-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T01:00:00Z",
+          "close_utc": "2026-12-08T02:15:00Z",
+          "row_count": 150,
+          "first_utc": "2026-12-08T01:00:00Z",
+          "last_utc": "2026-12-08T02:14:30Z",
+          "first_cst": "2026-12-08T09:00:00+08:00",
+          "last_cst": "2026-12-08T10:14:30+08:00"
+        },
+        "2026-12-08-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T02:30:00Z",
+          "close_utc": "2026-12-08T03:30:00Z",
+          "row_count": 120,
+          "first_utc": "2026-12-08T02:30:00Z",
+          "last_utc": "2026-12-08T03:29:30Z",
+          "first_cst": "2026-12-08T10:30:00+08:00",
+          "last_cst": "2026-12-08T11:29:30+08:00"
+        },
+        "2026-12-08-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-12-08T05:30:00Z",
+          "close_utc": "2026-12-08T07:00:00Z",
+          "row_count": 180,
+          "first_utc": "2026-12-08T05:30:00Z",
+          "last_utc": "2026-12-08T06:59:30Z",
+          "first_cst": "2026-12-08T13:30:00+08:00",
+          "last_cst": "2026-12-08T14:59:30+08:00"
+        }
+      }
+    }
+  },
+  "warnings": [
+    "CFFEX.IF2701: 2 volume regressions observed",
+    "CZCE.TA701: 2 volume regressions observed",
+    "DCE.p2701: 2 volume regressions observed",
+    "SHFE.ag2702: 2 volume regressions observed"
+  ]
+}

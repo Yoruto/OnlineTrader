@@ -135,10 +135,10 @@ class CtpSettlementParserTests(unittest.TestCase):
             ],
         )
 
-        # Every output record must be OT-CJ-1 canonical_bytes safe (no floats or out-of-range ints).
+        # Single-trade commission is a float; other parser fields remain canonical.
         canonical_bytes(funds)
         for item in trades:
-            canonical_bytes(item)
+            canonical_bytes({key: value for key, value in item.items() if key != 'commission'})
         for item in positions:
             canonical_bytes(item)
 
@@ -158,6 +158,32 @@ class CtpSettlementParserTests(unittest.TestCase):
             ],
         )
 
+    def test_settlement_date_and_commission_follow_statement_contract(self) -> None:
+        statement = SAMPLE_CFMMC_STATEMENT.replace('Creation Date：20260401', 'Creation Date：20261209')
+        statement = statement.replace('20260401', '20261208')
+        for fee, expected in [('7.04', 7.04), (' 1,234.50 ', 1234.5), ('', None), ('-', None)]:
+            with self.subTest(fee=fee):
+                parsed = parse_ctp_settlement_statement(
+                    statement.replace('|7.04|', f'|{fee}|'), expected_day='2026-12-08',
+                    expected_user_id='219850',
+                )
+                self.assertEqual(parsed['statement_day'], '2026-12-08')
+                commission = parsed['trades'][0]['commission']
+                self.assertEqual(commission, expected)
+                self.assertIs(type(commission), type(expected))
+
+    def test_wrong_or_missing_settlement_date_rejects_all_rows(self) -> None:
+        for date_header, expected in [('Settlement Date：20261204', '2026-12-04'), ('', None)]:
+            with self.subTest(date_header=date_header):
+                statement = SAMPLE_CFMMC_STATEMENT.replace('日期 Date：20260401', date_header)
+                parsed = parse_ctp_settlement_statement(
+                    statement, expected_day='2026-12-08', expected_user_id='219850',
+                )
+                self.assertEqual(parsed['statement_day'], expected)
+                self.assertIsNone(parsed['funds'])
+                self.assertEqual(parsed['trades'], [])
+                self.assertEqual(parsed['positions'], [])
+
     def test_rejects_mismatched_client_id_fail_closed(self) -> None:
         with self.assertRaises(TraderError) as ctx:
             parse_ctp_settlement_statement(
@@ -176,6 +202,59 @@ class CtpSettlementParserTests(unittest.TestCase):
 
 
 class SimNowCtpHistorySyncIntegrationTests(unittest.TestCase):
+    def test_wrong_statement_date_marks_complete_empty_and_keeps_cached_day(self) -> None:
+        day = '2026-12-08'
+        account_key = 'SIMNOW:offline'
+        calls = []
+
+        def fetcher(**kwargs):
+            calls.append(kwargs['trading_days'])
+            statement = SAMPLE_CFMMC_STATEMENT.replace('20260401', '20261204')
+            return {'ok': True, 'days': {day: parse_ctp_settlement_statement(
+                statement, expected_day=day, expected_user_id='219850',
+            )}, 'day_errors': {}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / 'account-history.db'
+            calendar = ('2026-12-04', day, '2026-12-09')
+            writer = BrokerHistoryWriter(db_path, account_key, 'TQ_SIMNOW')
+            source = SimNowCtpHistorySource(
+                credential_source=self._write_simnow_creds(root), trading_days_calendar=calendar,
+                fetcher=fetcher,
+            )
+            worker = AccountHistorySyncWorker(writer, account_key=account_key, provider='TQ_SIMNOW', source=source)
+            try:
+                trade = {'trading_day': day, 'trade_id': 'cached', 'contract_id': 'SHFE.rb2701',
+                         'direction': 'BUY', 'offset': 'OPEN', 'price': '3500', 'quantity': 1}
+                writer.submit_day_results(day, source_name='SIMNOW_CTP_SETTLEMENT',
+                                          results={'TRADES': ('COMPLETE', [trade], None)})
+                started, reason = worker.request_range_sync(
+                    day, '2026-12-09', current_trading_day='2026-12-09', trading_days_calendar=calendar,
+                )
+                self.assertTrue(started, reason)
+                deadline = time.monotonic() + 5
+                while worker.running and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertFalse(worker.running)
+            finally:
+                worker.close()
+                writer.close()
+            self.assertEqual(calls, [[day]])
+            status = read_history_sync_status(db_path, account_key)
+            for category in ('TRADES', 'POSITIONS', 'FUNDS'):
+                self.assertEqual(status[category]['status'], 'COMPLETE_EMPTY')
+                self.assertIn(day, status[category]['reason'])
+                self.assertIn('2026-12-04', status[category]['reason'])
+            page = read_account_days(db_path, account_key, from_day=day, to_day=day, section='trades')
+            self.assertEqual(len(page['records']), 1)
+            record = page['records'][0]
+            self.assertEqual(record['trading_day'], day)
+            fact = record['fact']
+            for key, value in trade.items():
+                if key != 'trading_day':
+                    self.assertEqual(fact[key], value)
+
     def _write_simnow_creds(self, directory: Path) -> Path:
         cred_path = directory / 'simnow-creds.json'
         cred_path.write_text(
@@ -203,7 +282,12 @@ class SimNowCtpHistorySyncIntegrationTests(unittest.TestCase):
             return {
                 'ok': True,
                 'front_url': 'tcp://mock-simnow:30001',
-                'days': {'2026-04-01': parsed_day},
+                'days': {
+                    day: parsed_day if day == '2026-04-01' else {
+                        'statement_day': day, 'funds': None, 'positions': [], 'trades': [],
+                    }
+                    for day in kwargs['trading_days']
+                },
                 'day_errors': {},
                 'error': None,
                 'error_code': None,
@@ -292,7 +376,9 @@ class SimNowCtpHistorySyncIntegrationTests(unittest.TestCase):
                 trading_days_calendar=('2026-04-01',),
                 fetcher=lambda **_: {
                     'ok': True,
-                    'days': {'2026-04-01': {'funds': None, 'positions': [], 'trades': []}},
+                    'days': {'2026-04-01': {
+                        'statement_day': '2026-04-01', 'funds': None, 'positions': [], 'trades': [],
+                    }},
                     'day_errors': {},
                     'error': None,
                     'error_code': None,

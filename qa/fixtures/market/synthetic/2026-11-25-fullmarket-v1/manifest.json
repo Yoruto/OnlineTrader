@@ -1,0 +1,1742 @@
+{
+  "schema_version": "MARKET_REPLAY_FIXTURE/1",
+  "dataset_id": "ot-synthetic-2026-11-25-10contracts-6exchanges-v1",
+  "trading_day": "2026-11-25",
+  "contracts": [
+    "CFFEX.IF2701",
+    "CZCE.OI701",
+    "CZCE.TA701",
+    "DCE.l2701",
+    "DCE.p2701",
+    "GFEX.lc2701",
+    "INE.sc2701",
+    "SHFE.ag2612",
+    "SHFE.ag2702",
+    "SHFE.bu2701"
+  ],
+  "database_file": "market_fixture.sqlite3",
+  "database_size_bytes": 106905600,
+  "database_sha256": "0af17e8714531ed33f13979aee592a1e2d67bea8543b8ec1c8419184d651b2df",
+  "source": {
+    "provider": "OnlineTrader Synthetic Full-Market Generator (offline)",
+    "method": "generate_fullmarket_synthetic",
+    "seed": 2026112501,
+    "parent_database_sha256": "7ad218c3bd8eea12df7ded0fbb695c78ce1c8c451c2d1fd4436cb39cfa9a4914",
+    "recipe_sha256": "66ef9cf539cff7b850dd4b3b8b146bc3516de987e16b4154140f8726bd738c03"
+  },
+  "coverage_scope": "FULL_TRADING_DAY",
+  "time_semantics": {
+    "source_timestamp_ns": "UTC epoch nanoseconds",
+    "received_at_ns": "Simulated or recorded UTC epoch nanoseconds",
+    "tie_break_order": "(source_timestamp_ns, source_sequence, symbol, input_order)"
+  },
+  "known_gaps": [
+    "Channel impairments (drop/delay/duplicate/reorder) are excluded from market truth and injected via MarketChannel."
+  ],
+  "license_notice": "QA-only full-day synthetic market fixture; contains zero user credentials, orders, or live accounts.",
+  "table_counts": {
+    "market_ticks": 451600,
+    "market_klines": 5082,
+    "instruments": 10,
+    "trading_sessions": 37
+  },
+  "kline_counts": {
+    "CFFEX.IF2701": {
+      "60": 241,
+      "86400": 121
+    },
+    "CZCE.OI701": {
+      "60": 348,
+      "86400": 121
+    },
+    "CZCE.TA701": {
+      "60": 346,
+      "86400": 121
+    },
+    "DCE.l2701": {
+      "60": 347,
+      "86400": 121
+    },
+    "DCE.p2701": {
+      "60": 347,
+      "86400": 121
+    },
+    "GFEX.lc2701": {
+      "60": 226,
+      "86400": 121
+    },
+    "INE.sc2701": {
+      "60": 556,
+      "86400": 121
+    },
+    "SHFE.ag2612": {
+      "60": 557,
+      "86400": 121
+    },
+    "SHFE.ag2702": {
+      "60": 557,
+      "86400": 121
+    },
+    "SHFE.bu2701": {
+      "60": 347,
+      "86400": 121
+    }
+  },
+  "depth_report": {
+    "CFFEX.IF2701": {
+      "row_count": 28806,
+      "depth_capability": "FIVE_LEVEL",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 28801,
+            "valid_volume_count": 28801,
+            "valid_pair_count": 28801,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999826,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 28801,
+            "valid_volume_count": 28801,
+            "valid_pair_count": 28801,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999826,
+            "classification": "PARTIAL"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 28801,
+            "valid_volume_count": 28801,
+            "valid_pair_count": 28801,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999826,
+            "classification": "PARTIAL"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 28801,
+            "valid_volume_count": 28801,
+            "valid_pair_count": 28801,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999826,
+            "classification": "PARTIAL"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 28801,
+            "valid_volume_count": 28801,
+            "valid_pair_count": 28801,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999826,
+            "classification": "PARTIAL"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 28801,
+            "valid_volume_count": 28801,
+            "valid_pair_count": 28801,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999826,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 28801,
+            "valid_volume_count": 28801,
+            "valid_pair_count": 28801,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999826,
+            "classification": "PARTIAL"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 28801,
+            "valid_volume_count": 28801,
+            "valid_pair_count": 28801,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999826,
+            "classification": "PARTIAL"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 28801,
+            "valid_volume_count": 28801,
+            "valid_pair_count": 28801,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999826,
+            "classification": "PARTIAL"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 28801,
+            "valid_volume_count": 28801,
+            "valid_pair_count": 28801,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999826,
+            "classification": "PARTIAL"
+          }
+        }
+      }
+    },
+    "CZCE.OI701": {
+      "row_count": 39291,
+      "depth_capability": "ONE_LEVEL_ONLY",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 39254,
+            "valid_volume_count": 39254,
+            "valid_pair_count": 39254,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 37,
+            "valid_pair_ratio": 0.999058,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 39291,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 39291,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 39291,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 39291,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 39254,
+            "valid_volume_count": 39254,
+            "valid_pair_count": 39254,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 37,
+            "valid_pair_ratio": 0.999058,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 39291,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 39291,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 39291,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 39291,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        }
+      }
+    },
+    "CZCE.TA701": {
+      "row_count": 41406,
+      "depth_capability": "ONE_LEVEL_ONLY",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 41401,
+            "valid_volume_count": 41401,
+            "valid_pair_count": 41401,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999879,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41406,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41406,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41406,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41406,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 41401,
+            "valid_volume_count": 41401,
+            "valid_pair_count": 41401,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999879,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41406,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41406,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41406,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41406,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        }
+      }
+    },
+    "DCE.l2701": {
+      "row_count": 41154,
+      "depth_capability": "ONE_LEVEL_ONLY",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 41154,
+            "valid_volume_count": 41154,
+            "valid_pair_count": 41154,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41154,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41154,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41154,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41154,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 41154,
+            "valid_volume_count": 41154,
+            "valid_pair_count": 41154,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41154,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41154,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41154,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41154,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        }
+      }
+    },
+    "DCE.p2701": {
+      "row_count": 41053,
+      "depth_capability": "ONE_LEVEL_ONLY",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 41053,
+            "valid_volume_count": 41053,
+            "valid_pair_count": 41053,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41053,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41053,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41053,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41053,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 41053,
+            "valid_volume_count": 41053,
+            "valid_pair_count": 41053,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41053,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41053,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41053,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 41053,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        }
+      }
+    },
+    "GFEX.lc2701": {
+      "row_count": 22506,
+      "depth_capability": "ONE_LEVEL_ONLY",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 22501,
+            "valid_volume_count": 22501,
+            "valid_pair_count": 22501,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999778,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 22506,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 22506,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 22506,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 22506,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 22501,
+            "valid_volume_count": 22501,
+            "valid_pair_count": 22501,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999778,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 22506,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 22506,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 22506,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 0,
+            "valid_volume_count": 0,
+            "valid_pair_count": 0,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 22506,
+            "valid_pair_ratio": 0.0,
+            "classification": "NOT_PROVIDED_OR_EMPTY"
+          }
+        }
+      }
+    },
+    "INE.sc2701": {
+      "row_count": 66606,
+      "depth_capability": "FIVE_LEVEL",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 66601,
+            "valid_volume_count": 66601,
+            "valid_pair_count": 66601,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999925,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 66601,
+            "valid_volume_count": 66601,
+            "valid_pair_count": 66601,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999925,
+            "classification": "PARTIAL"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 66601,
+            "valid_volume_count": 66601,
+            "valid_pair_count": 66601,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999925,
+            "classification": "PARTIAL"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 66601,
+            "valid_volume_count": 66601,
+            "valid_pair_count": 66601,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999925,
+            "classification": "PARTIAL"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 66601,
+            "valid_volume_count": 66601,
+            "valid_pair_count": 66601,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999925,
+            "classification": "PARTIAL"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 66601,
+            "valid_volume_count": 66601,
+            "valid_pair_count": 66601,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999925,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 66601,
+            "valid_volume_count": 66601,
+            "valid_pair_count": 66601,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999925,
+            "classification": "PARTIAL"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 66601,
+            "valid_volume_count": 66601,
+            "valid_pair_count": 66601,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999925,
+            "classification": "PARTIAL"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 66601,
+            "valid_volume_count": 66601,
+            "valid_pair_count": 66601,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999925,
+            "classification": "PARTIAL"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 66601,
+            "valid_volume_count": 66601,
+            "valid_pair_count": 66601,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 5,
+            "valid_pair_ratio": 0.999925,
+            "classification": "PARTIAL"
+          }
+        }
+      }
+    },
+    "SHFE.ag2612": {
+      "row_count": 62872,
+      "depth_capability": "FIVE_LEVEL",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 62872,
+            "valid_volume_count": 62872,
+            "valid_pair_count": 62872,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 62872,
+            "valid_volume_count": 62872,
+            "valid_pair_count": 62872,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 62872,
+            "valid_volume_count": 62872,
+            "valid_pair_count": 62872,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 62872,
+            "valid_volume_count": 62872,
+            "valid_pair_count": 62872,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 62872,
+            "valid_volume_count": 62872,
+            "valid_pair_count": 62872,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 62872,
+            "valid_volume_count": 62872,
+            "valid_pair_count": 62872,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 62872,
+            "valid_volume_count": 62872,
+            "valid_pair_count": 62872,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 62872,
+            "valid_volume_count": 62872,
+            "valid_pair_count": 62872,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 62872,
+            "valid_volume_count": 62872,
+            "valid_pair_count": 62872,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 62872,
+            "valid_volume_count": 62872,
+            "valid_pair_count": 62872,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          }
+        }
+      }
+    },
+    "SHFE.ag2702": {
+      "row_count": 66606,
+      "depth_capability": "FIVE_LEVEL",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 66606,
+            "valid_volume_count": 66606,
+            "valid_pair_count": 66606,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 66606,
+            "valid_volume_count": 66606,
+            "valid_pair_count": 66606,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 66606,
+            "valid_volume_count": 66606,
+            "valid_pair_count": 66606,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 66606,
+            "valid_volume_count": 66606,
+            "valid_pair_count": 66606,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 66606,
+            "valid_volume_count": 66606,
+            "valid_pair_count": 66606,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 66606,
+            "valid_volume_count": 66606,
+            "valid_pair_count": 66606,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 66606,
+            "valid_volume_count": 66606,
+            "valid_pair_count": 66606,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 66606,
+            "valid_volume_count": 66606,
+            "valid_pair_count": 66606,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 66606,
+            "valid_volume_count": 66606,
+            "valid_pair_count": 66606,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 66606,
+            "valid_volume_count": 66606,
+            "valid_pair_count": 66606,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 0,
+            "valid_pair_ratio": 1.0,
+            "classification": "COMPLETE"
+          }
+        }
+      }
+    },
+    "SHFE.bu2701": {
+      "row_count": 41300,
+      "depth_capability": "FIVE_LEVEL",
+      "sides": {
+        "bid": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 40521,
+            "valid_volume_count": 40521,
+            "valid_pair_count": 40521,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 779,
+            "valid_pair_ratio": 0.981138,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 40521,
+            "valid_volume_count": 40521,
+            "valid_pair_count": 40521,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 779,
+            "valid_pair_ratio": 0.981138,
+            "classification": "PARTIAL"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 40521,
+            "valid_volume_count": 40521,
+            "valid_pair_count": 40521,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 779,
+            "valid_pair_ratio": 0.981138,
+            "classification": "PARTIAL"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 40521,
+            "valid_volume_count": 40521,
+            "valid_pair_count": 40521,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 779,
+            "valid_pair_ratio": 0.981138,
+            "classification": "PARTIAL"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 40521,
+            "valid_volume_count": 40521,
+            "valid_pair_count": 40521,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 779,
+            "valid_pair_ratio": 0.981138,
+            "classification": "PARTIAL"
+          }
+        },
+        "ask": {
+          "L1": {
+            "field_exists": true,
+            "valid_price_count": 40521,
+            "valid_volume_count": 40521,
+            "valid_pair_count": 40521,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 779,
+            "valid_pair_ratio": 0.981138,
+            "classification": "PARTIAL"
+          },
+          "L2": {
+            "field_exists": true,
+            "valid_price_count": 40521,
+            "valid_volume_count": 40521,
+            "valid_pair_count": 40521,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 779,
+            "valid_pair_ratio": 0.981138,
+            "classification": "PARTIAL"
+          },
+          "L3": {
+            "field_exists": true,
+            "valid_price_count": 40521,
+            "valid_volume_count": 40521,
+            "valid_pair_count": 40521,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 779,
+            "valid_pair_ratio": 0.981138,
+            "classification": "PARTIAL"
+          },
+          "L4": {
+            "field_exists": true,
+            "valid_price_count": 40521,
+            "valid_volume_count": 40521,
+            "valid_pair_count": 40521,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 779,
+            "valid_pair_ratio": 0.981138,
+            "classification": "PARTIAL"
+          },
+          "L5": {
+            "field_exists": true,
+            "valid_price_count": 40521,
+            "valid_volume_count": 40521,
+            "valid_pair_count": 40521,
+            "zero_volume_with_price_count": 0,
+            "missing_count": 779,
+            "valid_pair_ratio": 0.981138,
+            "classification": "PARTIAL"
+          }
+        }
+      }
+    }
+  },
+  "integrity_report": {
+    "CFFEX.IF2701": {
+      "row_count": 28806,
+      "first_utc": "2026-11-25T01:25:00Z",
+      "last_utc": "2026-11-25T06:59:59.500000Z",
+      "first_cst": "2026-11-25T09:25:00+08:00",
+      "last_cst": "2026-11-25T14:59:59.500000+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 0,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 6,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-11-25-day-0": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T01:30:00Z",
+          "close_utc": "2026-11-25T03:30:00Z",
+          "row_count": 14400,
+          "first_utc": "2026-11-25T01:30:00Z",
+          "last_utc": "2026-11-25T03:29:59.500000Z",
+          "first_cst": "2026-11-25T09:30:00+08:00",
+          "last_cst": "2026-11-25T11:29:59.500000+08:00"
+        },
+        "2026-11-25-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T05:00:00Z",
+          "close_utc": "2026-11-25T07:00:00Z",
+          "row_count": 14400,
+          "first_utc": "2026-11-25T05:00:00Z",
+          "last_utc": "2026-11-25T06:59:59.500000Z",
+          "first_cst": "2026-11-25T13:00:00+08:00",
+          "last_cst": "2026-11-25T14:59:59.500000+08:00"
+        }
+      }
+    },
+    "CZCE.OI701": {
+      "row_count": 39291,
+      "first_utc": "2026-11-24T12:55:00Z",
+      "last_utc": "2026-11-25T06:59:59.000003Z",
+      "first_cst": "2026-11-24T20:55:00+08:00",
+      "last_cst": "2026-11-25T14:59:59.000003+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 0,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 41,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-11-25-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-11-24T13:00:00Z",
+          "close_utc": "2026-11-24T15:00:00Z",
+          "row_count": 13436,
+          "first_utc": "2026-11-24T13:00:00Z",
+          "last_utc": "2026-11-24T14:59:59.000002Z",
+          "first_cst": "2026-11-24T21:00:00+08:00",
+          "last_cst": "2026-11-24T22:59:59.000002+08:00"
+        },
+        "2026-11-25-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T01:00:00Z",
+          "close_utc": "2026-11-25T02:15:00Z",
+          "row_count": 8501,
+          "first_utc": "2026-11-25T01:00:00.000001Z",
+          "last_utc": "2026-11-25T02:14:59.000002Z",
+          "first_cst": "2026-11-25T09:00:00.000001+08:00",
+          "last_cst": "2026-11-25T10:14:59.000002+08:00"
+        },
+        "2026-11-25-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T02:30:00Z",
+          "close_utc": "2026-11-25T03:30:00Z",
+          "row_count": 6979,
+          "first_utc": "2026-11-25T02:30:00Z",
+          "last_utc": "2026-11-25T03:29:59.000002Z",
+          "first_cst": "2026-11-25T10:30:00+08:00",
+          "last_cst": "2026-11-25T11:29:59.000002+08:00"
+        },
+        "2026-11-25-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T05:30:00Z",
+          "close_utc": "2026-11-25T07:00:00Z",
+          "row_count": 10334,
+          "first_utc": "2026-11-25T05:30:00Z",
+          "last_utc": "2026-11-25T06:59:59.000003Z",
+          "first_cst": "2026-11-25T13:30:00+08:00",
+          "last_cst": "2026-11-25T14:59:59.000003+08:00"
+        }
+      }
+    },
+    "CZCE.TA701": {
+      "row_count": 41406,
+      "first_utc": "2026-11-24T12:55:00Z",
+      "last_utc": "2026-11-25T06:59:59.500000Z",
+      "first_cst": "2026-11-24T20:55:00+08:00",
+      "last_cst": "2026-11-25T14:59:59.500000+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 0,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 6,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-11-25-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-11-24T13:00:00Z",
+          "close_utc": "2026-11-24T15:00:00Z",
+          "row_count": 14400,
+          "first_utc": "2026-11-24T13:00:00Z",
+          "last_utc": "2026-11-24T14:59:59.500000Z",
+          "first_cst": "2026-11-24T21:00:00+08:00",
+          "last_cst": "2026-11-24T22:59:59.500000+08:00"
+        },
+        "2026-11-25-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T01:00:00Z",
+          "close_utc": "2026-11-25T02:15:00Z",
+          "row_count": 9000,
+          "first_utc": "2026-11-25T01:00:00Z",
+          "last_utc": "2026-11-25T02:14:59.500000Z",
+          "first_cst": "2026-11-25T09:00:00+08:00",
+          "last_cst": "2026-11-25T10:14:59.500000+08:00"
+        },
+        "2026-11-25-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T02:30:00Z",
+          "close_utc": "2026-11-25T03:30:00Z",
+          "row_count": 7200,
+          "first_utc": "2026-11-25T02:30:00Z",
+          "last_utc": "2026-11-25T03:29:59.500000Z",
+          "first_cst": "2026-11-25T10:30:00+08:00",
+          "last_cst": "2026-11-25T11:29:59.500000+08:00"
+        },
+        "2026-11-25-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T05:30:00Z",
+          "close_utc": "2026-11-25T07:00:00Z",
+          "row_count": 10800,
+          "first_utc": "2026-11-25T05:30:00Z",
+          "last_utc": "2026-11-25T06:59:59.500000Z",
+          "first_cst": "2026-11-25T13:30:00+08:00",
+          "last_cst": "2026-11-25T14:59:59.500000+08:00"
+        }
+      }
+    },
+    "DCE.l2701": {
+      "row_count": 41154,
+      "first_utc": "2026-11-24T12:59:00.032000Z",
+      "last_utc": "2026-11-25T06:59:59.999501Z",
+      "first_cst": "2026-11-24T20:59:00.032000+08:00",
+      "last_cst": "2026-11-25T14:59:59.999501+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 0,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 2,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-11-25-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-11-24T13:00:00Z",
+          "close_utc": "2026-11-24T15:00:00Z",
+          "row_count": 14277,
+          "first_utc": "2026-11-24T13:00:00.349010Z",
+          "last_utc": "2026-11-24T14:59:59.500002Z",
+          "first_cst": "2026-11-24T21:00:00.349010+08:00",
+          "last_cst": "2026-11-24T22:59:59.500002+08:00"
+        },
+        "2026-11-25-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T01:00:00Z",
+          "close_utc": "2026-11-25T02:15:00Z",
+          "row_count": 8947,
+          "first_utc": "2026-11-25T01:00:00.194000Z",
+          "last_utc": "2026-11-25T02:14:59.769000Z",
+          "first_cst": "2026-11-25T09:00:00.194000+08:00",
+          "last_cst": "2026-11-25T10:14:59.769000+08:00"
+        },
+        "2026-11-25-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T02:30:00Z",
+          "close_utc": "2026-11-25T03:30:00Z",
+          "row_count": 7183,
+          "first_utc": "2026-11-25T02:30:00.271000Z",
+          "last_utc": "2026-11-25T03:29:59.827001Z",
+          "first_cst": "2026-11-25T10:30:00.271000+08:00",
+          "last_cst": "2026-11-25T11:29:59.827001+08:00"
+        },
+        "2026-11-25-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T05:30:00Z",
+          "close_utc": "2026-11-25T07:00:00Z",
+          "row_count": 10745,
+          "first_utc": "2026-11-25T05:30:00.368999Z",
+          "last_utc": "2026-11-25T06:59:59.999501Z",
+          "first_cst": "2026-11-25T13:30:00.368999+08:00",
+          "last_cst": "2026-11-25T14:59:59.999501+08:00"
+        }
+      }
+    },
+    "DCE.p2701": {
+      "row_count": 41053,
+      "first_utc": "2026-11-24T12:59:00.032000Z",
+      "last_utc": "2026-11-25T06:59:59.999501Z",
+      "first_cst": "2026-11-24T20:59:00.032000+08:00",
+      "last_cst": "2026-11-25T14:59:59.999501+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 0,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 2,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-11-25-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-11-24T13:00:00Z",
+          "close_utc": "2026-11-24T15:00:00Z",
+          "row_count": 14298,
+          "first_utc": "2026-11-24T13:00:00.349012Z",
+          "last_utc": "2026-11-24T14:59:59.500002Z",
+          "first_cst": "2026-11-24T21:00:00.349012+08:00",
+          "last_cst": "2026-11-24T22:59:59.500002+08:00"
+        },
+        "2026-11-25-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T01:00:00Z",
+          "close_utc": "2026-11-25T02:15:00Z",
+          "row_count": 8948,
+          "first_utc": "2026-11-25T01:00:00.194002Z",
+          "last_utc": "2026-11-25T02:14:59.769000Z",
+          "first_cst": "2026-11-25T09:00:00.194002+08:00",
+          "last_cst": "2026-11-25T10:14:59.769000+08:00"
+        },
+        "2026-11-25-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T02:30:00Z",
+          "close_utc": "2026-11-25T03:30:00Z",
+          "row_count": 7120,
+          "first_utc": "2026-11-25T02:30:00.271000Z",
+          "last_utc": "2026-11-25T03:29:59.827001Z",
+          "first_cst": "2026-11-25T10:30:00.271000+08:00",
+          "last_cst": "2026-11-25T11:29:59.827001+08:00"
+        },
+        "2026-11-25-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T05:30:00Z",
+          "close_utc": "2026-11-25T07:00:00Z",
+          "row_count": 10685,
+          "first_utc": "2026-11-25T05:30:00.368999Z",
+          "last_utc": "2026-11-25T06:59:59.999501Z",
+          "first_cst": "2026-11-25T13:30:00.368999+08:00",
+          "last_cst": "2026-11-25T14:59:59.999501+08:00"
+        }
+      }
+    },
+    "GFEX.lc2701": {
+      "row_count": 22506,
+      "first_utc": "2026-11-25T00:55:00Z",
+      "last_utc": "2026-11-25T06:59:59.400000Z",
+      "first_cst": "2026-11-25T08:55:00+08:00",
+      "last_cst": "2026-11-25T14:59:59.400000+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 0,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 6,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-11-25-day-0": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T01:00:00Z",
+          "close_utc": "2026-11-25T02:15:00Z",
+          "row_count": 7500,
+          "first_utc": "2026-11-25T01:00:00Z",
+          "last_utc": "2026-11-25T02:14:59.400000Z",
+          "first_cst": "2026-11-25T09:00:00+08:00",
+          "last_cst": "2026-11-25T10:14:59.400000+08:00"
+        },
+        "2026-11-25-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T02:30:00Z",
+          "close_utc": "2026-11-25T03:30:00Z",
+          "row_count": 6000,
+          "first_utc": "2026-11-25T02:30:00Z",
+          "last_utc": "2026-11-25T03:29:59.400000Z",
+          "first_cst": "2026-11-25T10:30:00+08:00",
+          "last_cst": "2026-11-25T11:29:59.400000+08:00"
+        },
+        "2026-11-25-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T05:30:00Z",
+          "close_utc": "2026-11-25T07:00:00Z",
+          "row_count": 9000,
+          "first_utc": "2026-11-25T05:30:00Z",
+          "last_utc": "2026-11-25T06:59:59.400000Z",
+          "first_cst": "2026-11-25T13:30:00+08:00",
+          "last_cst": "2026-11-25T14:59:59.400000+08:00"
+        }
+      }
+    },
+    "INE.sc2701": {
+      "row_count": 66606,
+      "first_utc": "2026-11-24T12:55:00Z",
+      "last_utc": "2026-11-25T06:59:59.500000Z",
+      "first_cst": "2026-11-24T20:55:00+08:00",
+      "last_cst": "2026-11-25T14:59:59.500000+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 0,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 6,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-11-25-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-11-24T13:00:00Z",
+          "close_utc": "2026-11-24T18:30:00Z",
+          "row_count": 39600,
+          "first_utc": "2026-11-24T13:00:00Z",
+          "last_utc": "2026-11-24T18:29:59.500000Z",
+          "first_cst": "2026-11-24T21:00:00+08:00",
+          "last_cst": "2026-11-25T02:29:59.500000+08:00"
+        },
+        "2026-11-25-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T01:00:00Z",
+          "close_utc": "2026-11-25T02:15:00Z",
+          "row_count": 9000,
+          "first_utc": "2026-11-25T01:00:00Z",
+          "last_utc": "2026-11-25T02:14:59.500000Z",
+          "first_cst": "2026-11-25T09:00:00+08:00",
+          "last_cst": "2026-11-25T10:14:59.500000+08:00"
+        },
+        "2026-11-25-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T02:30:00Z",
+          "close_utc": "2026-11-25T03:30:00Z",
+          "row_count": 7200,
+          "first_utc": "2026-11-25T02:30:00Z",
+          "last_utc": "2026-11-25T03:29:59.500000Z",
+          "first_cst": "2026-11-25T10:30:00+08:00",
+          "last_cst": "2026-11-25T11:29:59.500000+08:00"
+        },
+        "2026-11-25-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T05:30:00Z",
+          "close_utc": "2026-11-25T07:00:00Z",
+          "row_count": 10800,
+          "first_utc": "2026-11-25T05:30:00Z",
+          "last_utc": "2026-11-25T06:59:59.500000Z",
+          "first_cst": "2026-11-25T13:30:00+08:00",
+          "last_cst": "2026-11-25T14:59:59.500000+08:00"
+        }
+      }
+    },
+    "SHFE.ag2612": {
+      "row_count": 62872,
+      "first_utc": "2026-11-24T12:59:00.500000Z",
+      "last_utc": "2026-11-25T06:59:59.999500Z",
+      "first_cst": "2026-11-24T20:59:00.500000+08:00",
+      "last_cst": "2026-11-25T14:59:59.999500+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 0,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 2,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-11-25-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-11-24T13:00:00Z",
+          "close_utc": "2026-11-24T18:30:00Z",
+          "row_count": 36814,
+          "first_utc": "2026-11-24T13:00:00.500000Z",
+          "last_utc": "2026-11-24T18:29:59.500002Z",
+          "first_cst": "2026-11-24T21:00:00.500000+08:00",
+          "last_cst": "2026-11-25T02:29:59.500002+08:00"
+        },
+        "2026-11-25-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T01:00:00Z",
+          "close_utc": "2026-11-25T02:15:00Z",
+          "row_count": 8869,
+          "first_utc": "2026-11-25T01:00:00.500000Z",
+          "last_utc": "2026-11-25T02:14:59.500002Z",
+          "first_cst": "2026-11-25T09:00:00.500000+08:00",
+          "last_cst": "2026-11-25T10:14:59.500002+08:00"
+        },
+        "2026-11-25-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T02:30:00Z",
+          "close_utc": "2026-11-25T03:30:00Z",
+          "row_count": 6781,
+          "first_utc": "2026-11-25T02:30:00.500000Z",
+          "last_utc": "2026-11-25T03:29:59.500002Z",
+          "first_cst": "2026-11-25T10:30:00.500000+08:00",
+          "last_cst": "2026-11-25T11:29:59.500002+08:00"
+        },
+        "2026-11-25-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T05:30:00Z",
+          "close_utc": "2026-11-25T07:00:00Z",
+          "row_count": 10406,
+          "first_utc": "2026-11-25T05:30:00.500000Z",
+          "last_utc": "2026-11-25T06:59:59.999500Z",
+          "first_cst": "2026-11-25T13:30:00.500000+08:00",
+          "last_cst": "2026-11-25T14:59:59.999500+08:00"
+        }
+      }
+    },
+    "SHFE.ag2702": {
+      "row_count": 66606,
+      "first_utc": "2026-11-24T12:59:00.500000Z",
+      "last_utc": "2026-11-25T06:59:59.999500Z",
+      "first_cst": "2026-11-24T20:59:00.500000+08:00",
+      "last_cst": "2026-11-25T14:59:59.999500+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 0,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 2,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-11-25-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-11-24T13:00:00Z",
+          "close_utc": "2026-11-24T18:30:00Z",
+          "row_count": 39600,
+          "first_utc": "2026-11-24T13:00:00.500000Z",
+          "last_utc": "2026-11-24T18:29:59.500002Z",
+          "first_cst": "2026-11-24T21:00:00.500000+08:00",
+          "last_cst": "2026-11-25T02:29:59.500002+08:00"
+        },
+        "2026-11-25-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T01:00:00Z",
+          "close_utc": "2026-11-25T02:15:00Z",
+          "row_count": 9001,
+          "first_utc": "2026-11-25T01:00:00.500000Z",
+          "last_utc": "2026-11-25T02:14:59.500002Z",
+          "first_cst": "2026-11-25T09:00:00.500000+08:00",
+          "last_cst": "2026-11-25T10:14:59.500002+08:00"
+        },
+        "2026-11-25-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T02:30:00Z",
+          "close_utc": "2026-11-25T03:30:00Z",
+          "row_count": 7201,
+          "first_utc": "2026-11-25T02:30:00.500000Z",
+          "last_utc": "2026-11-25T03:29:59.500002Z",
+          "first_cst": "2026-11-25T10:30:00.500000+08:00",
+          "last_cst": "2026-11-25T11:29:59.500002+08:00"
+        },
+        "2026-11-25-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T05:30:00Z",
+          "close_utc": "2026-11-25T07:00:00Z",
+          "row_count": 10802,
+          "first_utc": "2026-11-25T05:30:00.500000Z",
+          "last_utc": "2026-11-25T06:59:59.999500Z",
+          "first_cst": "2026-11-25T13:30:00.500000+08:00",
+          "last_cst": "2026-11-25T14:59:59.999500+08:00"
+        }
+      }
+    },
+    "SHFE.bu2701": {
+      "row_count": 41300,
+      "first_utc": "2026-11-24T12:59:00.500000Z",
+      "last_utc": "2026-11-25T06:59:59.999500Z",
+      "first_cst": "2026-11-24T20:59:00.500000+08:00",
+      "last_cst": "2026-11-25T14:59:59.999500+08:00",
+      "duplicate_source_timestamps": 0,
+      "out_of_order_source_timestamps": 0,
+      "volume_regressions": 0,
+      "price_tick_errors": 0,
+      "crossed_l1_quotes": 0,
+      "outside_session_ticks": 2,
+      "in_session_gaps_over_threshold": [],
+      "sessions": {
+        "2026-11-25-night-0": {
+          "session_kind": "night",
+          "open_utc": "2026-11-24T13:00:00Z",
+          "close_utc": "2026-11-24T15:00:00Z",
+          "row_count": 14378,
+          "first_utc": "2026-11-24T13:00:00.500005Z",
+          "last_utc": "2026-11-24T14:59:59.500002Z",
+          "first_cst": "2026-11-24T21:00:00.500005+08:00",
+          "last_cst": "2026-11-24T22:59:59.500002+08:00"
+        },
+        "2026-11-25-day-1": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T01:00:00Z",
+          "close_utc": "2026-11-25T02:15:00Z",
+          "row_count": 8982,
+          "first_utc": "2026-11-25T01:00:00.500000Z",
+          "last_utc": "2026-11-25T02:14:59.500002Z",
+          "first_cst": "2026-11-25T09:00:00.500000+08:00",
+          "last_cst": "2026-11-25T10:14:59.500002+08:00"
+        },
+        "2026-11-25-day-2": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T02:30:00Z",
+          "close_utc": "2026-11-25T03:30:00Z",
+          "row_count": 7167,
+          "first_utc": "2026-11-25T02:30:00.500000Z",
+          "last_utc": "2026-11-25T03:29:59.500002Z",
+          "first_cst": "2026-11-25T10:30:00.500000+08:00",
+          "last_cst": "2026-11-25T11:29:59.500002+08:00"
+        },
+        "2026-11-25-day-3": {
+          "session_kind": "day",
+          "open_utc": "2026-11-25T05:30:00Z",
+          "close_utc": "2026-11-25T07:00:00Z",
+          "row_count": 10771,
+          "first_utc": "2026-11-25T05:30:00.500000Z",
+          "last_utc": "2026-11-25T06:59:59.999500Z",
+          "first_cst": "2026-11-25T13:30:00.500000+08:00",
+          "last_cst": "2026-11-25T14:59:59.999500+08:00"
+        }
+      }
+    }
+  },
+  "warnings": [
+    "CFFEX.IF2701: 6 ticks outside configured trading_sessions",
+    "CZCE.OI701: 41 ticks outside configured trading_sessions",
+    "CZCE.TA701: 6 ticks outside configured trading_sessions",
+    "DCE.l2701: 2 ticks outside configured trading_sessions",
+    "DCE.p2701: 2 ticks outside configured trading_sessions",
+    "GFEX.lc2701: 6 ticks outside configured trading_sessions",
+    "INE.sc2701: 6 ticks outside configured trading_sessions",
+    "SHFE.ag2612: 2 ticks outside configured trading_sessions",
+    "SHFE.ag2702: 2 ticks outside configured trading_sessions",
+    "SHFE.bu2701: 2 ticks outside configured trading_sessions"
+  ],
+  "parent_dataset_id": "ot-market-2026-11-25-6contracts-recorded",
+  "parent_database_sha256": "7ad218c3bd8eea12df7ded0fbb695c78ce1c8c451c2d1fd4436cb39cfa9a4914",
+  "generation_seed": 2026112501,
+  "recipe_sha256": "66ef9cf539cff7b850dd4b3b8b146bc3516de987e16b4154140f8726bd738c03",
+  "segments_file": "segments.json",
+  "contract_spec_sources": {
+    "CZCE.TA701": "CZCE PTA official contract rules: tick=2, mult=5t/lot, limit=+-4%, night 21:00-23:00, L1",
+    "CFFEX.IF2701": "CFFEX CSI300 IF official contract rules: tick=0.2, mult=300/pt, limit=+-10%, day 09:30-11:30/13:00-15:00, L5",
+    "INE.sc2701": "INE Crude Oil SC official contract rules: tick=0.1, mult=1000bbl/lot, limit=+-4%, night 21:00-02:30, L5",
+    "GFEX.lc2701": "GFEX Lithium Carbonate LC official contract rules (2024-12 tick=20): tick=20, mult=1t/lot, limit=+-4%, day only, L1"
+  }
+}
