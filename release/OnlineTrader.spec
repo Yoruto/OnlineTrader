@@ -1,6 +1,7 @@
+import importlib.util
 import os
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files, copy_metadata
+from PyInstaller.utils.hooks import collect_all, collect_data_files, copy_metadata
 
 release = Path(SPECPATH)
 root = release.parent
@@ -37,15 +38,20 @@ optional_hiddenimports = (
     if bundle_optional_algo else []
 )
 optional_excludes = [] if bundle_optional_algo else ['online_trader_algo_execution']
+ctp_datas, ctp_binaries, ctp_hiddenimports = (
+    collect_all('openctp_ctp') if importlib.util.find_spec('openctp_ctp') is not None else ([], [], [])
+)
 
 analysis = Analysis(
     [str(release / 'entry.py')],
     pathex=[str(root / 'src')] + optional_pathex,
-    hiddenimports=optional_hiddenimports,
+    binaries=ctp_binaries,
+    hiddenimports=optional_hiddenimports + ctp_hiddenimports,
     excludes=optional_excludes,
     datas=resources
           + [(str(package / path), str(Path('online_trader', path).parent)) for path in fingerprinted_sources]
-          + collect_data_files('tqsdk') + copy_metadata('tqsdk'),
+          + collect_data_files('tqsdk') + copy_metadata('tqsdk')
+          + ctp_datas,
 )
 archive = PYZ(analysis.pure)
 desktop = EXE(archive, analysis.scripts, [], exclude_binaries=True,
