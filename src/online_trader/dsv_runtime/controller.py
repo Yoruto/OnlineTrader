@@ -731,10 +731,14 @@ class ExplicitOrderController(
         position = row['position']
         if position is None:
             return []
+        effect_names = ('REDUCE', 'OPEN') if only is None else (only,)
         if not state.get('running') and state.get('auth_mode') == 'NOT_STARTED':
-            return []
+            # Zero automatic trading, but an explicit user REDUCE command is not automatic: let it execute.
+            if position.get('target_reason') != 'USER_REDUCE':
+                return []
+            effect_names = tuple(name for name in effect_names if name == 'REDUCE')
         effects = []
-        for effect in (('REDUCE', 'OPEN') if only is None else (only,)):
+        for effect in effect_names:
             opening = effect == 'OPEN'
             contract_id = market['contract_id']
             diag = self._diag()
