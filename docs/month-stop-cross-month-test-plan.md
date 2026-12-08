@@ -26,12 +26,9 @@ python -m unittest discover -s tests -p 'test_month_stop_history.py' -v
 
 ## 如何解释结果
 
-其中两个跨月/日历用例是针对当前实现的回归探针：
+跨月回归探针：`test_first_day_of_new_month_does_not_restore_previous_month_marker`。
 
-1. `test_first_day_of_new_month_does_not_restore_previous_month_marker`
-2. `test_missing_trading_day_in_cache_does_not_create_false_consecutive_streak`
-
-如果它们失败，先核对实际历史缓存的 `history_sync_status` 行和权威交易日历。失败说明恢复逻辑仅凭缓存中出现的日期无法证明月份或连续交易日关系；不意味着应该立即增加一套复杂恢复机制。
+注意：当前 `restore_month_stop_history()` 只拿到缓存中存在的 `day_status` 日期，无法知道某个完全没有同步状态记录的日期究竟是非交易日，还是交易日数据缺失。因此，不能仅凭稀疏的 `day_status` fixture 断言缺失日期必然打断连续交易日。只有明确存在的 `FAILED` / 非可靠同步状态才能由当前接口验证为断点。若要覆盖“完全缺行但实际是交易日”，必须额外注入权威交易日历；在没有该输入前，这不是有效的单元测试断言。
 
 `test_two_consecutive_confirmed_stop_days_restore_month_marker` 是正向对照，确保修正不能简单地让所有历史月停都不恢复。
 
