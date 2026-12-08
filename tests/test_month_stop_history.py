@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from online_trader.dsv_core.business_statistics import MONTH_STOP_REASON
+from online_trader.dsv_core.month_stop import observe_month_stop
 from online_trader.dsv_runtime.month_stop_history import (
     day_loss_points,
     rebuild_stop_days,
@@ -139,9 +141,11 @@ class RestoreMonthStopHistoryTests(unittest.TestCase):
         result = observe_month_stop(
             '2026-12-01', loss='40', stop_offset=STOP_OFFSET, trade=trade,
             history=history, month_stop='2026-11', day_stopped=True,
-            day_stopped_reason=None, calendar=calendar,
+            day_stopped_reason=MONTH_STOP_REASON, calendar=calendar,
         )
         self.assertEqual(result['month_stop'], '2026-12')
+        self.assertFalse(result['day_stopped'])
+        self.assertIsNone(result['day_stopped_reason'])
         self.assertEqual(result['stop_days'], ['2026-11-26', '2026-11-27', '2026-12-01'])
 
     def test_explicit_failed_sync_day_breaks_a_streak(self):
