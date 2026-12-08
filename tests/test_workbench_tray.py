@@ -105,9 +105,9 @@ class WorkbenchTrayTests(unittest.TestCase):
             window.show()
             self.assertTrue(window.isVisible())
             icon.show.assert_called_once()
-            self.assertIn('策略未启用',icon.setToolTip.call_args.args[0])
+            self.assertIn('策略未运行', icon.setToolTip.call_args.args[0])
             window._tray.set_status('running')
-            self.assertIn('策略已启用',icon.setToolTip.call_args.args[0])
+            self.assertIn('策略运行中', icon.setToolTip.call_args.args[0])
             window._tray.set_status('error')
             self.assertIn('状态待核对',icon.setToolTip.call_args.args[0])
             icon.isVisible.return_value = True

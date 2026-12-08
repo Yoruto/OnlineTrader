@@ -5,6 +5,7 @@ calls are explicitly mocked in the routing tests. This is not a broker test.
 """
 
 import copy
+from decimal import Decimal
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -183,7 +184,7 @@ class MonthRuntimeTests(unittest.TestCase):
 
     def test_rolling_stop_window_can_trigger_across_month_boundary(self):
         result = reduce_stops(
-            CODE, '2026-12-01', loss=40, stop_streak=0, continuation_stopped=False,
+            CODE, '2026-12-01', loss=Decimal('40'), stop_streak=0, continuation_stopped=False,
             day_stopped=False, day_stopped_reason=None,
             history=['2026-11-30'], month_stop='2026-11',
             calendar=['2026-11-30', '2026-12-01'], stop_offset='20',

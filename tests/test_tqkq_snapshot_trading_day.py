@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 from online_trader.gateway.native_days import classify_trading_day_attribution
+from online_trader.gateway import tqkq_dsv as tqkq_dsv_module
 from online_trader.gateway.tqkq_dsv import TqKqDsvPort
 from online_trader.scheduling.calendar import TradingCalendar
 
@@ -88,7 +89,7 @@ class TqKqSnapshotTradingDayTests(unittest.TestCase):
         }, permits_day=lambda day: day == target)
         port.complete = lambda: True
 
-        with self.assertLogs('online_trader.gateway.tqkq_dsv', 'WARNING') as captured:
+        with self.assertLogs(tqkq_dsv_module.logger, 'WARNING') as captured:
             snapshot = port.snapshot(now=datetime.fromisoformat('2026-12-08T02:00:00+00:00'))
         self.assertEqual(snapshot['trading_day'], target)
         self.assertEqual({item['trade_id'] for item in snapshot['trades']}, {
