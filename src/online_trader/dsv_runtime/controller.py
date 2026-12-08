@@ -733,8 +733,8 @@ class ExplicitOrderController(
             return []
         effect_names = ('REDUCE', 'OPEN') if only is None else (only,)
         if not state.get('running') and state.get('auth_mode') == 'NOT_STARTED':
-            # Zero automatic trading, but an explicit user REDUCE command is not automatic: let it execute.
-            if position.get('target_reason') != 'USER_REDUCE':
+            # Zero automatic trading, but explicit user REDUCE / FLATTEN commands are not automatic: let them execute.
+            if position.get('target_reason') not in {'USER_REDUCE', 'USER_FLATTEN'}:
                 return []
             effect_names = tuple(name for name in effect_names if name == 'REDUCE')
         effects = []
