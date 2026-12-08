@@ -510,7 +510,10 @@ class ControllerReconciliationMixin:
             old_owned = raw_owned if type(raw_owned) is int else None
             new_owned = 0
         position['owned'] = new_owned
-        self._position_fill(position, order, fact, fill_day, state_seq=state.get('sequence'))
+        self._position_fill(
+            position, order, fact, fill_day,
+            state_seq=state.get('sequence'), target_key='unallocated_fills',
+        )
 
         contract = order['contract_id']
         buckets_total: int | None = None
@@ -576,8 +579,8 @@ class ControllerReconciliationMixin:
         )
 
     @staticmethod
-    def _position_fill(position, order, fact, fill_day, *, state_seq=None, trade_key=None):
-        seq = max(len(position['fills']) + 1, int(state_seq or 0))
+    def _position_fill(position, order, fact, fill_day, *, state_seq=None, trade_key=None, target_key='fills'):
+        seq = max(len(position['fills']) + len(position.get('unallocated_fills', ())) + 1, int(state_seq or 0))
         record = {
             'event_seq': seq, 'contract_id': order['contract_id'],
             'child_order_id': order['child_order_id'],
@@ -595,7 +598,7 @@ class ControllerReconciliationMixin:
             record['native_trade_id'] = fact['native_trade_id']
         if 'source_time_ns' in fact:
             record['source_time_ns'] = fact['source_time_ns']
-        position['fills'].append(record)
+        position.setdefault(target_key, []).append(record)
 
     def _recover_late_trade(self, state, row, order, qty, *, fill_day=None):
         current_day = state.get('trading_day')

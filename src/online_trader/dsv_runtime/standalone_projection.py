@@ -524,12 +524,12 @@ def workbench_view(
             'target_execution': target,
         })
         seen_trade_positions.add(position['id'])
-        for fill in position.get('fills', ()):
+        for fill in (*position.get('fills', ()), *position.get('unallocated_fills', ())):
             trades.append(dict(fill) | {'position_cycle_id': position['id']})
     for position_id, position in sorted((snapshot.get('retired_positions') or {}).items()):
         if position_id in seen_trade_positions:
             continue
-        for fill in position.get('fills', ()):
+        for fill in (*position.get('fills', ()), *position.get('unallocated_fills', ())):
             trades.append(dict(fill) | {'position_cycle_id': position['id']})
     unconf_seen = set(unconfigured_dispatch) | {
         cid for cid, conv in convergence_status.items() if conv.get('configured') is False

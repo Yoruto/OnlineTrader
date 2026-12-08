@@ -2650,6 +2650,7 @@
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_buckets_less_than_owned_updates_by_real_fill_and_resumes_close",
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_duplicate_late_trade_deduplicated",
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_fill_preserves_real_facts_and_routes_from_broker_snapshot",
+        "StandaloneSubtractionContractsTests.test_unallocated_reduce_fill_projects_once_and_never_raises_ownership_on_snapshot_or_close",
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_offset_mismatch_preserves_native_fact_without_rewriting",
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_over_owned_qty_never_goes_negative_or_allocates_excess",
         "StandaloneSubtractionContractsTests.test_unallocated_reduce_position_buckets_error_preserves_real_fill_and_resumes_close",

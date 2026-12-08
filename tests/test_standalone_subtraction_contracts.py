@@ -1230,7 +1230,7 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
 
                 # SHFE: today=3, historical=2, manual_long=2 -> 1 CLOSETODAY + 2 CLOSE (manual deducted from today only).
                 mkt_split = self._reduce_test_market(
-                    CONTRACT, long_qty=5, long_today=3, long_historical=2, manual_long=2,
+                    CONTRACT, long_qty=5, long_today=0, long_historical=5, manual_long=2,
                 )
                 routes, reason = ctrl._reduction_routes_with_reason(state, pos, mkt_split, 5)
                 self.assertIsNone(reason)
@@ -1869,6 +1869,178 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
             finally:
                 journal.close()
 
+
+    def test_unallocated_reduce_fill_projects_once_and_never_raises_ownership_on_snapshot_or_close(self) -> None:
+        import threading
+        from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
+        from online_trader.dsv_runtime.standalone_projection import workbench_view
+        from online_trader.runtime.instance import AccountLock, RuntimeLock
+
+        acct_key = 'DEV:p0-101-owner'
+        acct_lock = AccountLock.__new__(AccountLock)
+        acct_lock._handle = 1
+        acct_lock.account_key = acct_key
+        acct_lock.owner_thread = threading.get_ident()
+        rt_lock = RuntimeLock.__new__(RuntimeLock)
+        rt_lock._lock = acct_lock
+        rt_lock.owner_thread = threading.get_ident()
+        binding = StandaloneOwnerBinding('boot-p0-101', acct_key, 'OFFLINE', rt_lock, acct_lock)
+
+        profile = self._single_contract_profile(order_volume=5, open_offset='30', stop_offset='20', profit_offset='60')
+        sent: list[dict] = []
+        port = SimpleNamespace(send=lambda eff: sent.append(dict(eff)), cancel=lambda _eff: None)
+
+        def _make_session(db_path: Path) -> DsvSession:
+            return DsvSession(
+                db_path,
+                account_key=acct_key,
+                provider='OFFLINE',
+                trading_day=DAY,
+                profile=profile,
+                port=port,
+                _execution_lock=acct_lock,
+                _owner_binding=binding,
+            )
+
+        def _seed_today_pos(session: DsvSession, pos_id: str) -> dict:
+            pos = {
+                'id': pos_id, 'target_id': 'tgt-' + pos_id, 'target_revision': 1,
+                'target_reason': 'NORMAL_ENTRY', 'target_fact_sequence': 0,
+                'contract_id': CONTRACT, 'direction': 'LONG',
+                'quantity': 5, 'owned': 5, 'entry_filled': 5, 'legacy_owned': 5,
+                'entry_notional': '39000', 'theory': '7800', 'cap': '7805',
+                'stop': '20', 'profit': '60', 'mode': 'ACTIVE',
+                'order_ms': '1000', 'submitted_at': '1000', 'context_at': '1000',
+                'children': [], 'entry_stopped': True, 'preserve_open_on_stop': False,
+                'entry_slip_checked': True, 'inferred_from_startup': False,
+                'awaiting_start_arm': False, 'activated_in_boot': True,
+                'peak': '0', 'protected': False, 'half_stage': 0,
+                'exit_target': None, 'open_day': DAY, 'fills': [],
+                'entry_kind': 'NORMAL_ENTRY', 'multiplier': '15',
+            }
+            session._state['symbols'][CONTRACT]['position'] = pos
+            session._state['synchronized'] = True
+            return pos
+
+        # Path 1: Manual REDUCE receives unallocated CLOSE fill -> Workbench displays once,
+        # next snapshot() succeeds, and subsequent manual REDUCE caps at remaining 3 broker lots.
+        with TemporaryDirectory() as tmp1:
+            session = _make_session(Path(tmp1) / 'j1.sqlite')
+            try:
+                self.assertTrue(session._standalone_convergence)
+                pos = _seed_today_pos(session, 'pos-p0-101-manual')
+                session.command({'id': 'cmd-start-1', 'action': 'START'})
+                session.command({
+                    'id': 'cmd-man-reduce-2', 'action': 'REDUCE',
+                    'contract_id': CONTRACT, 'quantity': 2, 'expected_target_revision': 1,
+                })
+                f1 = self._round_frame(
+                    1, wall_time=f'{DAY}T01:10:00Z', last='7799',
+                    long_qty=5, long_today=0, long_historical=5,
+                )
+                session.apply_round(f1)
+                self.assertEqual(len(sent), 1)
+                eff_id = sent[0]['child_order_id']
+
+                session.apply_round(self._round_frame(
+                    2, wall_time=f'{DAY}T01:10:05Z', last='7799',
+                    long_qty=3, long_today=3, long_historical=0,
+                    native=[{
+                        'kind': 'TRADE', 'contract_id': CONTRACT, 'direction': 'SELL',
+                        'native_offset': 'CLOSE', 'child_order_id': eff_id,
+                        'native_order_id': 'nat-101-1', 'native_trade_id': 'trd-101-1',
+                        'quantity': 2, 'price': '7799', 'trading_day': DAY, 'fill_day': DAY,
+                    }, {
+                        'kind': 'ORDER', 'contract_id': CONTRACT, 'direction': 'SELL',
+                        'native_offset': 'CLOSE', 'child_order_id': eff_id,
+                        'native_order_id': 'nat-101-1', 'status': 'FILLED', 'filled_qty': 2,
+                        'trading_day': DAY,
+                    }],
+                ))
+                snap = session.snapshot()
+                live_pos = snap['symbols'][CONTRACT]['position']
+                self.assertEqual(live_pos['fills'], [])
+                self.assertEqual(len(live_pos.get('unallocated_fills', ())), 1)
+                self.assertEqual(snap['symbols'][CONTRACT]['position']['owned'], 3)
+                self.assertEqual(snap['scope']['runtime_boot_id'], 'boot-p0-101')
+
+                adapter_stub = SimpleNamespace(
+                    connection=SimpleNamespace(broker_connected=True),
+                    synchronized=True,
+                    dispatch_market={CONTRACT: f1['market'][0]},
+                    quote_observations={},
+                    grant=SimpleNamespace(value={'calendar_hash': 'cal-hash-test'}),
+                )
+                view = workbench_view(snap, profile=profile, configuration_revision='1', adapter=adapter_stub)
+                matched = [t for t in view['trades'] if t.get('native_trade_id') == 'trd-101-1']
+                self.assertEqual(len(matched), 1)
+                self.assertEqual(matched[0]['quantity'], 2)
+                self.assertEqual(matched[0]['offset_kind'], 'CLOSE')
+
+                # Requesting 5-lot manual REDUCE when only 3 lots remain must be rejected;
+                # requesting 3-lot manual REDUCE emits exact 3-lot CLOSETODAY.
+                sent.clear()
+                rev = live_pos['target_revision']
+                with self.assertRaises(TraderError):
+                    session.command({
+                        'id': 'cmd-man-reduce-over', 'action': 'REDUCE',
+                        'contract_id': CONTRACT, 'quantity': 5, 'expected_target_revision': rev,
+                    })
+                session.command({
+                    'id': 'cmd-man-reduce-rem', 'action': 'REDUCE',
+                    'contract_id': CONTRACT, 'quantity': 3, 'expected_target_revision': rev,
+                })
+                session.apply_round(self._round_frame(
+                    3, wall_time=f'{DAY}T01:10:10Z', last='7799',
+                    long_qty=3, long_today=3, long_historical=0,
+                ))
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(sent[0]['quantity'], 3)
+                self.assertEqual(sent[0]['native_offset'], 'CLOSETODAY')
+            finally:
+                session.close()
+
+        # Path 2: Protective exit after unallocated reduce fill also caps at remaining 3 broker lots.
+        sent.clear()
+        with TemporaryDirectory() as tmp2:
+            session = _make_session(Path(tmp2) / 'j2.sqlite')
+            try:
+                pos = _seed_today_pos(session, 'pos-p0-101-prot')
+                pos['exit_target'] = 3
+                session.command({'id': 'cmd-start-2', 'action': 'START'})
+                session.apply_round(self._round_frame(
+                    1, wall_time=f'{DAY}T01:15:00Z', last='7799',
+                    long_qty=5, long_today=0, long_historical=5,
+                ))
+                self.assertEqual(len(sent), 1)
+                eff_id = sent[0]['child_order_id']
+
+                sent.clear()
+                session.apply_round(self._round_frame(
+                    2, wall_time=f'{DAY}T01:15:05Z', last='7770',
+                    long_qty=3, long_today=3, long_historical=0,
+                    native=[{
+                        'kind': 'TRADE', 'contract_id': CONTRACT, 'direction': 'SELL',
+                        'native_offset': 'CLOSE', 'child_order_id': eff_id,
+                        'native_order_id': 'nat-101-2', 'native_trade_id': 'trd-101-2',
+                        'quantity': 2, 'price': '7799', 'trading_day': DAY, 'fill_day': DAY,
+                    }, {
+                        'kind': 'ORDER', 'contract_id': CONTRACT, 'direction': 'SELL',
+                        'native_offset': 'CLOSE', 'child_order_id': eff_id,
+                        'native_order_id': 'nat-101-2', 'status': 'FILLED', 'filled_qty': 2,
+                        'trading_day': DAY,
+                    }],
+                ))
+                snap2 = session.snapshot()
+                live_pos2 = snap2['symbols'][CONTRACT]['position']
+                self.assertEqual(live_pos2['owned'], 3)
+                self.assertEqual(live_pos2['fills'], [])
+                self.assertEqual(len(live_pos2.get('unallocated_fills', ())), 1)
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(sent[0]['quantity'], 3)
+                self.assertEqual(sent[0]['native_offset'], 'CLOSETODAY')
+            finally:
+                session.close()
 
 if __name__ == '__main__':
     unittest.main()
