@@ -85,7 +85,7 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
 
                 def __iter__(self):
                     rows = list(self._cursor)
-                    with sqlite3.connect(path) as concurrent_writer:
+                    with closing(sqlite3.connect(path)) as concurrent_writer:
                         concurrent_writer.execute(
                             "UPDATE historical_trades SET payload_json=?",
                             ('{"quantity":9,"price":"999"}',),
