@@ -96,13 +96,15 @@ def restore_month_stop_history(session, *, history_path, account_key: str, tradi
         )
         month_stop = None
         if known_days:
+            # Match DSV: observe against the current business day. Keep the rolling
+            # stop_days history across month boundaries; only the month marker rolls.
+            # The current day is authoritative even though T-1 history sync excludes it.
+            calendar = sorted({*known_days, trading_day})
             month_stop = observe_month_stop(
-                known_days[-1], loss='0', stop_offset=spec['stop_offset'], trade=trade_config,
+                trading_day, loss='0', stop_offset=spec['stop_offset'], trade=trade_config,
                 history=stop_days, month_stop=None, day_stopped=False, day_stopped_reason=None,
-                calendar=known_days,
+                calendar=calendar,
             )['month_stop']
-            if month_stop != trading_day[:7]:
-                month_stop = None
         row = session._state['symbols'][contract]
         row['stop_days'] = stop_days
         row['month_stop'] = month_stop
