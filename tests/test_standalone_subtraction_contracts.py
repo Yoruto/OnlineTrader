@@ -1230,7 +1230,7 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
 
                 # SHFE: today=3, historical=2, manual_long=2 -> 1 CLOSETODAY + 2 CLOSE (manual deducted from today only).
                 mkt_split = self._reduce_test_market(
-                    CONTRACT, long_qty=5, long_today=0, long_historical=5, manual_long=2,
+                    CONTRACT, long_qty=5, long_today=3, long_historical=2, manual_long=2,
                 )
                 routes, reason = ctrl._reduction_routes_with_reason(state, pos, mkt_split, 5)
                 self.assertIsNone(reason)
@@ -1942,7 +1942,7 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                 self.assertEqual(len(sent), 1)
                 eff_id = sent[0]['child_order_id']
 
-                session.apply_round(self._round_frame(
+                f2 = self._round_frame(
                     2, wall_time=f'{DAY}T01:10:05Z', last='7799',
                     long_qty=3, long_today=3, long_historical=0,
                     native=[{
@@ -1956,7 +1956,8 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                         'native_order_id': 'nat-101-1', 'status': 'FILLED', 'filled_qty': 2,
                         'trading_day': DAY,
                     }],
-                ))
+                )
+                session.apply_round(f2)
                 snap = session.snapshot()
                 live_pos = snap['symbols'][CONTRACT]['position']
                 self.assertEqual(live_pos['fills'], [])
@@ -1967,11 +1968,13 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                 adapter_stub = SimpleNamespace(
                     connection=SimpleNamespace(broker_connected=True),
                     synchronized=True,
-                    dispatch_market={CONTRACT: f1['market'][0]},
+                    dispatch_market={CONTRACT: f2['market'][0]},
                     quote_observations={},
                     grant=SimpleNamespace(value={'calendar_hash': 'cal-hash-test'}),
                 )
                 view = workbench_view(snap, profile=profile, configuration_revision='1', adapter=adapter_stub)
+                account = next(row for row in view['connection']['account_positions'] if row['contract_id'] == CONTRACT)
+                self.assertEqual(account['actual_long'], 3)
                 matched = [t for t in view['trades'] if t.get('native_trade_id') == 'trd-101-1']
                 self.assertEqual(len(matched), 1)
                 self.assertEqual(matched[0]['quantity'], 2)
