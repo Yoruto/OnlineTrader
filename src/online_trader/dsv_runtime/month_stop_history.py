@@ -101,6 +101,8 @@ def restore_month_stop_history(session, *, history_path, account_key: str, tradi
                 history=stop_days, month_stop=None, day_stopped=False, day_stopped_reason=None,
                 calendar=known_days,
             )['month_stop']
+            if month_stop != trading_day[:7]:
+                month_stop = None
         row = session._state['symbols'][contract]
         row['stop_days'] = stop_days
         row['month_stop'] = month_stop
