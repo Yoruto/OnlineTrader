@@ -1,6 +1,6 @@
-# 逐用例审计清单（第一批）
+# 逐用例审计清单（第一、二批）
 
-基线：2cc66a2fd8cefc3f6f126ca8aeb06838f64b5705。本清单从该提交的 manifest 生成，共 1114 个注册 ID。已抽查五个模块的全部 40 个用例方法及关键断言，属于源码初审，不代表运行通过或替代验证完成。其余明确列为待源码审计，不根据名称猜测结论。原有风险和层级仅供参考，不等同新评级。禁止据此删除测试。
+基线：2cc66a2fd8cefc3f6f126ca8aeb06838f64b5705。本清单从该提交的 manifest 生成，共 1114 个注册 ID。已初审九个模块的全部 122 个用例方法及关键断言，属于源码初审，不代表运行通过或替代验证完成。其余明确列为待源码审计，不根据名称猜测结论。原有风险和层级仅供参考，不等同新评级。禁止据此删除测试。
 
 当前 main 已推进到 4b663a05ca6cdcb296bb8e658781723b362e285c，manifest 增加 1 个用例：test_standalone_subtraction_contracts.StandaloneSubtractionContractsTests.test_unallocated_reduce_fill_projects_once_and_never_raises_ownership_on_snapshot_or_close；未纳入固定基线统计，后续审计需补入。
 
@@ -12,29 +12,41 @@
 - UI 恢复四个用例主要验证提示、按钮与 mock 调用，需保留局部测试并增加真实用户操作、回执和恢复验证。
 - 取消未终态必须保留占量，但不应把永久卡住定义为业务目标；测试自动核对及恢复探测。
 
+
+## 第二批审计摘要（Owner、账户收敛、启动及配置恢复）
+
+新增 82 个源码初审结论，累计 122/1114，待审 992。分布：保留 69；改造 1；改造候选 4；拆分候选 1；复核 7。本批基于固定基线的测试方法与关键断言，未执行测试、未证明重复/替代关系、未逐条对照最新生产实现。
+
+- AUTH：初始自动启动测试必须区分用户已明确提出的启动意图与默认启动；STOP 后的存量保护也不能与 NOT_STARTED 混为一谈。
+- STARTUP：无时间成交归属不明与人工来源不明是两件事；不得将来源不明当作人工仓，也不得借此增加人工归属恢复门禁。柜台仓量、分桶事实不完整仍应防止错误交易。
+- DAY：日期权威来自柜台，局部日历不完整的旧测试需结合现合同核对，不能直接要求跨日恢复旧周期。
+- UI：account_convergence 的 Qt 测试仍访问 window.view；Owner 投影测试固定操作数量为12，建议保留必要业务能力而非固定内部枚举长度。阻塞原因日志不代表用户可恢复。
+- SHUTDOWN：未同步时允许关闭空Runtime的测试不能被解释为未同步即柜台空仓；必须区分退出软件和宣称平仓成功。
+- 已有 UNKNOWN、共享平仓预算、公开IPC幂等、热加合约回滚、真实进程生命周期等有价值保护，不应重写或批量删除。账户收敛与Owner外部仓测试存在业务主题重合，但尚未证实执行路径/断言重复。
+
 ## 清单
 
 | 测试ID | 原风险 | 原层级 | 初审决定 | 合同/主题 | 证据或待办 |
 |---|---|---|---|---|---|
-| `test_account_convergence.AccountConvergenceTests.test_convergence_does_not_flatten_when_actual_matches_target_during_open_fill_lag` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_convergence_unknown_send_reserves_capacity_without_duplicate_close` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_dispose_startup_pending_manual_close_and_authorize_convergence_keep_unconfirmed_evidence` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_excess_convergence_close_order_cancelled_when_excess_drops_to_zero` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_hot_add_rejects_in_flight_convergence_and_roll_day_clears_stale_startup_metadata` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_late_kline_serial_ready_isolated_pending_does_not_flatten_or_cancel_ext_and_recovers` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_long_night_session_uses_calendar_kline_length_without_tail_400_truncation` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_opposite_short_flattens_before_opening_long_on_arm` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_partial_open_fill_reports_desired_and_pending_not_aligned` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_pending_shared_risk_accounting_in_opening_limit_and_open_symbols` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_plastic_30_lot_external_holding_previews_disarmed_then_flattens_on_arm` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_roll_day_resets_clean_prior_position_and_flat_active_boot_for_intraday_flattening` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_same_round_strategy_stop_loss_and_convergence_share_shfe_buckets` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_sdk_adapter_plan_b_startup_retains_proved_and_flattens_excess_only_on_arm` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_shfe_ine_convergence_defers_instead_of_guessing_closetoday_when_buckets_unproved` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_standalone_ui_hides_external_banner_and_displays_account_target_delta` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_stopped_convergence_reconciles_cancels_and_cancels_working_conv_order` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_unconfigured_contract_and_external_order_cancel_with_closed_session_isolation` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_account_convergence.AccountConvergenceTests.test_unknown_position_facts_isolate_contract_instead_of_faking_zero` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
+| `test_account_convergence.AccountConvergenceTests.test_convergence_does_not_flatten_when_actual_matches_target_during_open_fill_lag` | P1 | T1 | 保留 | ORD-001 | 仓已达到目标、成交回报滞后时不误平 |
+| `test_account_convergence.AccountConvergenceTests.test_convergence_unknown_send_reserves_capacity_without_duplicate_close` | P1 | T1 | 保留 | ORD-002 | UNKNOWN占量且重复帧不重报 |
+| `test_account_convergence.AccountConvergenceTests.test_dispose_startup_pending_manual_close_and_authorize_convergence_keep_unconfirmed_evidence` | P1 | T1 | 改造候选 | STARTUP | 人工处置、证据刷新及授权；核对是否仍需人工处置路径 |
+| `test_account_convergence.AccountConvergenceTests.test_excess_convergence_close_order_cancelled_when_excess_drops_to_zero` | P1 | T1 | 保留 | POS-002 | 超额消失时撤销剩余收敛单 |
+| `test_account_convergence.AccountConvergenceTests.test_hot_add_rejects_in_flight_convergence_and_roll_day_clears_stale_startup_metadata` | P1 | T1 | 拆分候选 | DAY-001/CONFIG | 热加拒绝与换日清理为两个独立合同 |
+| `test_account_convergence.AccountConvergenceTests.test_late_kline_serial_ready_isolated_pending_does_not_flatten_or_cancel_ext_and_recovers` | P1 | T1 | 改造候选 | STARTUP | KLINE_NOT_READY与后续撤外部单，核对当前启动收敛及隔离规则 |
+| `test_account_convergence.AccountConvergenceTests.test_long_night_session_uses_calendar_kline_length_without_tail_400_truncation` | P1 | T1 | 保留 | STARTUP | 长夜盘历史行情满足推断；优先断言结果而非固定请求长度 |
+| `test_account_convergence.AccountConvergenceTests.test_opposite_short_flattens_before_opening_long_on_arm` | P1 | T1 | 保留 | POS-002 | 反向仓先平后开 |
+| `test_account_convergence.AccountConvergenceTests.test_partial_open_fill_reports_desired_and_pending_not_aligned` | P1 | T1 | 保留 | ORD-001 | 实际3手、目标5手、待成交2手非已对齐 |
+| `test_account_convergence.AccountConvergenceTests.test_pending_shared_risk_accounting_in_opening_limit_and_open_symbols` | P1 | T1 | 保留 | RISK-BUDGET | 共享在途风险预算 |
+| `test_account_convergence.AccountConvergenceTests.test_plastic_30_lot_external_holding_previews_disarmed_then_flattens_on_arm` | P1 | T1 | 保留 | AUTH-001 | 未启动零委托，启动后处理30手外部仓 |
+| `test_account_convergence.AccountConvergenceTests.test_roll_day_resets_clean_prior_position_and_flat_active_boot_for_intraday_flattening` | P1 | T1 | 保留 | DAY-001 | 清理旧周期且新日NOT_STARTED |
+| `test_account_convergence.AccountConvergenceTests.test_same_round_strategy_stop_loss_and_convergence_share_shfe_buckets` | P1 | T1 | 保留 | POS-002 | 止损和收敛共用今昨仓数量 |
+| `test_account_convergence.AccountConvergenceTests.test_sdk_adapter_plan_b_startup_retains_proved_and_flattens_excess_only_on_arm` | P1 | T1 | 保留 | STARTUP | 有依据的5手目标，超额收敛 |
+| `test_account_convergence.AccountConvergenceTests.test_shfe_ine_convergence_defers_instead_of_guessing_closetoday_when_buckets_unproved` | P1 | T1 | 保留 | POS-003 | 无可靠分桶不猜平今 |
+| `test_account_convergence.AccountConvergenceTests.test_standalone_ui_hides_external_banner_and_displays_account_target_delta` | P1 | T1 | 改造 | UI-001 | 真实Qt表格断言但使用window.view，改为当前公开界面入口并补端到端 |
+| `test_account_convergence.AccountConvergenceTests.test_stopped_convergence_reconciles_cancels_and_cancels_working_conv_order` | P1 | T1 | 保留 | AUTH-STOP | 已启动后STOP仍处理存量委托；须与NOT_STARTED分开 |
+| `test_account_convergence.AccountConvergenceTests.test_unconfigured_contract_and_external_order_cancel_with_closed_session_isolation` | P1 | T1 | 保留 | ISOLATION | 未启动零报撤，启动后按市场阶段隔离 |
+| `test_account_convergence.AccountConvergenceTests.test_unknown_position_facts_isolate_contract_instead_of_faking_zero` | P1 | T1 | 保留 | POS-001 | 未知事实不产生交易 |
 | `test_account_providers.SimulationAccountTests.test_account_dialog_saves_simnow_and_clears_all_secrets` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_account_providers.SimulationAccountTests.test_active_provider_owner_blocks_import_before_any_vault_write` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_account_providers.SimulationAccountTests.test_import_reuses_existing_kq_identity_alias_and_selection` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
@@ -160,10 +172,10 @@
 | `test_configuration.DsvProfileTests.test_source_json_is_bounded_unicode_strict_and_handles_dsv_bom` | UNTRIAGED | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_configuration.DsvProfileTests.test_symbol_shape_duplicate_identity_and_capacity_are_bounded` | UNTRIAGED | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_configuration.DsvProfileTests.test_zero_and_disabled_values_remain_distinct_and_preserved` | UNTRIAGED | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_configuration_recovery.ConfigurationRecoveryTests.test_owner_tick_blocks_auto_arm_when_config_apply_pending_without_diagnostics` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_configuration_recovery.ConfigurationRecoveryTests.test_repository_evaluates_all_pending_marker_states` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_configuration_recovery.ConfigurationRecoveryTests.test_run_target_owner_auto_recovers_all_marker_cases_disarmed_without_diagnostics` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_configuration_recovery.ConfigurationRecoveryTests.test_standalone_owner_start_confirmed_refuses_when_config_apply_pending` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
+| `test_configuration_recovery.ConfigurationRecoveryTests.test_owner_tick_blocks_auto_arm_when_config_apply_pending_without_diagnostics` | P1 | T1 | 保留 | AUTH-001 | 待配置应用时阻止自动启动 |
+| `test_configuration_recovery.ConfigurationRecoveryTests.test_repository_evaluates_all_pending_marker_states` | P1 | T1 | 保留 | CONFIG | 真实仓库marker状态 |
+| `test_configuration_recovery.ConfigurationRecoveryTests.test_run_target_owner_auto_recovers_all_marker_cases_disarmed_without_diagnostics` | P1 | T1 | 保留 | CONFIG | mock外部启动依赖，恢复marker且DISARMED |
+| `test_configuration_recovery.ConfigurationRecoveryTests.test_standalone_owner_start_confirmed_refuses_when_config_apply_pending` | P1 | T1 | 保留 | AUTH-001 | Owner拒绝未完成配置下启动 |
 | `test_contract_catalog_cache.ContractCatalogCacheTests.test_empty_or_all_expired_catalog_is_not_saved` | UNTRIAGED | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_contract_catalog_cache.ContractCatalogCacheTests.test_expired_contracts_are_dropped_on_load` | UNTRIAGED | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_contract_catalog_cache.ContractCatalogCacheTests.test_missing_damaged_or_foreign_cache_is_treated_as_absent` | UNTRIAGED | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
@@ -870,27 +882,27 @@
 | `test_startup_environment.StartupEnvironmentTests.test_probe_exercises_same_source_runner_and_checks_resolved_package_identity` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_startup_environment.StartupEnvironmentTests.test_process_state_reads_only_and_closes_handle_for_live_or_exited_process` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_startup_environment.StartupEnvironmentTests.test_source_resolves_sdk_and_current_source_runner_without_spawning` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_confirmed_other_day_trade_excluded_without_unconfirmed_flag_or_day_stop` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_empty_windows_without_calendar_fails_closed_and_calendar_resolves_monday_night` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_filters_prior_day_bars_and_preserves_cross_midnight_night_session` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_flat_account_reconstructs_day_stop_from_today_trades` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_inconsistent_position_buckets_stay_evidence_pending` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_malformed_trading_day_fails_closed_to_unconfirmed` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_mixed_overnight_and_proved_today_position_retains_today_only` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_overnight_historical_position_on_force_close_contract_returns_zero` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_prior_day_residual_not_blocked_by_missing_or_truncated_kline_or_force_close` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_proved_entry_that_already_hit_stop_loss_returns_zero` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_proved_half_close_stage_narrows_target` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_proved_long_entry_and_partial_excess_flattening` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_repriced_child_orders_count_as_one_target_and_daily_limit_does_not_flatten_proved_position` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_sdk_adapter_collect_startup_facts_classifies_zero_today_and_prior_day_timestamps` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_startup_metadata_coverage_from_utc_includes_pre_open_auction_window` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_today_open_volume_uses_unified_attribution_and_skips_prior_day` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_unconfirmed_timeless_trade_alone_yields_evidence_pending_instead_of_unproved_flatten` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_unconfirmed_timeless_trade_yields_evidence_pending_without_polluting_day_stop` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_unified_attribution_boundaries_auction_exact_close_and_out_of_coverage_prior_day` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_unproved_no_today_fill_returns_zero` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_startup_inference.StartupInferencePlanBTests.test_unproved_signal_mismatch_returns_zero` | P1 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
+| `test_startup_inference.StartupInferencePlanBTests.test_confirmed_other_day_trade_excluded_without_unconfirmed_flag_or_day_stop` | P1 | T1 | 保留 | DAY-001 | 已知旧日成交不影响日停 |
+| `test_startup_inference.StartupInferencePlanBTests.test_empty_windows_without_calendar_fails_closed_and_calendar_resolves_monday_night` | P1 | T1 | 保留 | DAY-001 | 空日历与周一夜盘边界 |
+| `test_startup_inference.StartupInferencePlanBTests.test_filters_prior_day_bars_and_preserves_cross_midnight_night_session` | P1 | T1 | 保留 | DAY-001 | 过滤旧日行情、跨午夜夜盘有效 |
+| `test_startup_inference.StartupInferencePlanBTests.test_flat_account_reconstructs_day_stop_from_today_trades` | P1 | T1 | 保留 | STARTUP | 空仓按今日成交重建日停 |
+| `test_startup_inference.StartupInferencePlanBTests.test_inconsistent_position_buckets_stay_evidence_pending` | P1 | T1 | 保留 | POS-003 | 分桶冲突不猜仓 |
+| `test_startup_inference.StartupInferencePlanBTests.test_malformed_trading_day_fails_closed_to_unconfirmed` | P1 | T1 | 保留 | DAY-001 | 非法交易日不伪造日期 |
+| `test_startup_inference.StartupInferencePlanBTests.test_mixed_overnight_and_proved_today_position_retains_today_only` | P1 | T1 | 保留 | STARTUP | 混合旧日与已证明今日仓目标仅3手 |
+| `test_startup_inference.StartupInferencePlanBTests.test_overnight_historical_position_on_force_close_contract_returns_zero` | P1 | T1 | 保留 | DAY-001 | 隔夜残仓目标零 |
+| `test_startup_inference.StartupInferencePlanBTests.test_prior_day_residual_not_blocked_by_missing_or_truncated_kline_or_force_close` | P1 | T1 | 保留 | DAY-001 | 旧日残仓不依赖缺失K线才能归零 |
+| `test_startup_inference.StartupInferencePlanBTests.test_proved_entry_that_already_hit_stop_loss_returns_zero` | P1 | T1 | 保留 | STARTUP | 已触发止损目标零 |
+| `test_startup_inference.StartupInferencePlanBTests.test_proved_half_close_stage_narrows_target` | P1 | T1 | 保留 | STARTUP | 半仓阶段目标3手 |
+| `test_startup_inference.StartupInferencePlanBTests.test_proved_long_entry_and_partial_excess_flattening` | P1 | T1 | 保留 | STARTUP | 已证明入场目标5手及多余仓 |
+| `test_startup_inference.StartupInferencePlanBTests.test_repriced_child_orders_count_as_one_target_and_daily_limit_does_not_flatten_proved_position` | P1 | T1 | 保留 | RISK-BUDGET | 重报价子单只算一次目标 |
+| `test_startup_inference.StartupInferencePlanBTests.test_sdk_adapter_collect_startup_facts_classifies_zero_today_and_prior_day_timestamps` | P1 | T1 | 复核 | STARTUP | SDK零时间/今日/旧日分类；证据pending不能成为人工归属恢复要求 |
+| `test_startup_inference.StartupInferencePlanBTests.test_startup_metadata_coverage_from_utc_includes_pre_open_auction_window` | P1 | T1 | 保留 | MARKET-PHASE | 集合竞价窗口 |
+| `test_startup_inference.StartupInferencePlanBTests.test_today_open_volume_uses_unified_attribution_and_skips_prior_day` | P1 | T1 | 保留 | RISK-BUDGET | 今日开仓量过滤旧日成交 |
+| `test_startup_inference.StartupInferencePlanBTests.test_unconfirmed_timeless_trade_alone_yields_evidence_pending_instead_of_unproved_flatten` | P1 | T1 | 复核 | STARTUP | 单独无时间成交不应自动等于人工仓或永久阻塞 |
+| `test_startup_inference.StartupInferencePlanBTests.test_unconfirmed_timeless_trade_yields_evidence_pending_without_polluting_day_stop` | P1 | T1 | 复核 | STARTUP | 无时间成交证据pending，区分日期不明与人工来源不明 |
+| `test_startup_inference.StartupInferencePlanBTests.test_unified_attribution_boundaries_auction_exact_close_and_out_of_coverage_prior_day` | P1 | T1 | 保留 | DAY-001 | 竞价、收盘、范围边界归属 |
+| `test_startup_inference.StartupInferencePlanBTests.test_unproved_no_today_fill_returns_zero` | P1 | T1 | 保留 | STARTUP | 无今日成交推断目标零 |
+| `test_startup_inference.StartupInferencePlanBTests.test_unproved_signal_mismatch_returns_zero` | P1 | T1 | 保留 | STARTUP | 信号不符目标零 |
 | `test_startup_metadata.StartupMetadataTests.test_catalog_queries_futures_and_closes_on_success_and_failure` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_startup_metadata.StartupMetadataTests.test_changed_selection_refuses_before_reading_credentials_or_opening_sdk` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_startup_metadata.StartupMetadataTests.test_elapsed_budget_closes_reader_and_does_not_return_partial_calendar` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
@@ -979,44 +991,44 @@
 | `test_sync_and_render_optimizations.UnifiedAccountAndConditionalIpcTests.test_workbench_publication_conditional_read_and_preencoded_send` | P0 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_sync_and_render_optimizations.ViewSemanticsAndDeferredRenderTests.test_client_state_store_ignores_observed_time_and_splits_config_subdomains` | P0 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_sync_and_render_optimizations.ViewSemanticsAndDeferredRenderTests.test_hidden_tabs_defer_repaint_and_flush_on_switch_while_recording_balance` | P0 | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerExecutionReliabilityTests.test_exit_broker_rejection_classifies_structural_vs_transient_with_backoff` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerExecutionReliabilityTests.test_reduction_route_unavailable_sets_explicit_block_reason_and_diagnostics_log` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerExecutionReliabilityTests.test_sdk_pre_queue_risk_refusal_returns_definitely_not_sent_without_unknown_occupation` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerExecutionReliabilityTests.test_unknown_negative_reconciliation_releases_reduce_target_and_unblocks_sync_after_complete_snapshot` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerMaintenanceTests.test_clock_pause_preserves_strategy_intent_until_resume_or_user_stop` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerMaintenanceTests.test_disarm_clears_strategy_intent_while_temporary_disconnect_preserves_it` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerMaintenanceTests.test_safe_stop_for_maintenance_aborts_and_projects_when_late_position_or_disconnect_occurs` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerMaintenanceTests.test_safe_stop_for_maintenance_bypasses_idle_skip_and_completes` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerPureLogicTests.test_incomplete_calendar_window_holds_current_trading_day_even_when_other_contract_is_active` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerPureLogicTests.test_initial_auto_arm_survives_transient_error_and_confirms_once_while_persistent_disarm_cancels_it` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerPureLogicTests.test_market_break_retains_current_trading_day_until_next_session_is_active` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerPureLogicTests.test_mixed_night_and_day_sessions_advance_trading_day_when_active_contracts_agree_and_fail_closed_on_conflict` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerPureLogicTests.test_owner_tick_error_classification_rules` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_external_broker_position_is_flattened_only_after_arm_not_claimed` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_flatten_then_stop_shuts_down_flat_runtime_even_when_unsynchronized` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_flatten_then_stop_waits_for_original_child_terminal_fact` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_history_cache_failure_does_not_change_target_authority` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_incomplete_baseline_stays_disarmed_then_complete_frame_enables_controls` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_live_save_dsv_parameters_persist_failure_leaves_runtime_unchanged` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_live_save_dsv_parameters_rejects_open_position` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_live_save_dsv_parameters_updates_revision_triggers_and_preserves_scope` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_manual_close_all_requires_and_verifies_per_cycle_target_revisions` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_manual_close_requires_and_verifies_expected_target_revision` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_new_boot_uses_a_new_ledger_and_does_not_inherit_runtime_commands` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_persistent_disarm_blocks_auto_recovery_and_requires_reconciliation` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_process_runtime_harness_lifecycle_and_public_pipe_control` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_projection_has_one_rule_set_two_policies_and_bounded_capabilities` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_public_pipe_command_is_bound_idempotent_and_conflicting_content_is_rejected` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_public_pipe_rejects_wrong_account_boot_and_configuration_bindings` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_workbench_projection_bounds_history_and_declares_omissions` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_hot_add_with_existing_param_edit_while_holding_position_rejects_and_restores_file` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_run_target_owner_accepts_callable_trusted_control_pid_and_preserves_dynamic_lookup` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_sdk_adapter_hot_add_contract_updates_calendar_grant_subscriptions_and_trades_while_existing_position_open` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_sdk_adapter_hot_add_incomplete_calendar_rolls_back_cleanly` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_standalone_owner_retains_latest_decisions_and_run_directory` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_workbench_projection_includes_strategy_profile_and_added_silver_trades` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_workbench_view_projects_cycle_protection_order_and_fill_timestamps` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
-| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_workbench_view_projects_market_triggers_reasons_day_stop_and_minute_bars` | UNTRIAGED | T2 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
+| `test_target_owner_runtime.TargetOwnerExecutionReliabilityTests.test_exit_broker_rejection_classifies_structural_vs_transient_with_backoff` | UNTRIAGED | T2 | 保留 | ORD-REJECT | 结构性拒绝与瞬时拒绝退避 |
+| `test_target_owner_runtime.TargetOwnerExecutionReliabilityTests.test_reduction_route_unavailable_sets_explicit_block_reason_and_diagnostics_log` | UNTRIAGED | T2 | 改造候选 | UI-001 | 阻塞原因与诊断已有，补用户可见恢复路径 |
+| `test_target_owner_runtime.TargetOwnerExecutionReliabilityTests.test_sdk_pre_queue_risk_refusal_returns_definitely_not_sent_without_unknown_occupation` | UNTRIAGED | T2 | 保留 | ORD-002 | 确定未发送不误占UNKNOWN预算 |
+| `test_target_owner_runtime.TargetOwnerExecutionReliabilityTests.test_unknown_negative_reconciliation_releases_reduce_target_and_unblocks_sync_after_complete_snapshot` | UNTRIAGED | T2 | 保留 | ORD-002 | 完整快照负向确认后释放预算 |
+| `test_target_owner_runtime.TargetOwnerMaintenanceTests.test_clock_pause_preserves_strategy_intent_until_resume_or_user_stop` | UNTRIAGED | T2 | 复核 | CLOCK | 时钟故障保留意图，核对时钟仅遥测及保护交易现行合同 |
+| `test_target_owner_runtime.TargetOwnerMaintenanceTests.test_disarm_clears_strategy_intent_while_temporary_disconnect_preserves_it` | UNTRIAGED | T2 | 保留 | AUTH-STOP | 断线保留意图、主动STOP清除 |
+| `test_target_owner_runtime.TargetOwnerMaintenanceTests.test_safe_stop_for_maintenance_aborts_and_projects_when_late_position_or_disconnect_occurs` | UNTRIAGED | T2 | 保留 | SHUTDOWN | 迟到持仓或断线中止维护停止 |
+| `test_target_owner_runtime.TargetOwnerMaintenanceTests.test_safe_stop_for_maintenance_bypasses_idle_skip_and_completes` | UNTRIAGED | T2 | 保留 | SHUTDOWN | 维护停止不被idle skip吞掉 |
+| `test_target_owner_runtime.TargetOwnerPureLogicTests.test_incomplete_calendar_window_holds_current_trading_day_even_when_other_contract_is_active` | UNTRIAGED | T2 | 复核 | DAY-001 | 局部日历不完整时保持旧日；核对柜台日期权威 |
+| `test_target_owner_runtime.TargetOwnerPureLogicTests.test_initial_auto_arm_survives_transient_error_and_confirms_once_while_persistent_disarm_cancels_it` | UNTRIAGED | T2 | 复核 | AUTH-001 | 初始自动授权；只允许已明确提交的启动意图，禁止默认自动授权 |
+| `test_target_owner_runtime.TargetOwnerPureLogicTests.test_market_break_retains_current_trading_day_until_next_session_is_active` | UNTRIAGED | T2 | 保留 | DAY-001 | 休市不改变交易日 |
+| `test_target_owner_runtime.TargetOwnerPureLogicTests.test_mixed_night_and_day_sessions_advance_trading_day_when_active_contracts_agree_and_fail_closed_on_conflict` | UNTRIAGED | T2 | 保留 | DAY-001 | 日夜盘一致与冲突门禁 |
+| `test_target_owner_runtime.TargetOwnerPureLogicTests.test_owner_tick_error_classification_rules` | UNTRIAGED | T2 | 保留 | RT-FAULT | 瞬时异常和程序错误分类 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_external_broker_position_is_flattened_only_after_arm_not_claimed` | UNTRIAGED | T2 | 保留 | AUTH-001 | 外部持仓启动前不平仓，启动后收敛 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_flatten_then_stop_shuts_down_flat_runtime_even_when_unsynchronized` | UNTRIAGED | T2 | 复核 | SHUTDOWN | 未同步时可关闭；必须确保不宣称未知柜台仓为零 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_flatten_then_stop_waits_for_original_child_terminal_fact` | UNTRIAGED | T2 | 保留 | ORD-003 | 关闭等待原订单终态 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_history_cache_failure_does_not_change_target_authority` | UNTRIAGED | T2 | 保留 | DATA-ISOLATION | 历史缓存故障不改变交易授权 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_incomplete_baseline_stays_disarmed_then_complete_frame_enables_controls` | UNTRIAGED | T2 | 保留 | AUTH-001 | 不完整同步默认DISARMED，完整后开放控制 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_live_save_dsv_parameters_persist_failure_leaves_runtime_unchanged` | UNTRIAGED | T2 | 保留 | CONFIG | 保存失败Runtime不变 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_live_save_dsv_parameters_rejects_open_position` | UNTRIAGED | T2 | 保留 | CONFIG | 持仓期间禁止不允许的参数修改 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_live_save_dsv_parameters_updates_revision_triggers_and_preserves_scope` | UNTRIAGED | T2 | 保留 | CONFIG | 保存配置、版本与作用域一致 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_manual_close_all_requires_and_verifies_per_cycle_target_revisions` | UNTRIAGED | T2 | 保留 | CMD-SCOPE | 批量平仓逐目标版本验证 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_manual_close_requires_and_verifies_expected_target_revision` | UNTRIAGED | T2 | 保留 | CMD-SCOPE | 人工平仓陈旧目标版本拒绝 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_new_boot_uses_a_new_ledger_and_does_not_inherit_runtime_commands` | UNTRIAGED | T2 | 保留 | AUTH-002 | 新Boot隔离旧命令及账本 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_persistent_disarm_blocks_auto_recovery_and_requires_reconciliation` | UNTRIAGED | T2 | 保留 | AUTH-STOP | 瞬时断线保留意图，持续STOP不自动恢复 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_process_runtime_harness_lifecycle_and_public_pipe_control` | UNTRIAGED | T2 | 保留 | RT-001 | 真实进程生命周期及公开管道 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_projection_has_one_rule_set_two_policies_and_bounded_capabilities` | UNTRIAGED | T2 | 改造候选 | UI-PROJECTION | 固定12操作与两个策略分类可能固化内部结构，保留必要能力合同 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_public_pipe_command_is_bound_idempotent_and_conflicting_content_is_rejected` | UNTRIAGED | T2 | 保留 | CMD-IDEMPOTENCY | 公开管道重复命令同回执、冲突拒绝 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_public_pipe_rejects_wrong_account_boot_and_configuration_bindings` | UNTRIAGED | T2 | 保留 | CMD-SCOPE | 错误账户、Boot、配置版本拒绝 |
+| `test_target_owner_runtime.TargetOwnerRuntimeTests.test_workbench_projection_bounds_history_and_declares_omissions` | UNTRIAGED | T2 | 保留 | UI-PROJECTION | 截断数量和遗漏声明 |
+| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_hot_add_with_existing_param_edit_while_holding_position_rejects_and_restores_file` | UNTRIAGED | T2 | 保留 | CONFIG | 持仓下混合参数修改拒绝并恢复 |
+| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_run_target_owner_accepts_callable_trusted_control_pid_and_preserves_dynamic_lookup` | UNTRIAGED | T2 | 保留 | CMD-SCOPE | 可信PID动态绑定；mock启动非进程E2E |
+| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_sdk_adapter_hot_add_contract_updates_calendar_grant_subscriptions_and_trades_while_existing_position_open` | UNTRIAGED | T2 | 保留 | CONFIG | 热加合约且已有仓时交易、订阅更新 |
+| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_sdk_adapter_hot_add_incomplete_calendar_rolls_back_cleanly` | UNTRIAGED | T2 | 保留 | CONFIG | 日历不完整热加原子回滚 |
+| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_standalone_owner_retains_latest_decisions_and_run_directory` | UNTRIAGED | T2 | 保留 | UI-PROJECTION | 最新决策和运行目录 |
+| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_workbench_projection_includes_strategy_profile_and_added_silver_trades` | UNTRIAGED | T2 | 保留 | CONFIG | 配置新增白银后真实Session产生订单 |
+| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_workbench_view_projects_cycle_protection_order_and_fill_timestamps` | UNTRIAGED | T2 | 保留 | UI-PROJECTION | 持仓保护、成交时间投影 |
+| `test_target_owner_runtime.TargetOwnerWorkbenchProjectionTests.test_workbench_view_projects_market_triggers_reasons_day_stop_and_minute_bars` | UNTRIAGED | T2 | 保留 | UI-PROJECTION | 行情、触发价、日停等投影 |
 | `test_trading_calendar.TradingCalendarTests.test_absent_contract_is_unknown_even_in_a_complete_calendar` | UNTRIAGED | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_trading_calendar.TradingCalendarTests.test_active_duration_aggregates_microseconds_before_flooring` | UNTRIAGED | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
 | `test_trading_calendar.TradingCalendarTests.test_active_duration_excludes_every_explicit_break` | UNTRIAGED | T1 | 待源码审计 | 待定 | 仅登记，禁止据此删除 |
