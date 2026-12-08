@@ -127,7 +127,22 @@ class RestoreMonthStopHistoryTests(unittest.TestCase):
             trading_day='2026-12-01', day_status=days, trades=trades,
         )
         self.assertEqual(result['status'], 'RESTORED')
-        self.assertIsNone(session._state['symbols'][CONTRACT]['month_stop'])
+        row = session._state['symbols'][CONTRACT]
+        self.assertIsNone(row['month_stop'])
+        # DSV clears the old month marker, not the rolling stop-day history.
+        self.assertEqual(row['stop_days'], ['2026-11-26', '2026-11-27'])
+
+    def test_rolling_stop_window_can_span_month_boundary_like_dsv(self):
+        trade = {'month_stop_days': 3, 'max_net_loss_stops': MAX_NET_LOSS_STOPS}
+        calendar = ['2026-11-26', '2026-11-27', '2026-12-01']
+        history = ['2026-11-26', '2026-11-27']
+        result = observe_month_stop(
+            '2026-12-01', loss='40', stop_offset=STOP_OFFSET, trade=trade,
+            history=history, month_stop='2026-11', day_stopped=True,
+            day_stopped_reason=None, calendar=calendar,
+        )
+        self.assertEqual(result['month_stop'], '2026-12')
+        self.assertEqual(result['stop_days'], ['2026-11-26', '2026-11-27', '2026-12-01'])
 
     def test_explicit_failed_sync_day_breaks_a_streak(self):
         days = {
