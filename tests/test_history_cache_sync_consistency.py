@@ -16,17 +16,103 @@ from online_trader.runtime.account_cache import (
     read_account_days,
     read_history_sync_days,
     read_history_sync_status,
+    _aggregate_category_status,
 )
 from online_trader.runtime.export import load_standalone_report_from_cache
 from online_trader.runtime.history_sync import (
     AccountHistorySyncWorker,
     compute_recent_trading_days,
     resolve_ended_trading_days,
+    SimNowCtpHistorySource,
 )
 from online_trader.runtime.owner_tick import execute_owner_tick
 
 
 class OfficialSettlementHistoryV2Tests(unittest.TestCase):
+    def test_range_status_is_partial_when_complete_and_unavailable_are_mixed(self) -> None:
+        rows = [
+            {'trading_day': '2026-11-12', 'status': 'COMPLETE', 'record_count': 2,
+             'updated_at_utc': '2026-11-12T10:00:00Z', 'reason': None, 'source_name': 'SIMNOW'},
+            {'trading_day': '2026-11-13', 'status': 'UNAVAILABLE', 'record_count': 0,
+             'updated_at_utc': '2026-11-13T10:00:00Z', 'reason': '通道不可用', 'source_name': 'TQ'},
+        ]
+        result = _aggregate_category_status(rows, 'TRADES')
+        self.assertEqual(result['status'], 'PARTIAL')
+        self.assertIn('2026-11-13', result['reason'])
+
+    def test_simnow_statement_without_date_is_failed_not_complete_empty(self) -> None:
+        day = '2026-11-12'
+        source = SimNowCtpHistorySource(
+            credential_source=object(),
+            fetcher=lambda **_kwargs: {
+                'ok': True,
+                'days': {day: {'statement_day': None, 'trades': [], 'positions': [], 'funds': None}},
+            },
+        )
+        with patch('online_trader.gateway.simnow.credentials', return_value={
+            'simnow_username': 'user', 'simnow_password': 'password',
+        }):
+            result = source.fetch_days([day], account_key='SIM:SIMNOW:test', provider='TQ_SIMNOW')
+        for category in ('TRADES', 'POSITIONS', 'FUNDS'):
+            self.assertEqual(result[day][category][0], 'FAILED')
+            self.assertIn('缺少结算日期', result[day][category][2])
+
+    def test_broker_report_uses_one_wal_snapshot_while_writer_commits(self) -> None:
+        day = '2026-11-12'
+        account = 'SIM:SIMNOW:wal-snapshot'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'account-history.db'
+            writer = BrokerHistoryWriter(path, account, 'TQ_SIMNOW')
+            try:
+                writer.submit_day_results(
+                    day, source_name='SIMNOW_CTP_SETTLEMENT',
+                    results={
+                        'FUNDS': ('COMPLETE', [{'trading_day': day, 'balance': '100'}], None),
+                        'TRADES': ('COMPLETE', [{
+                            'trading_day': day, 'contract_id': 'SHFE.rb2701', 'direction': 'BUY',
+                            'offset': 'OPEN', 'trade_id': '1', 'quantity': 1, 'price': '10',
+                        }], None),
+                    },
+                )
+            finally:
+                writer.close()
+
+            real_open = __import__('online_trader.runtime.account_cache', fromlist=['_open_readonly'])._open_readonly
+
+            class InterleavedCursor:
+                def __init__(self, cursor):
+                    self._cursor = cursor
+
+                def __iter__(self):
+                    rows = list(self._cursor)
+                    with sqlite3.connect(path) as concurrent_writer:
+                        concurrent_writer.execute(
+                            "UPDATE historical_trades SET payload_json=?",
+                            ('{"quantity":9,"price":"999"}',),
+                        )
+                        concurrent_writer.commit()
+                    return iter(rows)
+
+            class InterleavedConnection:
+                def __init__(self, connection):
+                    self._connection = connection
+
+                def execute(self, sql, parameters=()):
+                    cursor = self._connection.execute(sql, parameters)
+                    if 'FROM historical_funds' in sql:
+                        return InterleavedCursor(cursor)
+                    return cursor
+
+                def close(self):
+                    self._connection.close()
+
+            with patch('online_trader.runtime.account_cache._open_readonly',
+                       side_effect=lambda _target: InterleavedConnection(real_open(path))):
+                report = broker_report(path, account)
+            self.assertEqual(report['daily'][0]['balance'], '100')
+            self.assertEqual(report['trades'][0]['quantity'], 1)
+            self.assertEqual(report['trades'][0]['price'], '10')
+
     def test_old_trade_cache_upgrades_and_history_table_distinguishes_zero_fee(self) -> None:
         from PySide6.QtWidgets import QApplication
 

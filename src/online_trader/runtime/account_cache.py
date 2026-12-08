@@ -486,9 +486,10 @@ def _aggregate_category_status(rows: list[dict], category: str) -> dict | None:
     if 'RUNNING' in statuses:
         agg_status = 'RUNNING'
         reason = latest['reason']
-    elif failed_days and ok_days:
+    elif ok_days and any(r['status'] in {'FAILED', 'UNAVAILABLE'} for r in rows):
         agg_status = 'PARTIAL'
-        reason = f"部分交易日失败：{', '.join(failed_days)}"
+        incomplete_days = sorted({r['trading_day'] for r in rows if r['status'] in {'FAILED', 'UNAVAILABLE'}})
+        reason = f"部分交易日未完成：{', '.join(incomplete_days)}"
     elif failed_days and not ok_days:
         agg_status = 'FAILED'
         first_fail = next(r for r in rows if r['status'] == 'FAILED')
@@ -722,6 +723,7 @@ def broker_report(path, account_key):
                 'read_at_snapshot_seq': '0', 'coverage': 'NOT_SYNCHRONIZED', 'daily': [], 'trades': []}
     daily, trades = {}, {}
     with closing(_open_readonly(target)) as db:
+        db.execute('BEGIN')
         _scope(db, account_key)
         tables = _existing_tables(db)
         if 'historical_funds' in tables:

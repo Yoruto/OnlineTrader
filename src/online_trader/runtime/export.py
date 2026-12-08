@@ -913,6 +913,7 @@ def load_standalone_report_from_cache(
         with closing(sqlite3.connect(target.as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA query_only=ON')
+            db.execute('BEGIN')
             scope = db.execute(
                 'SELECT schema_version, account_key, environment, provider FROM broker_history_scope'
             ).fetchall()
