@@ -12,7 +12,7 @@ from threading import get_ident
 import unittest
 from unittest.mock import patch
 
-from online_trader.dsv_core.business_statistics import MONTH_STOP_REASON
+from online_trader.dsv_core.business_statistics import MONTH_STOP_REASON, reduce_stops
 from online_trader.dsv_runtime.runner import DsvSession, initial_state
 from online_trader.dsv_storage.journal import Journal
 from online_trader.errors import TraderError
@@ -103,20 +103,30 @@ class MonthRuntimeTests(unittest.TestCase):
         row.update(day_stop=True, day_stop_reason=MONTH_STOP_REASON, month_stop='2026-11', stop_days=DAYS[:4])
         self.runtime._roll_day(self.runtime._state, '2026-11-16')
         self.runtime._update_stops(row, CODE, '2026-11-16', {'stop_offset': '20'}, DAYS)
-        self.assertFalse(row['day_stop'])
+        self.assertTrue(row['day_stop'])
+        self.assertEqual(row['day_stop_reason'], MONTH_STOP_REASON)
         self.assertEqual(row['month_stop'], '2026-11')
         self.assertEqual(row['stop_days'], DAYS[:4])
 
-    def test_month_marker_is_not_an_independent_entry_gate(self):
-        state = self.runtime._state
-        state['running'] = True
+    def test_apply_round_sets_month_gate_before_entry_evaluation(self):
+        self.runtime._state['running'] = True
+        self.row().update(month_stop='2026-11', day_stop=False, day_stop_reason=None)
+        observed = []
+
+        def evaluate(state, row, market, frame, spec, *, timing=None, all_markets=None):
+            observed.append((row['day_stop'], row['day_stop_reason']))
+            return []
+
+        with patch.object(self.runtime, '_evaluate_symbol', side_effect=evaluate):
+            self.round()
+        self.assertEqual(observed, [(True, MONTH_STOP_REASON)])
+
+    def test_month_marker_is_reduced_to_a_day_gate_before_entry_evaluation(self):
+        self.runtime._state['running'] = True
         self.row()['month_stop'] = '2026-11'
-        market = {'contract_id': CODE, 'long_qty': 0, 'short_qty': 0, 'tick': {'candle_id': 'minute'}}
-        with patch('online_trader.dsv_runtime.runner.continuation_entry', return_value=None), \
-             patch('online_trader.dsv_runtime.runner.ordinary_entry', return_value={'reason': 'TRIGGER_NOT_REACHED'}) as rule:
-            result = self.runtime._evaluate_symbol(state, self.row(), market, {}, {})
-        rule.assert_called_once()
-        self.assertEqual(result[0]['reason'], 'TRIGGER_NOT_REACHED')
+        self.runtime._update_stops(self.row(), CODE, DAY, {'stop_offset': '20'}, DAYS)
+        self.assertTrue(self.row()['day_stop'])
+        self.assertEqual(self.row()['day_stop_reason'], MONTH_STOP_REASON)
 
     def test_month_marker_does_not_bypass_user_stop(self):
         self.row()['month_stop'] = '2026-11'
@@ -124,17 +134,14 @@ class MonthRuntimeTests(unittest.TestCase):
                                               {'contract_id': CODE, 'tick': None}, {}, {})
         self.assertEqual(result[0]['reason'], 'USER_STOPPED')
 
-    def test_loss_after_symbol_phase_is_not_recorded_as_monthly_until_next_round(self):
+    def test_current_day_loss_updates_month_stop_in_single_reducer(self):
         row = self.row()
         row.update(net_loss='40', stop_days=DAYS[:3])
         self.runtime._update_stops(row, CODE, DAY, {'stop_offset': '20'}, DAYS)
         self.assertTrue(row['day_stop'])
-        self.assertEqual(row['stop_days'], DAYS[:3])
-        self.assertIsNone(row['month_stop'])
-        self.round()
-        self.assertEqual(self.row()['stop_days'], DAYS[:4])
-        self.assertEqual(self.row()['month_stop'], '2026-11')
-        self.assertEqual(self.row()['day_stop_reason'], MONTH_STOP_REASON)
+        self.assertEqual(row['stop_days'], DAYS[:4])
+        self.assertEqual(row['month_stop'], '2026-11')
+        self.assertEqual(row['day_stop_reason'], MONTH_STOP_REASON)
 
     def test_first_new_day_round_records_previous_loss_before_reset(self):
         self.row().update(net_loss='40', stop_days=DAYS[:3])
@@ -142,14 +149,16 @@ class MonthRuntimeTests(unittest.TestCase):
         self.assertEqual(self.row()['stop_days'], DAYS[:4])
         self.assertEqual(self.row()['month_stop'], '2026-11')
         self.assertEqual(self.row()['net_loss'], '0')
-        self.assertFalse(self.row()['day_stop'])
+        self.assertTrue(self.row()['day_stop'])
+        self.assertEqual(self.row()['day_stop_reason'], MONTH_STOP_REASON)
 
-    def test_subsequent_round_does_not_restore_whole_month_stop(self):
+    def test_subsequent_round_keeps_month_stop_active_until_month_changes(self):
         self.row().update(day_stop=True, day_stop_reason=MONTH_STOP_REASON,
                           net_loss='40', month_stop='2026-11', stop_days=DAYS[:4])
         self.round('2026-11-16')
         self.round('2026-11-16')
-        self.assertFalse(self.row()['day_stop'])
+        self.assertTrue(self.row()['day_stop'])
+        self.assertEqual(self.row()['day_stop_reason'], MONTH_STOP_REASON)
         self.assertEqual(self.row()['month_stop'], '2026-11')
 
     def test_current_day_independent_loss_still_stops(self):
@@ -157,7 +166,7 @@ class MonthRuntimeTests(unittest.TestCase):
         row.update(month_stop='2026-11', net_loss='40')
         self.runtime._update_stops(row, CODE, DAY, {'stop_offset': '20'}, DAYS)
         self.assertTrue(row['day_stop'])
-        self.assertEqual(row['day_stop_reason'], '净亏达40点')
+        self.assertEqual(row['day_stop_reason'], MONTH_STOP_REASON)
 
     def test_existing_stop_reason_is_not_overwritten_by_post_phase(self):
         row = self.row()
@@ -172,12 +181,26 @@ class MonthRuntimeTests(unittest.TestCase):
         self.assertFalse(self.row()['day_stop'])
         self.assertEqual(self.row()['month_stop'], '2026-11')
 
+    def test_rolling_stop_window_can_trigger_across_month_boundary(self):
+        result = reduce_stops(
+            CODE, '2026-12-01', loss=40, stop_streak=0, continuation_stopped=False,
+            day_stopped=False, day_stopped_reason=None,
+            history=['2026-11-30'], month_stop='2026-11',
+            calendar=['2026-11-30', '2026-12-01'], stop_offset='20',
+            trade={'month_stop_days': 2, 'max_net_loss_stops': 2,
+                   'continuation_entry': False, 'cont_stop_day_stop': True},
+        )
+        self.assertEqual(result['state']['stop_days'], ['2026-11-30', '2026-12-01'])
+        self.assertEqual(result['state']['month_stop'], '2026-12')
+        self.assertTrue(result['state']['day_stopped'])
+        self.assertEqual(result['state']['day_stopped_reason'], MONTH_STOP_REASON)
+
     def test_cross_month_clear_occurs_in_next_observation_not_in_roll(self):
         self.row().update(month_stop='2026-11')
         self.round('2026-12-01')
-        self.assertEqual(self.row()['month_stop'], '2026-11')
-        self.round('2026-12-01')
         self.assertIsNone(self.row()['month_stop'])
+        self.assertFalse(self.row()['day_stop'])
+        self.assertIsNone(self.row()['day_stop_reason'])
 
     def test_disabled_rule_does_not_clear_marker_during_roll(self):
         self.runtime._trade['month_stop_days'] = 0
@@ -196,13 +219,13 @@ class MonthRuntimeTests(unittest.TestCase):
         self.round()
         self.assertTrue(self.row()['day_stop'])
 
-    def test_journal_reopen_after_day_roll_does_not_resurrect_day_stop(self):
+    def test_journal_reopen_after_day_roll_keeps_month_stop_gate(self):
         self.row().update(net_loss='40', stop_days=DAYS[:3])
         self.round('2026-11-16')
         self.runtime._journal.close()
         self.runtime = self.owner(initial_state(DAY, [CODE]))
         self.round('2026-11-16')
-        self.assertFalse(self.row()['day_stop'])
+        self.assertTrue(self.row()['day_stop'])
         self.assertEqual(self.row()['stop_days'], DAYS[:4])
 
     def test_duplicate_round_uses_original_receipt_without_double_observation(self):

@@ -260,7 +260,7 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             profile=profile, calendar=calendar, clock=clock,
             configuration_revision=configuration_revision,
             algo_supervisor=algo_supervisor,
-            market_feed_manager=market_feed_manager, history_path=history_cache)
+            market_feed_manager=market_feed_manager)
         market_feed_owned_by_owner = True
         if diagnostic_sink is not None:
             trackers = (

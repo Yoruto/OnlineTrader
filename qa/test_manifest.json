@@ -1135,48 +1135,6 @@
       ],
       "case_overrides": {}
     },
-    "test_dsv_month_stop": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "MonthObservationTests.test_40_civil_day_window_excludes_day_minus_40",
-        "MonthObservationTests.test_40_civil_day_window_includes_day_minus_39",
-        "MonthObservationTests.test_append_trims_to_last_12_without_reordering",
-        "MonthObservationTests.test_calendar_must_include_the_observed_saved_day",
-        "MonthObservationTests.test_duplicate_day_does_not_append_or_trim_old_history",
-        "MonthObservationTests.test_existing_month_marker_does_not_reapply_day_stop",
-        "MonthObservationTests.test_existing_month_marker_preserves_independent_stop",
-        "MonthObservationTests.test_first_qualifying_observation_sets_month_and_day_stop",
-        "MonthObservationTests.test_float_boundary_retains_original_operation_order",
-        "MonthObservationTests.test_future_calendar_dates_do_not_fill_a_history_gap",
-        "MonthObservationTests.test_loss_below_threshold_does_not_append",
-        "MonthObservationTests.test_missing_calendar_does_not_invent_days_or_extra_gate",
-        "MonthObservationTests.test_missing_loss_day_breaks_consecutive_chain",
-        "MonthObservationTests.test_new_month_clears_only_month_stop_cause",
-        "MonthObservationTests.test_new_month_keeps_other_stop_causes",
-        "MonthObservationTests.test_recorded_history_can_trigger_after_current_loss_recovered",
-        "MonthObservationTests.test_same_month_still_records_a_new_loss_day_before_skip",
-        "MonthObservationTests.test_source_disabled_block_preserves_every_monthly_field",
-        "MonthObservationTests.test_weekend_holiday_gap_uses_explicit_trading_dates",
-        "MonthObservationTests.test_zero_daily_threshold_does_not_erase_recorded_month_history"
-      ],
-      "case_overrides": {}
-    },
     "test_dsv_month_stop_runtime": {
       "tier": "T2",
       "domains": [
@@ -1198,22 +1156,24 @@
       "requirements": [],
       "timeout_seconds": 30,
       "cases": [
+        "MonthRuntimeTests.test_apply_round_sets_month_gate_before_entry_evaluation",
         "MonthRuntimeTests.test_cross_month_clear_occurs_in_next_observation_not_in_roll",
         "MonthRuntimeTests.test_current_day_independent_loss_still_stops",
+        "MonthRuntimeTests.test_current_day_loss_updates_month_stop_in_single_reducer",
         "MonthRuntimeTests.test_disabled_month_rule_does_not_restore_day_stop",
         "MonthRuntimeTests.test_disabled_rule_does_not_clear_marker_during_roll",
         "MonthRuntimeTests.test_duplicate_round_uses_original_receipt_without_double_observation",
         "MonthRuntimeTests.test_existing_stop_reason_is_not_overwritten_by_post_phase",
         "MonthRuntimeTests.test_failed_required_save_rolls_back_monthly_observation",
         "MonthRuntimeTests.test_first_new_day_round_records_previous_loss_before_reset",
-        "MonthRuntimeTests.test_journal_reopen_after_day_roll_does_not_resurrect_day_stop",
+        "MonthRuntimeTests.test_journal_reopen_after_day_roll_keeps_month_stop_gate",
         "MonthRuntimeTests.test_journal_reopen_keeps_same_day_stop_and_month_marker",
-        "MonthRuntimeTests.test_loss_after_symbol_phase_is_not_recorded_as_monthly_until_next_round",
         "MonthRuntimeTests.test_month_marker_does_not_bypass_user_stop",
-        "MonthRuntimeTests.test_month_marker_is_not_an_independent_entry_gate",
+        "MonthRuntimeTests.test_month_marker_is_reduced_to_a_day_gate_before_entry_evaluation",
         "MonthRuntimeTests.test_roll_day_clears_day_stop_but_keeps_month_history",
         "MonthRuntimeTests.test_roll_does_not_erase_unknown_order_or_owned_exit",
-        "MonthRuntimeTests.test_subsequent_round_does_not_restore_whole_month_stop"
+        "MonthRuntimeTests.test_rolling_stop_window_can_trigger_across_month_boundary",
+        "MonthRuntimeTests.test_subsequent_round_keeps_month_stop_active_until_month_changes"
       ],
       "case_overrides": {}
     },
