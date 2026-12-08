@@ -115,10 +115,8 @@ class RunnerProtectionMixin:
             continuation_stopped=row.get('continuation_stopped', False), day_stopped=row['day_stop'],
             day_stopped_reason=row.get('day_stop_reason'), history=row.get('stop_days', []),
             month_stop=row.get('month_stop'), calendar=calendar, stop_offset=spec['stop_offset'],
-            trade=self._trade | {'month_stop_days': 0})
-        # Monthly tracking already ran at the source's earlier phase. The
-        # legacy reducer remains unchanged for the not-yet-retired Kernel.
-        # Do not overwrite a stop cause that was established before this phase.
+            trade=self._trade)
+        # Preserve a stop cause established by an earlier phase of this round.
         if row['day_stop']:
             result['state']['day_stopped_reason'] = row.get('day_stop_reason')
         stops = result['state']
