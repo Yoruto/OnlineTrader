@@ -157,6 +157,11 @@ class SimNowCtpHistorySource:
                 reason = f'{day} 官方结算单无记录。'
                 per_day[day] = {cat: ('COMPLETE_EMPTY', [], reason) for cat in HISTORY_SYNC_CATEGORIES}
                 continue
+            statement_day = day_data.get('statement_day')
+            if isinstance(statement_day, str) and statement_day and statement_day != day:
+                reason = f'{day} 官方结算单无当日记录（柜台返回 {statement_day} 结算单）。'
+                per_day[day] = {cat: ('COMPLETE_EMPTY', [], reason) for cat in HISTORY_SYNC_CATEGORIES}
+                continue
             trades = [item for item in (day_data.get('trades') or ()) if isinstance(item, dict)]
             positions = [item for item in (day_data.get('positions') or ()) if isinstance(item, dict)]
             funds_row = day_data.get('funds')

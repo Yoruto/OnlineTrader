@@ -468,6 +468,19 @@ def _cell(row: Sequence[str], index: int | None) -> str:
     return row[index].strip()
 
 
+def _extract_header_trading_day(header_lines: Sequence[str]) -> str | None:
+    """Extract the statement's trading day from header lines, ignoring Creation Date / 制表时间."""
+    for raw_line in header_lines:
+        if '制表' in raw_line or 'creation' in raw_line.casefold():
+            continue
+        match = _HEADER_DATE_RE.search(raw_line)
+        if match:
+            parsed = _normalize_iso_day(match.group(1))
+            if parsed is not None:
+                return parsed
+    return None
+
+
 def parse_ctp_settlement_statement(
     text: str,
     *,
@@ -529,11 +542,18 @@ def parse_ctp_settlement_statement(
             f'CTP 结算单客户号（{client_id}）与当前登录账号不一致，已拒绝写入缓存。',
         )
 
-    date_match = _HEADER_DATE_RE.search(header_blob)
-    if date_match:
-        parsed_header_day = _normalize_iso_day(date_match.group(1))
-        if parsed_header_day is not None:
-            trading_day = parsed_header_day
+    parsed_header_day = _extract_header_trading_day(header_lines)
+    if parsed_header_day is not None and parsed_header_day != trading_day:
+        # Brokers such as SimNow may return the latest prior statement when the requested
+        # trading day has no statement; never attribute another day's rows to expected_day.
+        return {
+            'trading_day': trading_day,
+            'statement_day': parsed_header_day,
+            'client_id': client_id,
+            'funds': None,
+            'positions': [],
+            'trades': [],
+        }
 
     # 1. Pre-scan exchange mappings from trades and position details so summary rows resolve full contract_ids.
     trade_headers, trade_rows = _extract_table_rows(sections['TRADES'])
@@ -566,6 +586,7 @@ def parse_ctp_settlement_statement(
         t_price_col = _find_column(trade_headers, ('成交价', '价格', 'price'))
         t_qty_col = _find_column(trade_headers, ('手数', '数量', 'lots', 'volume'))
         t_offset_col = _find_column(trade_headers, ('开/平', '开平', 'o/c', 'offset'))
+        t_fee_col = _find_column(trade_headers, ('手续费', 'commission', 'fee'))
         t_id_col = _find_column(trade_headers, ('成交序号', '成交编号', 'trans.no', 'trade id', 'trade_id'))
         t_order_col = _find_column(trade_headers, ('委托号', '报单编号', 'order'))
 
@@ -577,6 +598,7 @@ def parse_ctp_settlement_statement(
             offset = _normalize_offset(_cell(row, t_offset_col))
             quantity = _parse_nonneg_int(_cell(row, t_qty_col))
             price = _decimal_str(_parse_decimal(_cell(row, t_price_col)))
+            commission = _decimal_str(_parse_decimal(_cell(row, t_fee_col)))
             if direction is None or quantity is None or quantity <= 0 or price is None:
                 continue
             contract_id = _build_contract_id(inst, _cell(row, t_ex_col), instrument_exchange_map)
@@ -594,6 +616,7 @@ def parse_ctp_settlement_statement(
                 'offset': offset or 'OPEN',
                 'quantity': quantity,
                 'price': price,
+                'commission': commission,
                 'source_time_ns': source_time_ns,
             })
 

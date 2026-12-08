@@ -32,7 +32,8 @@ _FIELDS = {
               'position_profit', 'float_profit', 'commission', 'risk_ratio', 'deposit', 'withdraw'),
     'positions': ('contract_id', 'long', 'short'),
     'orders': ('order_id', 'contract_id', 'direction', 'offset', 'quantity', 'remaining', 'status', 'limit_price'),
-    'trades': ('trade_id', 'order_id', 'contract_id', 'direction', 'offset', 'quantity', 'price', 'source_time_ns'),
+    'trades': ('trade_id', 'order_id', 'contract_id', 'direction', 'offset', 'quantity', 'price', 'commission',
+               'source_time_ns'),
 }
 
 

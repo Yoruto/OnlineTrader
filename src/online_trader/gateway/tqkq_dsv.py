@@ -7,6 +7,7 @@ import time
 
 from online_trader.configuration.rollover import CHINA_TIME, expiry_date, future_product, rollover_hint
 from online_trader.errors import TraderError
+from online_trader.gateway.native_days import ATTRIBUTION_CONFIRMED_OTHER_DAY, classify_trading_day_attribution
 from online_trader.gateway.tq_wait import is_pinned_tq_api
 from online_trader.gateway.tqkq import TqKqPort, number
 from online_trader.online_scope import DsvSimulationGrant
@@ -243,7 +244,64 @@ class TqKqDsvPort(TqKqPort):
         value['complete']=bool(value['complete'] and all(item['complete'] for item in windows)
                                and len(days)==1 and self.grant.permits_day(value['trading_day']))
         value['trading_day_source']='BOUND_EXPLICIT_CALENDAR_AT_VERIFIED_REFERENCE'
+        if value['trading_day'] is not None:
+            self._filter_snapshot_for_trading_day(value)
         return value
+
+    def _filter_snapshot_for_trading_day(self, snapshot: dict) -> None:
+        """Drop trades and non-active orders proven to belong to another trading day."""
+        target_day = snapshot.get('trading_day')
+        if not isinstance(target_day, str) or not target_day:
+            return
+        api = getattr(self, 'api', None)
+        account = getattr(self, 'account', None)
+        raw_trades = api.get_trade(account=account) if api is not None else {}
+        raw_orders = api.get_order(account=account) if api is not None else {}
+        if not isinstance(raw_trades, dict):
+            raw_trades = {}
+        if not isinstance(raw_orders, dict):
+            raw_orders = {}
+
+        filtered_trades = []
+        for trade in snapshot.get('trades') or ():
+            code = trade.get('contract_id')
+            raw_trade = raw_trades.get(trade.get('trade_id'))
+            raw_day = getattr(raw_trade, 'trading_day', None) if raw_trade is not None else None
+            item_day = raw_day if isinstance(raw_day, str) and raw_day.strip() else None
+            attribution, _ = classify_trading_day_attribution(
+                self.calendar,
+                str(code or ''),
+                target_trading_day=target_day,
+                source_time_ns=trade.get('source_time_ns'),
+                item_trading_day=item_day,
+            )
+            if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY:
+                continue
+            filtered_trades.append(trade)
+        snapshot['trades'] = filtered_trades
+
+        filtered_orders = []
+        for order in snapshot.get('orders') or ():
+            if order.get('status') == 'ALIVE':
+                filtered_orders.append(order)
+                continue
+            raw_order = raw_orders.get(order.get('order_id'))
+            raw_day = getattr(raw_order, 'trading_day', None) if raw_order is not None else None
+            item_day = raw_day if isinstance(raw_day, str) and raw_day.strip() else None
+            stamp = getattr(raw_order, 'insert_date_time', None) if raw_order is not None else None
+            source_time_ns = str(stamp) if type(stamp) is int and stamp > 0 else None
+            if item_day is not None or source_time_ns is not None:
+                attribution, _ = classify_trading_day_attribution(
+                    self.calendar,
+                    str(order.get('contract_id') or ''),
+                    target_trading_day=target_day,
+                    source_time_ns=source_time_ns,
+                    item_trading_day=item_day,
+                )
+                if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY:
+                    continue
+            filtered_orders.append(order)
+        snapshot['orders'] = filtered_orders
 
     def poll_updates(self,seconds=0.1):
         epoch=self.source_epoch

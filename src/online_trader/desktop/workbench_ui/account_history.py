@@ -109,7 +109,7 @@ def account_trade_cells(record):
             ),
             fact.get('quantity'),
             fact.get('price'),
-            None,
+            fact.get('commission'),
             native_time(fact.get('source_time_ns')),
             record.get('status'),
         )
