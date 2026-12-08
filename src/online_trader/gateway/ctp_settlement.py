@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation
 import importlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -83,7 +84,11 @@ _KV_PAIR_RE = re.compile(
     r'([^\s:：][^:：]{0,48}?)\s*[:：]\s*([+-]?\d[\d,]*(?:\.\d+)?%?)'
 )
 _HEADER_CLIENT_RE = re.compile(r'(?:客户号|Client\s*ID)\s*[:：]\s*([A-Za-z0-9_.-]+)', re.IGNORECASE)
-_HEADER_DATE_RE = re.compile(r'(?:交易日|日期|Date)\s*[:：]\s*(20\d{2}[-]?\d{2}[-]?\d{2})', re.IGNORECASE)
+_HEADER_DATE_RE = re.compile(
+    r'(?:交易日(?:期)?|结算日期?|\bSettlement\s+Date|(?P<generic>^\s*(?:日期(?:\s+Date)?|Date)))'
+    r'\s*[:：]\s*(?P<day>20\d{2}-?\d{2}-?\d{2})(?!\d)', re.IGNORECASE,
+)
+_NON_SETTLEMENT_DATE_RE = re.compile(r'制表|打印|查询|\b(?:Creation|Print\w*|Query)\b', re.IGNORECASE)
 
 _FUND_EXCLUDED_LABELS: tuple[str, ...] = (
     '货币质押',
@@ -470,15 +475,19 @@ def _cell(row: Sequence[str], index: int | None) -> str:
 
 def _extract_header_trading_day(header_lines: Sequence[str]) -> str | None:
     """Extract the statement's trading day from header lines, ignoring Creation Date / 制表时间."""
+    fallback = None
     for raw_line in header_lines:
-        if '制表' in raw_line or 'creation' in raw_line.casefold():
+        if _NON_SETTLEMENT_DATE_RE.search(raw_line):
             continue
         match = _HEADER_DATE_RE.search(raw_line)
         if match:
-            parsed = _normalize_iso_day(match.group(1))
+            parsed = _normalize_iso_day(match.group('day'))
             if parsed is not None:
-                return parsed
-    return None
+                if match.group('generic'):
+                    fallback = fallback or parsed
+                else:
+                    return parsed
+    return fallback
 
 
 def parse_ctp_settlement_statement(
@@ -490,8 +499,7 @@ def parse_ctp_settlement_statement(
 ) -> dict[str, Any]:
     """Parse one CFMMC / CTP settlement statement text into canonical account-history records.
 
-    Returns ``{'trading_day', 'client_id', 'funds', 'positions', 'trades'}`` using only
-    OT-CJ-1 safe types (canonical decimal strings, non-negative ints, None).
+    Trade commission is a float or None. Other decimal values use canonical text.
     """
     trading_day = _normalize_iso_day(expected_day)
     if trading_day is None:
@@ -509,6 +517,7 @@ def parse_ctp_settlement_statement(
     if not text or not text.strip():
         return {
             'trading_day': trading_day,
+            'statement_day': None,
             'client_id': None,
             'funds': None,
             'positions': [],
@@ -543,7 +552,7 @@ def parse_ctp_settlement_statement(
         )
 
     parsed_header_day = _extract_header_trading_day(header_lines)
-    if parsed_header_day is not None and parsed_header_day != trading_day:
+    if parsed_header_day != trading_day:
         # Brokers such as SimNow may return the latest prior statement when the requested
         # trading day has no statement; never attribute another day's rows to expected_day.
         return {
@@ -598,7 +607,10 @@ def parse_ctp_settlement_statement(
             offset = _normalize_offset(_cell(row, t_offset_col))
             quantity = _parse_nonneg_int(_cell(row, t_qty_col))
             price = _decimal_str(_parse_decimal(_cell(row, t_price_col)))
-            commission = _decimal_str(_parse_decimal(_cell(row, t_fee_col)))
+            fee = _parse_decimal(_cell(row, t_fee_col))
+            commission = float(fee) if fee is not None else None
+            if commission is not None and not math.isfinite(commission):
+                commission = None
             if direction is None or quantity is None or quantity <= 0 or price is None:
                 continue
             contract_id = _build_contract_id(inst, _cell(row, t_ex_col), instrument_exchange_map)
@@ -682,6 +694,7 @@ def parse_ctp_settlement_statement(
 
     return {
         'trading_day': trading_day,
+        'statement_day': parsed_header_day,
         'client_id': client_id,
         'funds': funds,
         'positions': positions,

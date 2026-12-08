@@ -115,8 +115,11 @@ def _initialize_cache_once(
             raise TraderError('E_SCOPE', 'The broker history cache belongs to another account or provider')
         else:
             db.commit()
+        db.execute('BEGIN IMMEDIATE')
         for statement in _OFFICIAL_HISTORY_DDL:
             db.execute(statement)
+        if _trade_commission_column(db) == 'NULL':
+            db.execute('ALTER TABLE historical_trades ADD COLUMN commission REAL')
         db.commit()
     return target
 
@@ -134,6 +137,7 @@ _OFFICIAL_HISTORY_DDL = (
         source_name TEXT NOT NULL,
         payload_json TEXT NOT NULL,
         observed_at_utc TEXT NOT NULL,
+        commission REAL,
         PRIMARY KEY (trading_day, contract_id, direction, offset, trade_id)
     )''',
     '''CREATE TABLE IF NOT EXISTS historical_positions(
@@ -307,11 +311,22 @@ class BrokerHistoryWriter:
                         # The official statement for this day replaces the cached one atomically.
                         db.execute(f'DELETE FROM {table} WHERE trading_day=?', (day,))
                         for key, row in keyed:
-                            placeholders = ','.join('?' for _ in range(len(key) + 3))
-                            db.execute(
-                                f'INSERT OR REPLACE INTO {table} VALUES({placeholders})',
-                                (*key, source_name, canonical_bytes(row).decode('utf-8'), observed),
-                            )
+                            fee = row.get('commission')
+                            if category == 'TRADES' and type(fee) is float:
+                                payload = {field: value for field, value in row.items() if field != 'commission'}
+                            else:
+                                payload = row
+                            values = (*key, source_name, canonical_bytes(payload).decode('utf-8'), observed)
+                            if category == 'TRADES':
+                                db.execute(
+                                    'INSERT OR REPLACE INTO historical_trades '
+                                    '(trading_day, contract_id, direction, offset, trade_id, source_name, payload_json, '
+                                    'observed_at_utc, commission) VALUES(?,?,?,?,?,?,?,?,?)',
+                                    (*values, fee),
+                                )
+                            else:
+                                placeholders = ','.join('?' for _ in values)
+                                db.execute(f'INSERT OR REPLACE INTO {table} VALUES({placeholders})', values)
                 count = len(rows) if status in {'COMPLETE', 'COMPLETE_EMPTY'} else 0
                 db.execute(
                     '''INSERT INTO history_sync_status
@@ -434,6 +449,22 @@ def _day(value):
     except ValueError:
         pass
     raise TraderError('E_HISTORY_DATE', 'Use a calendar date in YYYY-MM-DD form')
+
+
+def _trade_commission_column(db) -> str:
+    # Read-only consumers can still open a cache before its writer has migrated it.
+    columns = {row[1] for row in db.execute('PRAGMA table_info(historical_trades)')}
+    return 'commission' if 'commission' in columns else 'NULL'
+
+
+def _historical_trade_payload(row) -> dict:
+    material = _loads_cached_section(row['payload_json'], dict)
+    if row['stored_commission'] is not None:
+        # Preserve decimal text at the workspace/report protocol boundary.
+        material['commission'] = str(row['stored_commission'])
+    else:
+        material.setdefault('commission', None)
+    return material
 
 
 def _existing_tables(db) -> set[str]:
@@ -610,14 +641,14 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
                     }
             elif section == 'trades' and 'historical_trades' in tables:
                 for row in db.execute(
-                    'SELECT trading_day, contract_id, direction, offset, trade_id, source_name, payload_json, observed_at_utc '
-                    'FROM historical_trades WHERE trading_day BETWEEN ? AND ? '
+                    'SELECT trading_day, contract_id, direction, offset, trade_id, source_name, payload_json, observed_at_utc, '
+                    f'{_trade_commission_column(db)} AS stored_commission FROM historical_trades WHERE trading_day BETWEEN ? AND ? '
                     'ORDER BY trading_day, contract_id, direction, offset, trade_id',
                     (from_day, to_day),
                 ):
                     if contract is not None and row['contract_id'] != contract:
                         continue
-                    material = _loads_cached_section(row['payload_json'], dict)
+                    material = _historical_trade_payload(row)
                     key = (row['trading_day'], row['contract_id'], row['direction'], row['offset'], row['trade_id'])
                     record_id = f"{row['contract_id']}:{row['direction']}:{row['offset']}:{row['trade_id']}"
                     selected[key] = {
@@ -706,11 +737,11 @@ def broker_report(path, account_key):
                 }
         if 'historical_trades' in tables:
             for row in db.execute(
-                'SELECT trading_day, contract_id, direction, offset, trade_id, payload_json '
-                'FROM historical_trades ORDER BY trading_day, contract_id, direction, offset, trade_id'
+                'SELECT trading_day, contract_id, direction, offset, trade_id, payload_json, '
+                f'{_trade_commission_column(db)} AS stored_commission FROM historical_trades ORDER BY trading_day, contract_id, direction, offset, trade_id'
             ):
                 key = (row['trading_day'], row['contract_id'], row['direction'], row['offset'], row['trade_id'])
-                trades[key] = _loads_cached_section(row['payload_json'], dict)
+                trades[key] = _historical_trade_payload(row)
     return {'schema_version': 'BROKER_ACCOUNT_REPORT/1', 'account_key': account_key,
             'read_at_snapshot_seq': '0',
             'coverage': 'OFFICIAL_SETTLEMENT' if (daily or trades) else 'NOT_SYNCHRONIZED',

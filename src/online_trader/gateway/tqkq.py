@@ -32,7 +32,7 @@ def account_number(value):
         return decimal_text(Decimal(text).quantize(Decimal('0.000000000001'), rounding=ROUND_HALF_EVEN))
 
 
-def broker_account_facts(api, account, *, positions_mapping=None):
+def broker_account_facts(api, account, *, positions_mapping=None, include_day_evidence=False):
     """Copy the native sections from one SDK update without inferring ownership."""
     funds = api.get_account(account=account)
     raw_positions = positions_mapping if positions_mapping is not None else api.get_position(account=account)
@@ -50,13 +50,16 @@ def broker_account_facts(api, account, *, positions_mapping=None):
     orders = [
         {'order_id': order_id, 'contract_id': order.exchange_id + '.' + order.instrument_id,
          'direction': order.direction, 'offset': order.offset, 'quantity': order.volume_orign,
-         'remaining': order.volume_left, 'status': order.status, 'limit_price': number(order.limit_price)}
+         'remaining': order.volume_left, 'status': order.status, 'limit_price': number(order.limit_price),
+         **({'item_trading_day': getattr(order, 'trading_day', None),
+             'insert_date_time': getattr(order, 'insert_date_time', None)} if include_day_evidence else {})}
         for order_id, order in api.get_order(account=account).items()
     ]
     trades = [
         {'trade_id': trade_id, 'order_id': trade.order_id, 'contract_id': trade.exchange_id + '.' + trade.instrument_id,
          'direction': trade.direction, 'offset': trade.offset, 'quantity': trade.volume,
-         'price': number(trade.price), 'source_time_ns': str(trade.trade_date_time)}
+         'price': number(trade.price), 'source_time_ns': str(trade.trade_date_time),
+         **({'item_trading_day': getattr(trade, 'trading_day', None)} if include_day_evidence else {})}
         for trade_id, trade in api.get_trade(account=account).items()
     ]
     amounts = ('balance', 'pre_balance', 'available', 'margin', 'frozen_margin', 'close_profit',
@@ -290,8 +293,8 @@ class TqKqPort(OnlineSimulationPort):
         return {'price':number(q.last_price),'bid1':number(q.bid_price1),'ask1':number(q.ask_price1),'source_time':q.datetime,
                 'lower_limit':number(q.lower_limit),'upper_limit':number(q.upper_limit),**self.instrument(code)}
 
-    def snapshot(self):
-        facts = broker_account_facts(self.api, self.account)
+    def snapshot(self, *, include_day_evidence=False):
+        facts = broker_account_facts(self.api, self.account, include_day_evidence=include_day_evidence)
         return {'snapshot_id':'kq-snapshot-'+uuid.uuid4().hex,'gateway_identity':self.gateway_identity,'source_epoch':self.source_epoch,
             'account_key':self.grant.account_key,'trading_day':self.grant.value['trading_day'],'complete':self.complete(),
             **facts}

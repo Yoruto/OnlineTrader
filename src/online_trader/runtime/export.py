@@ -25,6 +25,7 @@ from online_trader.domain.values import decimal_text, decimal_value, identifier
 from online_trader.errors import TraderError
 from online_trader.runtime.xlsx import tabular_workbook
 from online_trader.runtime.account_cache import SCHEMA as HISTORY_SCHEMA
+from online_trader.runtime.account_cache import _historical_trade_payload, _trade_commission_column
 
 
 MAX_EXPORT_BYTES = 64 * 1024 * 1024
@@ -961,12 +962,13 @@ def load_standalone_report_from_cache(
 
             if 'historical_trades' in tables:
                 for row in db.execute(
-                    f'SELECT trading_day, contract_id, direction, offset, trade_id, source_name, payload_json, observed_at_utc '
+                    'SELECT trading_day, contract_id, direction, offset, trade_id, source_name, payload_json, '
+                    f'observed_at_utc, {_trade_commission_column(db)} AS stored_commission '
                     f'FROM historical_trades{where_sql} '
                     f'ORDER BY trading_day, contract_id, direction, offset, trade_id',
                     params,
                 ):
-                    trade_val = json.loads(row['payload_json']) if isinstance(row['payload_json'], str) else {}
+                    trade_val = _historical_trade_payload(row)
                     day = row['trading_day']
                     key = (day, row['contract_id'], row['direction'], row['offset'], row['trade_id'])
                     trades_map[key] = {
@@ -975,7 +977,7 @@ def load_standalone_report_from_cache(
                         'record_id': f"{row['contract_id']}:{row['direction']}:{row['offset']}:{row['trade_id']}",
                         'observed_at_utc': row['observed_at_utc'],
                         'status': 'SYNCED',
-                        'fact': trade_val if isinstance(trade_val, dict) else {},
+                        'fact': trade_val,
                     }
                     day_stats.setdefault(day, {'observations': 1, 'complete': 1})
     except TraderError:

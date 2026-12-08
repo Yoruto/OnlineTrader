@@ -16,6 +16,14 @@ ATTRIBUTION_CONFIRMED_TODAY = 'CONFIRMED_TODAY'
 ATTRIBUTION_CONFIRMED_OTHER_DAY = 'CONFIRMED_OTHER_DAY'
 ATTRIBUTION_UNCONFIRMED = 'UNCONFIRMED'
 PRE_OPEN_AUCTION_SECONDS = 300
+_CHINA_TIME = timezone(timedelta(hours=8))
+_DAY_SESSION_OPENS = {(9, 0), (9, 30)}
+
+
+def _has_opening_auction(start: datetime, is_opening_session: bool) -> bool:
+    local_start = start.astimezone(_CHINA_TIME)
+    # Contracts with a night session may mark only the night open in the calendar.
+    return is_opening_session or (local_start.hour, local_start.minute) in _DAY_SESSION_OPENS
 
 
 def _parse_iso_date(value: Any) -> date | None:
@@ -83,12 +91,12 @@ def _classify_with_windows(
                 return ATTRIBUTION_CONFIRMED_TODAY, 'EXACT_SESSION_CLOSE'
             return ATTRIBUTION_CONFIRMED_OTHER_DAY, 'OTHER_DAY_SESSION_CLOSE'
     for start, _end, s_day, is_open in windows:
-        if is_open and 0 < (start - dt).total_seconds() <= PRE_OPEN_AUCTION_SECONDS:
+        if _has_opening_auction(start, is_open) and 0 < (start - dt).total_seconds() <= PRE_OPEN_AUCTION_SECONDS:
             if s_day == target_day:
                 return ATTRIBUTION_CONFIRMED_TODAY, 'PRE_OPEN_AUCTION'
             return ATTRIBUTION_CONFIRMED_OTHER_DAY, 'OTHER_DAY_PRE_OPEN_AUCTION'
     earliest_target = min(
-        start - timedelta(seconds=PRE_OPEN_AUCTION_SECONDS if is_open else 0)
+        start - timedelta(seconds=PRE_OPEN_AUCTION_SECONDS if _has_opening_auction(start, is_open) else 0)
         for start, _end, _s_day, is_open in target_windows
     )
     latest_target = max(end for _start, end, _s_day, _is_open in target_windows)

@@ -241,13 +241,12 @@ def resolve_ended_trading_days(
 
     Never synthesizes Mon-Fri dates when the authoritative calendar is missing.
     """
-    if not trading_days_calendar:
+    if not trading_days_calendar or current_trading_day is None:
         return []
-    if current_trading_day is not None:
-        try:
-            date.fromisoformat(current_trading_day)
-        except (TypeError, ValueError):
-            return []
+    try:
+        date.fromisoformat(current_trading_day)
+    except (TypeError, ValueError):
+        return []
     if from_day is not None:
         try:
             date.fromisoformat(from_day)
@@ -263,7 +262,7 @@ def resolve_ended_trading_days(
     return sorted({
         day for day in trading_days_calendar
         if isinstance(day, str)
-        and (current_trading_day is None or day < current_trading_day)
+        and day < current_trading_day
         and (from_day is None or day >= from_day)
         and (to_day is None or day <= to_day)
     })

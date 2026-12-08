@@ -7,7 +7,11 @@ import time
 
 from online_trader.configuration.rollover import CHINA_TIME, expiry_date, future_product, rollover_hint
 from online_trader.errors import TraderError
-from online_trader.gateway.native_days import ATTRIBUTION_CONFIRMED_OTHER_DAY, classify_trading_day_attribution
+from online_trader.gateway.native_days import (
+    ATTRIBUTION_CONFIRMED_OTHER_DAY,
+    ATTRIBUTION_UNCONFIRMED,
+    classify_trading_day_attribution,
+)
 from online_trader.gateway.tq_wait import is_pinned_tq_api
 from online_trader.gateway.tqkq import TqKqPort, number
 from online_trader.online_scope import DsvSimulationGrant
@@ -224,7 +228,7 @@ class TqKqDsvPort(TqKqPort):
         self.calendar=calendar
 
     def snapshot(self, *, now=None):
-        value=super().snapshot()
+        value=super().snapshot(include_day_evidence=True)
         if self.calendar is None:raise TraderError('E_CALENDAR','Explicit strategy calendar is required')
         now=(self.clock.now() if now is None else now).isoformat().replace('+00:00','Z')
         windows=[self.calendar.query(code,now) for code in self.grant.value['contracts']]
@@ -244,64 +248,62 @@ class TqKqDsvPort(TqKqPort):
         value['complete']=bool(value['complete'] and all(item['complete'] for item in windows)
                                and len(days)==1 and self.grant.permits_day(value['trading_day']))
         value['trading_day_source']='BOUND_EXPLICIT_CALENDAR_AT_VERIFIED_REFERENCE'
-        if value['trading_day'] is not None:
-            self._filter_snapshot_for_trading_day(value)
+        target_day = value['trading_day']
+        if getattr(self, '_attribution_warning_day', None) != target_day:
+            self._attribution_warning_day = target_day
+            self._attribution_warnings = set()
+        for section, id_field in (('trades', 'trade_id'), ('orders', 'order_id')):
+            value[section], warnings = self._filter_snapshot_for_trading_day(
+                value[section], self.calendar, target_day, id_field,
+            )
+            for record_id, code, reason, missing in warnings:
+                key = (section, record_id)
+                if key not in self._attribution_warnings:
+                    self._attribution_warnings.add(key)
+                    logger.warning(
+                        'UNCONFIRMED trading day: target=%s section=%s contract=%s record_id=%s reason=%s missing=%s',
+                        target_day, section, code, record_id, reason, missing,
+                    )
         return value
 
-    def _filter_snapshot_for_trading_day(self, snapshot: dict) -> None:
-        """Drop trades and non-active orders proven to belong to another trading day."""
-        target_day = snapshot.get('trading_day')
-        if not isinstance(target_day, str) or not target_day:
-            return
-        api = getattr(self, 'api', None)
-        account = getattr(self, 'account', None)
-        raw_trades = api.get_trade(account=account) if api is not None else {}
-        raw_orders = api.get_order(account=account) if api is not None else {}
-        if not isinstance(raw_trades, dict):
-            raw_trades = {}
-        if not isinstance(raw_orders, dict):
-            raw_orders = {}
+    @staticmethod
+    def _normalize_broker_day(raw_day: object) -> str | None:
+        if not isinstance(raw_day, str):
+            return None
+        text = raw_day.strip()
+        if not text:
+            return None
+        if len(text) == 8 and text.isdigit():
+            return f'{text[:4]}-{text[4:6]}-{text[6:8]}'
+        return text
 
-        filtered_trades = []
-        for trade in snapshot.get('trades') or ():
-            code = trade.get('contract_id')
-            raw_trade = raw_trades.get(trade.get('trade_id'))
-            raw_day = getattr(raw_trade, 'trading_day', None) if raw_trade is not None else None
-            item_day = raw_day if isinstance(raw_day, str) and raw_day.strip() else None
-            attribution, _ = classify_trading_day_attribution(
-                self.calendar,
-                str(code or ''),
-                target_trading_day=target_day,
-                source_time_ns=trade.get('source_time_ns'),
-                item_trading_day=item_day,
-            )
-            if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY:
-                continue
-            filtered_trades.append(trade)
-        snapshot['trades'] = filtered_trades
-
-        filtered_orders = []
-        for order in snapshot.get('orders') or ():
-            if order.get('status') == 'ALIVE':
-                filtered_orders.append(order)
-                continue
-            raw_order = raw_orders.get(order.get('order_id'))
-            raw_day = getattr(raw_order, 'trading_day', None) if raw_order is not None else None
-            item_day = raw_day if isinstance(raw_day, str) and raw_day.strip() else None
-            stamp = getattr(raw_order, 'insert_date_time', None) if raw_order is not None else None
-            source_time_ns = str(stamp) if type(stamp) is int and stamp > 0 else None
-            if item_day is not None or source_time_ns is not None:
-                attribution, _ = classify_trading_day_attribution(
-                    self.calendar,
-                    str(order.get('contract_id') or ''),
-                    target_trading_day=target_day,
-                    source_time_ns=source_time_ns,
-                    item_trading_day=item_day,
+    @staticmethod
+    def _filter_snapshot_for_trading_day(
+        rows: list[dict], calendar, target_day: str | None, id_field: str,
+    ) -> tuple[list[dict], list[tuple[str, str, str, str]]]:
+        retained = []
+        warnings = []
+        for row in rows:
+            fact = row.copy()
+            item_day = TqKqDsvPort._normalize_broker_day(fact.pop('item_trading_day', None))
+            stamp = fact.pop('insert_date_time', None)
+            if id_field == 'trade_id':
+                stamp = fact.get('source_time_ns')
+            if target_day and (id_field == 'trade_id' or fact.get('status') == 'FINISHED'):
+                code = str(fact.get('contract_id') or '')
+                attribution, reason = classify_trading_day_attribution(
+                    calendar, code, target_trading_day=target_day, source_time_ns=stamp, item_trading_day=item_day,
                 )
                 if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY:
                     continue
-            filtered_orders.append(order)
-        snapshot['orders'] = filtered_orders
+                if attribution == ATTRIBUTION_UNCONFIRMED:
+                    missing = ','.join(field for field, field_value in (
+                        ('item_trading_day', item_day), ('source_time_ns' if id_field == 'trade_id'
+                                                        else 'insert_date_time', stamp),
+                    ) if not field_value or field_value in {'0', 'None'}) or '-'
+                    warnings.append((str(fact.get(id_field)), code, reason, missing))
+            retained.append(fact)
+        return retained, warnings
 
     def poll_updates(self,seconds=0.1):
         epoch=self.source_epoch
