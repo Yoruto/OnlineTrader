@@ -66,6 +66,8 @@ class RuntimeWorkbenchTests(unittest.TestCase):
         self.window.snapshot_published_ns = time.monotonic_ns()
 
     def _close(self):
+        self.window._runtime_shutdown_verified = True
+        self.window._closing = True
         self.window.close()
         self.app.processEvents()
 

@@ -257,6 +257,8 @@ class DispatchBoundaryTests(unittest.TestCase):
         self.adapter.api.cancel_order.assert_called_once_with(native, account=self.adapter.account)
 
     def test_local_reduction_refusal_resumes_on_fresh_quote_under_original_target(self):
+        self.state['running'] = True
+        self.state['auth_mode'] = 'TRADING'
         row = self.state['symbols'][CODE]
         pos = row['position']
         self.order().update(send_state='NATIVE_SEEN', native_id='open-native', broker_state='FILLED',

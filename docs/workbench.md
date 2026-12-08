@@ -61,6 +61,8 @@ Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Tradi
 
 ## 5. 策略参数、模板、算法配置、人工开仓与只读报表
 
+- **账号历史**：SimNow 的「同步历史结算单」在后台查询天勤交易日历和已结束交易日的官方结算单。日期均选「全部」时同步最近 5 个已结束交易日。「全量同步」覆盖最近 365 个自然日内已结束的交易日。同期委托从同账号的旧版迁移备份读取，列表标为「旧版柜台快照」，仅覆盖备份中实际记录的时段。
+
 - **交易参数面板（`TradeParametersPanel`）与草稿保护**：
   - 在「策略参数 → 监控合约」双击合约行或点击「编辑合约参数」（常用偏移 / 进阶参数）；支持热保存且无待重启配置时可点击「保存此合约」单行合并提交，保留其他本地草稿；新增/更换合约代码、批量导入或编辑待启动配置在列表核对后点击「保存参数」；
   - 全局参数组织为 5 张语义卡片，支持开关联动禁用、`需重启` 标记与底部吸顶保存/撤销栏；远端配置变化时保留本地未保存草稿并提示同步冲突警告，重启附着运行中 Runtime 时检测磁盘 `OnlineTrader-overrides.json` 并展示待生效提示；
@@ -69,4 +71,4 @@ Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Tradi
 - **33 项模板、批量导入与偏移计算**：模板应用、整批 `.xlsx`（`symbol_xlsx.py`）/ `.csv` 导入与 `OffsetCalculatorDialog` 仅生成预览值，绑定数据哈希与预览哈希，严禁直接授予交易权、覆写保护计划或以今日未完结 K 线作回退。
 - **逐笔确认人工开仓**：Standalone 工作台支持在 `DISARMED` 时逐笔确认 `MANUAL_OPEN`（展示账户、交易日、合约、方向、数量与限价，每次仅授权当前委托），并登记至本机人工来源库；缺少本机人工来源记录的历史仓位统一按**非人工持仓**参与收敛。
 - **可选算法执行面板（`AlgoExecutionPanel`）**：展示运行态加载状态与回退原因，编辑全局与合约级覆盖参数并保存至 `<runtime-root>/algo-execution.json`（仅作用于普通开仓，默认关闭），只读展示计划成交率、定向滑点与子单统计。
-- **独立只读报表与导出（`StandaloneReportsWindow`）**：以 SQLite 只读模式查询 `account-history.db` 展示资金曲线与明细表，经后台 `QThread` 导出当前表 CSV（含公式注入转义）、完整 5 表 Excel、DSV 风格单日 5 表日报 Excel 及完整 JSON（`STANDALONE_ACCOUNT_REPORT/1`）。
+- **独立只读报表与导出（`StandaloneReportsWindow`）**：「对账与报表」页首提供「盈亏报表」和「导出日报」。「显示权益曲线」只控制曲线及其筛选、导出控件。独立窗口以 SQLite 只读模式查询 `account-history.db` 展示资金曲线与明细表，经后台 `QThread` 导出当前表 CSV（含公式注入转义）、完整 5 表 Excel、DSV 风格单日 5 表日报 Excel 及完整 JSON（`STANDALONE_ACCOUNT_REPORT/1`）。

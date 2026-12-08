@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -82,7 +83,7 @@ def account_order_cells(record):
             state.get(fact.get('status'), fact.get('status')),
             None,
             f'账本观察 {record.get("observed_at_utc") or "—"}',
-            record.get('status'),
+            {'ARCHIVED_OBSERVATION': '旧版柜台快照'}.get(record.get('status'), record.get('status')),
         )
     ]
 
@@ -148,7 +149,7 @@ class AccountHistoryPanel:
         self._sync_signals.completed.connect(self._on_official_sync_complete, Qt.QueuedConnection)
         self._sync_writer = None
         self._sync_worker = None
-        self._sync_worker_key: tuple[str, str, str] | None = None
+        self._sync_worker_key: tuple[str, HistoryBinding | None, str] | None = None
         self._startup_sync_triggered: set[HistoryBinding] = set()
         self.equity_history_status = QLabel('账号历史尚未读取。')
         self.equity_history_status.setWordWrap(True)
@@ -216,7 +217,7 @@ class AccountHistoryPanel:
         trading_days = tuple(ctx.get('trading_days') or ())
         if not history_path or not account_key:
             return None, None, '历史缓存配置不完整。'
-        worker_key = (str(history_path), account_key, provider)
+        worker_key = (str(history_path), self._view_binding(), provider)
         if self._sync_worker is not None and self._sync_worker_key == worker_key:
             self._sync_worker.update_calendar(
                 current_trading_day=current_day,
@@ -248,7 +249,8 @@ class AccountHistoryPanel:
             source=source,
             trading_days_calendar=trading_days,
             current_trading_day=current_day,
-            on_complete=self._emit_sync_completed,
+            calendar_reader=ctx.get('calendar_reader'),
+            on_complete=lambda results: self._emit_sync_completed(results | {'worker_key': worker_key}),
         )
         self._sync_writer = writer
         self._sync_worker = worker
@@ -260,9 +262,15 @@ class AccountHistoryPanel:
             self._sync_signals.completed.emit(results)
 
     def _on_official_sync_complete(self, results: object) -> None:
-        if self._is_closing():
+        if (self._is_closing() or not isinstance(results, dict) or self._sync_worker_key is None
+                or results.get('worker_key') != self._sync_worker_key
+                or self._sync_worker_key[1] != self._view_binding()):
             return
-        if isinstance(results, dict) and results.get('write_failed'):
+        if results.get('error') and not results.get('days'):
+            self.account_history_error = str(results['error'])
+            self._render_account_history()
+            return
+        if results.get('write_failed'):
             days = results.get('days') if isinstance(results.get('days'), dict) else {}
             failed_days_by_cat: dict[str, list[str]] = {}
             reason_by_cat: dict[str, str] = {}
@@ -343,20 +351,22 @@ class AccountHistoryPanel:
 
     def build_orders(self, layout: QVBoxLayout) -> None:
         self.account_history_status = QLabel('账号历史尚未读取。')
-        self.account_history_status.setWordWrap(True)
+        self.account_history_status.setTextFormat(Qt.PlainText)
+        self.account_history_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.account_order_from = QComboBox()
         self.account_order_to = QComboBox()
         for box in (self.account_order_from, self.account_order_to):
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(10)
             box.addItem('全部')
             box.currentTextChanged.connect(self._render_account_history_tables)
         layout.addLayout(
             row(
-                self.account_history_status,
                 QLabel('起'),
                 self.account_order_from,
                 QLabel('止'),
                 self.account_order_to,
-                button('刷新账号历史', lambda: self.request_account_history(force=True)),
+                button('刷新', lambda: self.request_account_history(force=True)),
                 button(
                     '导出委托历史',
                     lambda: self.export_account_history_table(
@@ -370,16 +380,21 @@ class AccountHistoryPanel:
                 ),
             )
         )
+        layout.addWidget(self.account_history_status)
         self.account_history_orders = table(ACCOUNT_ORDER_HEADERS)
         self.account_history_orders.setObjectName('dashboardGrid')
+        self.account_history_orders.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         layout.addWidget(self.account_history_orders)
 
     def build_trades(self, layout: QVBoxLayout) -> None:
         self.account_trade_history_status = QLabel('账号历史尚未读取。')
-        self.account_trade_history_status.setWordWrap(True)
+        self.account_trade_history_status.setTextFormat(Qt.PlainText)
+        self.account_trade_history_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.account_trade_from = QComboBox()
         self.account_trade_to = QComboBox()
         for box in (self.account_trade_from, self.account_trade_to):
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(10)
             box.addItem('全部')
             box.currentTextChanged.connect(self._render_account_history_tables)
         self.sync_schedule_enabled = QCheckBox('定时同步')
@@ -400,14 +415,13 @@ class AccountHistoryPanel:
         self.sync_schedule_time.editingFinished.connect(self._save_sync_schedule)
         layout.addLayout(
             row(
-                self.account_trade_history_status,
                 QLabel('起'),
                 self.account_trade_from,
                 QLabel('止'),
                 self.account_trade_to,
                 button('同步历史结算单', lambda: self.sync_official_history(full=False)),
                 button('全量同步', lambda: self.sync_official_history(full=True)),
-                button('刷新账号历史', lambda: self.request_account_history(force=True)),
+                button('刷新', lambda: self.request_account_history(force=True)),
                 button(
                     '导出成交历史',
                     lambda: self.export_account_history_table(
@@ -424,8 +438,10 @@ class AccountHistoryPanel:
                 self.auto_startup_sync_enabled,
             )
         )
+        layout.addWidget(self.account_trade_history_status)
         self.account_history_trades = table(ACCOUNT_TRADE_HEADERS)
         self.account_history_trades.setObjectName('dashboardGrid')
+        self.account_history_trades.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         layout.addWidget(self.account_history_trades)
 
     def _save_sync_schedule(self):
@@ -479,7 +495,7 @@ class AccountHistoryPanel:
                 current_trading_day=current_day,
                 trading_days_calendar=trading_days,
             )
-            label = '全量历史结算单'
+            label = '最近一年历史结算单'
         else:
             start = self.account_trade_from.currentText() if getattr(self, 'account_trade_from', None) else '全部'
             end = self.account_trade_to.currentText() if getattr(self, 'account_trade_to', None) else '全部'
@@ -528,6 +544,7 @@ class AccountHistoryPanel:
             return
         same_binding = self.account_history_binding == binding
         if self.account_history_pending and same_binding:
+            self._refresh_needed |= force
             return
         if (
             not (force or self._refresh_needed)
@@ -629,30 +646,40 @@ class AccountHistoryPanel:
         self.account_history_error = response.get('code') or 'E_RUNTIME_QUERY'
         self._render_account_history()
 
-    def _set_account_history_status(self, text):
+    def _set_account_history_status(self, text, *, details=None, order_status=None):
         for name in ('account_history_status', 'account_trade_history_status', 'equity_history_status'):
             label = getattr(self, name, None)
             if label is not None:
-                label.setText(text)
+                label.setText(order_status if name == 'account_history_status' and order_status is not None else text)
+                label.setToolTip(details if details is not None else text)
 
     def _render_account_history(self):
+        if self._refresh_needed and not self.account_history_pending:
+            self._deferred_startup_binding = self.account_history_binding
+            self._startup_refresh_timer.start()
         coverage = self.account_history_coverage
         complete = sum(item.get('status') in {'COMPLETE', 'OBSERVED_PARTIAL'} for item in coverage)
         partial = sum(item.get('status') in {'PARTIAL', 'OBSERVED_INCOMPLETE'} for item in coverage)
         failed = sum(item.get('status') == 'FAILED' for item in coverage)
         missing = sum(item.get('status') == 'NOT_OBSERVED' for item in coverage)
-        status = (
+        details = (
             f'官方历史结算覆盖：完整 {complete} 日，部分/失败 {partial + failed} 日，未同步 {missing} 日。'
-            '当日资金/持仓/委托/成交仅由实时柜台视图展示。'
         )
         sync_summary = self._format_sync_status_summary()
         if sync_summary:
-            status = status + ' ' + sync_summary
+            details += '\n' + sync_summary
+        status = f"已读取成交 {len(self.account_history_records['trades'])} 笔"
+        if partial or failed:
+            status += f' · {partial + failed} 日同步不完整'
+        order_status = f"旧版柜台快照 · 委托 {len(self.account_history_records['orders'])} 笔"
         if self.account_history_pending:
-            status = '正在读取账号历史；保留上次可信结果。 ' + status
+            status = '正在读取历史…'
+            order_status = status
         if self.account_history_error:
-            status = f'账号历史本次更新失败 · {self.account_history_error}；保留上次可信结果。 ' + status
-        self._set_account_history_status(status)
+            status = '历史更新失败 · 已保留上次结果'
+            order_status = status
+            details = f'{self.account_history_error}\n{details}'
+        self._set_account_history_status(status, details=details, order_status=order_status)
         order_days = sorted(
             {
                 item.get('trading_day')

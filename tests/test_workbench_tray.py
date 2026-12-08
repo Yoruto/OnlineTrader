@@ -117,6 +117,8 @@ class WorkbenchTrayTests(unittest.TestCase):
 
     def test_runtime_exit_stops_flat_runtime_and_closes(self):
         with (patch('online_trader.desktop.workbench.workbench_preferences', return_value=self.settings),
+              patch('online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.start'),
+              patch('online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.close'),
               patch('online_trader.desktop.tray.QSystemTrayIcon') as tray,
               patch('online_trader.runtime.shutdown.inspect_runtime_for_exit', return_value=(
                   {'cycles': [], 'orders': [], 'external_positions': [], 'connection': {}}, 4242, None)),
@@ -141,6 +143,8 @@ class WorkbenchTrayTests(unittest.TestCase):
             'connection': {'recovery_required': False, 'clock_fault': False},
         }
         with (patch('online_trader.desktop.workbench.workbench_preferences', return_value=self.settings),
+              patch('online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.start'),
+              patch('online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.close'),
               patch('online_trader.desktop.tray.QSystemTrayIcon') as tray,
               patch('online_trader.runtime.shutdown.inspect_runtime_for_exit', return_value=(dirty_view, 4242, None)),
               patch('online_trader.runtime.shutdown.shutdown_runtime_and_wait') as stop_call,
@@ -166,6 +170,8 @@ class WorkbenchTrayTests(unittest.TestCase):
     def test_runtime_exit_stays_open_when_shutdown_fails(self):
         flat_view = {'cycles': [], 'orders': [], 'external_positions': [], 'connection': {}}
         with (patch('online_trader.desktop.workbench.workbench_preferences', return_value=self.settings),
+              patch('online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.start'),
+              patch('online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.close'),
               patch('online_trader.desktop.tray.QSystemTrayIcon') as tray,
               patch('online_trader.runtime.shutdown.inspect_runtime_for_exit', return_value=(flat_view, 4242, None)),
               patch('online_trader.runtime.shutdown.shutdown_runtime_and_wait',

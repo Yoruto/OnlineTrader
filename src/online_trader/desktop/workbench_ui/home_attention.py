@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TypedDict
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
 
 from online_trader.desktop.workbench_ui.account_settings import yuan
 from online_trader.desktop.workbench_ui.market_status import ProjectionRecord
@@ -351,6 +351,7 @@ class HomeAttentionPanel:
                 funds.addWidget(divider)
             value = QLabel(f'{caption}   —', objectName='fundMetric')
             value.setAlignment(Qt.AlignCenter)
+            value.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             funds.addWidget(value, 1)
             self.dashboard_money[key] = value, caption
         self.home_attention = QFrame(objectName='homeAttention')
@@ -359,7 +360,7 @@ class HomeAttentionPanel:
         attention.setSpacing(6)
         self.home_pending = QLabel(objectName='homePending')
         self.home_pending.setTextFormat(Qt.PlainText)
-        self.home_pending.setWordWrap(True)
+        self.home_pending.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         attention.addWidget(self.home_pending, 1)
         self.home_reconcile_button = QPushButton('重新核对')
         self.home_reconcile_button.setObjectName('homeAttentionAction')
@@ -370,6 +371,10 @@ class HomeAttentionPanel:
         self.home_detail_button.setObjectName('homeAttentionAction')
         self.home_detail_button.clicked.connect(self._open_detail)
         attention.addWidget(self.home_detail_button)
+        policy = self.home_attention.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.home_attention.setSizePolicy(policy)
+        self.home_attention.setFixedHeight(self.home_reconcile_button.sizeHint().height() + 4)
         self._home_detail_target = None
         layout.addWidget(self.home_attention)
 
@@ -389,7 +394,9 @@ class HomeAttentionPanel:
     ) -> None:
         for key, (value, caption) in self.dashboard_money.items():
             amount = funds.get(key)
-            value.setText(f'{caption}   {yuan(amount)}')
+            text = f'{caption}   {yuan(amount)}'
+            value.setText(text)
+            value.setToolTip(text)
             for name, enabled in (
                 ('gain', bool(amount and amount.startswith('+'))),
                 ('loss', bool(amount and amount.startswith('-'))),
@@ -404,9 +411,9 @@ class HomeAttentionPanel:
             items = attention['items']
             text = attention['title']
             if items:
-                text += '  ·  ' + '；'.join(items[:2])
-                if len(items) > 2:
-                    text += f'；另有 {len(items) - 2} 项'
+                text += ' · ' + items[0]
+                if len(items) > 1:
+                    text += f' · 另 {len(items) - 1} 项'
             self.home_pending.setText(text)
             self.home_pending.setToolTip('\n'.join([attention['title'], *items]))
             self.home_pending.show()

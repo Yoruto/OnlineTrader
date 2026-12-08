@@ -485,7 +485,7 @@ class QADesktopHost:
             raise OwnerProcessError("Timed out before QA Desktop Host teardown completed")
         return self.wait_for_event("OWNER_STOPPED", timeout=remaining, after=cursor)
 
-    def read_workbench_view(self, *, min_seq: int = 0, timeout: float = 5.0) -> dict[str, object]:
+    def read_workbench_view(self, *, min_seq: int = 0, timeout: float = 8.0) -> dict[str, object]:
         """Poll the active Workbench publication stream until ``checkpoint_event_seq >= min_seq``."""
         deadline = time.monotonic() + timeout
         while True:

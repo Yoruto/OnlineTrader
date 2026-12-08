@@ -655,6 +655,52 @@ def read_history_sync_days(path, account_key, *, from_day: str | None = None, to
         raise TraderError('E_STORAGE', 'Cannot read the broker history sync status') from None
 
 
+def _read_archived_orders(
+    target: Path, account_key: str, from_day: str, to_day: str, contract: str | None,
+) -> list[dict]:
+    """Read the latest saved state per order from the existing v1 migration backup."""
+    backups = sorted(target.parent.glob(f'{target.name}.pre-v2-*.bak'), reverse=True)
+    backups.append(target.with_name(f'{target.name}.pre-v2.bak'))
+    backup = next((path for path in backups if path.is_file()), None)
+    if backup is None:
+        return []
+    with closing(_open_readonly(backup)) as db:
+        scope = db.execute('SELECT schema_version, account_key FROM broker_history_scope').fetchall()
+        if len(scope) != 1 or tuple(scope[0]) != (SCHEMA_V1, account_key):
+            raise TraderError('E_SCOPE', 'Order archive does not belong to the selected account')
+        if 'broker_snapshots' not in _existing_tables(db):
+            return []
+        latest = {}
+        for row in db.execute(
+            """SELECT trading_day, gateway_identity, source_epoch, snapshot_seq, observed_at_utc,
+                      json_extract(payload_json, '$.orders') AS orders
+               FROM broker_snapshots
+               WHERE complete = 1 AND trading_day BETWEEN ? AND ?
+               ORDER BY snapshot_seq""",
+            (from_day, to_day),
+        ):
+            if row['orders'] is None:
+                continue
+            for order in _loads_cached_section(row['orders'], list):
+                if not isinstance(order, dict) or not isinstance(order.get('order_id'), str) or not order['order_id']:
+                    continue
+                if contract is not None and order.get('contract_id') != contract:
+                    continue
+                order_id = order['order_id']
+                order_key = (row['trading_day'], row['gateway_identity'], order_id)
+                event_seq = str(row['snapshot_seq'])
+                previous = latest.get(order_key)
+                latest[order_key] = {
+                    'trading_day': row['trading_day'], 'gateway_identity': row['gateway_identity'],
+                    'source_epoch': row['source_epoch'], 'trading_day_basis': 'BROKER_OBSERVATION_DAY',
+                    'record_id': order_id, 'event_type': 'BROKER_ACCOUNT_SNAPSHOT', 'event_seq': event_seq,
+                    'first_event_seq': previous['first_event_seq'] if previous is not None else event_seq,
+                    'observed_at_utc': row['observed_at_utc'], 'status': 'ARCHIVED_OBSERVATION',
+                    'fact': {field: order.get(field) for field in _FIELDS['orders']},
+                }
+        return [latest[key] for key in sorted(latest)]
+
+
 def read_account_days(path, account_key, *, from_day, to_day, section='coverage', contract=None, cursor=None, limit=50):
     first, last = _day(from_day), _day(to_day)
     if (not 0 <= (last - first).days < 366 or section not in SECTIONS
@@ -748,8 +794,9 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
                         'observed_at_utc': row['observed_at_utc'], 'status': 'SYNCED',
                         'fact': {f: material.get(f) for f in _FIELDS['positions']},
                     }
-            # Historical orders are intentionally not fabricated from intraday snapshots.
             records = [selected[key] for key in sorted(selected)]
+        if section == 'orders':
+            records = _read_archived_orders(target, account_key, from_day, to_day, contract)
     except sqlite3.Error:
         raise TraderError('E_STORAGE', 'Cannot read the broker history cache') from None
     coverage = []

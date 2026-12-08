@@ -122,7 +122,11 @@ class StaleSnapshotRecheckTests(unittest.TestCase):
             patch('online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.close'),
         ):
             window = WorkbenchWindow('Continuity.Tier.Test', runtime_view=True)
-            self.addCleanup(window.close)
+            self.addCleanup(lambda: (
+                setattr(window, '_closing', True),
+                setattr(window, '_runtime_shutdown_verified', True),
+                window.close(),
+            ))
             window.snapshot_published_ns = None
             self.assertEqual(window.snapshot_age_tier(), ('UNKNOWN_BACKEND', None))
 

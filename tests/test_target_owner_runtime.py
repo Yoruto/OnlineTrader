@@ -800,6 +800,206 @@ class TargetOwnerRuntimeTests(unittest.TestCase):
             self.assertEqual(stopped['event_type'], 'OWNER_STOPPED')
             self.assertTrue(stopped['ledger_removed'])
 
+    def test_not_started_explicit_manual_close_close_all_and_flatten_then_stop_with_fake_broker(self):
+        from qa.target_owner.fake_broker import FakeBroker
+
+        def _drive_round(runtime, broker, seq, *, price=1050, facts=(), day_low=None, day_high=None):
+            pos_qty = broker.positions_for(CONTRACT)['long_qty']
+            f = frame(seq, owned=pos_qty, price=price, facts=facts)
+            if day_low is not None:
+                f['market'][0]['ticks'][0]['day_low'] = str(day_low)
+            if day_high is not None:
+                f['market'][0]['ticks'][0]['day_high'] = str(day_high)
+            sent_before = len(runtime.adapter.orders)
+            runtime.submit(f)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                snap = runtime.call_owner(lambda owner: owner.snapshot())
+                if int(snap.get('sequence') or 0) >= seq:
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail(f'round {seq} did not apply within 5s')
+            new_orders = runtime.adapter.orders[sent_before:]
+            for req in new_orders:
+                broker.observe_adapter_event({
+                    'event_type': 'OUTBOUND_SEND',
+                    'adapter_result': 'RETURNED',
+                    'request': req,
+                })
+            return new_orders
+
+        def _seed_not_started_proved(runtime, broker, *, pos_id, qty):
+            broker.seed_external_position(CONTRACT, long_today=qty)
+            runtime.call_owner(lambda owner: owner.session._state['symbols'][CONTRACT].__setitem__('position', {
+                'id': pos_id,
+                'target_id': 'tgt-' + pos_id,
+                'target_revision': 1,
+                'target_reason': 'STARTUP_PLAN_B_PROVED',
+                'target_fact_sequence': 0,
+                'contract_id': CONTRACT,
+                'direction': 'LONG',
+                'quantity': qty,
+                'owned': qty,
+                'entry_filled': qty,
+                'legacy_owned': qty,
+                'entry_notional': str(qty * 1060),
+                'theory': '1060',
+                'cap': '1065',
+                'stop': '50',
+                'profit': '100',
+                'mode': 'ACTIVE',
+                'order_ms': '1000',
+                'submitted_at': '1000',
+                'context_at': '1000',
+                'children': [],
+                'entry_stopped': True,
+                'preserve_open_on_stop': False,
+                'entry_slip_checked': True,
+                'inferred_from_startup': False,
+                'awaiting_start_arm': True,
+                'activated_in_boot': False,
+                'peak': '0',
+                'protected': False,
+                'half_stage': 0,
+                'exit_target': None,
+                'open_day': DAY,
+                'fills': [],
+                'entry_kind': 'STARTUP_PLAN_B_PROVED',
+                'multiplier': '1',
+            }))
+
+        # Part 1: Synchronized NOT_STARTED -> zero auto orders -> MANUAL_CLOSE (2) -> MANUAL_CLOSE_ALL (3)
+        account_key = self.runtime.call_owner(lambda owner: owner.account_key)
+        broker = FakeBroker(
+            account_key=account_key,
+            contract=CONTRACT,
+            trading_day=DAY,
+            trace_path=Path(self.temp.name) / 'broker-1.jsonl',
+        )
+        # Round 1: Synchronize flat baseline in NOT_STARTED, then seed proved 5-lot position.
+        self.assertEqual(_drive_round(self.runtime, broker, 1, price=1060), [])
+        _seed_not_started_proved(self.runtime, broker, pos_id='pos-not-started-1', qty=5)
+
+        # Round 2: Synchronized & NOT_STARTED at entry trigger price=1060 -> proved cycle, zero auto open/close/cancel.
+        r1_orders = _drive_round(self.runtime, broker, 2, price=1060, day_low='1055', day_high='1065')
+        self.assertEqual(r1_orders, [])
+        self.assertEqual(self.runtime.adapter.cancellations, [])
+        view1 = self.wait_view(lambda v: v['connection']['synchronized'] and len(v['cycles']) == 1)
+        self.assertEqual(view1['entry_authority'], 'DISARMED')
+        self.assertEqual(self.runtime.call_owner(lambda o: o.snapshot()['auth_mode']), 'NOT_STARTED')
+        cycle_id = view1['cycles'][0]['position_cycle_id']
+        rev1 = view1['cycles'][0]['plan_revision']
+
+        # Explicit single MANUAL_CLOSE of 2 lots while NOT_STARTED.
+        rec_single = self.client.command(
+            'MANUAL_CLOSE',
+            {'scope_type': 'CYCLE', 'scope_ids': [cycle_id]},
+            {
+                'position_cycle_id': cycle_id,
+                'quantity': 2,
+                'execution_policy_id': 'target-execution-current-boot',
+                'external_takeover_id': None,
+                'expected_target_revision': rev1,
+            },
+            expected_config_revision='1',
+        )
+        self.assertEqual(rec_single['status'], 'SUCCEEDED')
+        r2_orders = _drive_round(self.runtime, broker, 3, price=1060, day_low='1055', day_high='1065')
+        self.assertEqual(len(r2_orders), 1)
+        self.assertEqual(r2_orders[0]['native_offset'], 'CLOSE')
+        self.assertEqual(r2_orders[0]['direction'], 'SELL')
+        self.assertEqual(r2_orders[0]['quantity'], 2)
+        c1 = r2_orders[0]['child_order_id']
+        f_acc1 = broker.accept_order(c1)
+        f_ord1, f_trd1 = broker.fill(c1, 2, '1060')
+
+        # Round 4: Fill settled; remaining 3 lots stay in NOT_STARTED with zero auto orders.
+        r3_orders = _drive_round(
+            self.runtime, broker, 4, price=1060, day_low='1055', day_high='1065',
+            facts=[f_acc1, f_ord1, f_trd1],
+        )
+        self.assertEqual(r3_orders, [])
+        self.assertEqual(broker.positions_for(CONTRACT)['long_qty'], 3)
+        self.assertEqual(self.runtime.call_owner(lambda o: o.snapshot()['auth_mode']), 'NOT_STARTED')
+        view3 = self.wait_view(lambda v: len(v['cycles']) == 1 and v['cycles'][0]['remaining_quantity'] == 3)
+        rev3 = view3['cycles'][0]['plan_revision']
+
+        # Explicit MANUAL_CLOSE_ALL for remaining 3 lots while NOT_STARTED.
+        rec_all = self.client.command(
+            'MANUAL_CLOSE_ALL',
+            {'scope_type': 'ACCOUNT', 'scope_ids': []},
+            {
+                'execution_policy_id': 'target-execution-current-boot',
+                'price_mode': '对手价',
+                'positions': {cycle_id: 3},
+                'expected_target_revisions': {cycle_id: rev3},
+            },
+            expected_config_revision='1',
+        )
+        self.assertEqual(rec_all['status'], 'SUCCEEDED')
+        r4_orders = _drive_round(self.runtime, broker, 5, price=1060, day_low='1055', day_high='1065')
+        self.assertEqual(len(r4_orders), 1)
+        self.assertEqual(r4_orders[0]['native_offset'], 'CLOSE')
+        self.assertEqual(r4_orders[0]['direction'], 'SELL')
+        self.assertEqual(r4_orders[0]['quantity'], 3)
+        c2 = r4_orders[0]['child_order_id']
+        f_acc2 = broker.accept_order(c2)
+        f_ord2, f_trd2 = broker.fill(c2, 3, '1060')
+        r5_orders = _drive_round(
+            self.runtime, broker, 6, price=1060, day_low='1055', day_high='1065',
+            facts=[f_acc2, f_ord2, f_trd2],
+        )
+        self.assertEqual(r5_orders, [])
+        self.assertEqual(broker.positions_for(CONTRACT)['long_qty'], 0)
+        self.assertEqual(self.runtime.call_owner(lambda o: o.snapshot()['auth_mode']), 'NOT_STARTED')
+        self.wait_view(
+            lambda v: v['cycles'] == []
+            and v['current_responsibility']['active_orders'] == 0
+            and all(o['terminal_confirmed'] for o in v['orders']),
+        )
+
+        # Part 2: Fresh synchronized NOT_STARTED runtime with 4 lots -> FLATTEN_THEN_STOP flattens & exits cleanly.
+        with tempfile.TemporaryDirectory() as tmp2:
+            rt2 = OfflineTargetRuntime(Path(tmp2) / 'runtime-flatten').start()
+            self.addCleanup(rt2.close)
+            client2 = StatusClient(rt2.pipe, timeout=5)
+            acct2 = rt2.call_owner(lambda owner: owner.account_key)
+            broker2 = FakeBroker(
+                account_key=acct2,
+                contract=CONTRACT,
+                trading_day=DAY,
+                trace_path=Path(tmp2) / 'broker-2.jsonl',
+            )
+            self.assertEqual(_drive_round(rt2, broker2, 1, price=1060, day_low='1055', day_high='1065'), [])
+            _seed_not_started_proved(rt2, broker2, pos_id='pos-not-started-2', qty=4)
+            self.assertEqual(_drive_round(rt2, broker2, 2, price=1060, day_low='1055', day_high='1065'), [])
+            self.assertEqual(rt2.adapter.cancellations, [])
+            self.assertEqual(rt2.call_owner(lambda o: o.snapshot()['auth_mode']), 'NOT_STARTED')
+
+            rec_flat = client2.command(
+                'FLATTEN_THEN_STOP',
+                {'scope_type': 'ACCOUNT', 'scope_ids': []},
+                {'execution_policy_id': 'target-execution-current-boot'},
+                expected_config_revision='1',
+            )
+            self.assertEqual(rec_flat['status'], 'SUCCEEDED')
+            flat_orders = _drive_round(rt2, broker2, 3, price=1060, day_low='1055', day_high='1065')
+            self.assertEqual(len(flat_orders), 1)
+            self.assertEqual(flat_orders[0]['native_offset'], 'CLOSE')
+            self.assertEqual(flat_orders[0]['direction'], 'SELL')
+            self.assertEqual(flat_orders[0]['quantity'], 4)
+            c3 = flat_orders[0]['child_order_id']
+            f_acc3 = broker2.accept_order(c3)
+            f_ord3, f_trd3 = broker2.fill(c3, 4, '1060')
+
+            # Deliver terminal fill to rt2 so FLATTEN_THEN_STOP completes and Owner exits.
+            f3 = frame(4, owned=0, price=1060, facts=[f_acc3, f_ord3, f_trd3])
+            rt2.submit(f3)
+            rt2.thread.join(5)
+            self.assertFalse(rt2.thread.is_alive())
+            self.assertEqual(broker2.positions_for(CONTRACT)['long_qty'], 0)
+
 
 class TargetOwnerExecutionReliabilityTests(unittest.TestCase):
     """Cross-platform tests for SDK pre-queue refusals, negative reconciliation, exit retry tiers, and diagnostics."""
@@ -811,6 +1011,8 @@ class TargetOwnerExecutionReliabilityTests(unittest.TestCase):
         scope = {'account_key': 'DEV:reliability', 'provider': 'OFFLINE',
                  'trading_day': DAY, 'configuration_id': 'profile-1'}
         state = initial_state(DAY, [CONTRACT])
+        state['running'] = True
+        state['auth_mode'] = 'TRADING'
         journal = Journal(path, scope, state)
         self.addCleanup(journal.close)
         adapter = DsvSdkAdapter.__new__(DsvSdkAdapter)
@@ -1321,6 +1523,8 @@ class TargetOwnerWorkbenchProjectionTests(unittest.TestCase):
         scope = {'account_key': 'DEV:proj-test', 'provider': 'OFFLINE',
                  'trading_day': DAY, 'configuration_id': prof.content_hash}
         state = initial_state(DAY, [CONTRACT])
+        state['running'] = True
+        state['auth_mode'] = 'TRADING'
         journal = Journal(Path(temp.name) / 'facts.db', scope, state)
         self.addCleanup(journal.close)
         controller = ExplicitOrderController(scope, journal, adapter)

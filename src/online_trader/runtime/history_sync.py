@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
-from datetime import date
+from datetime import date, timedelta
 import json
 from pathlib import Path
 import threading
@@ -22,7 +22,6 @@ from online_trader.gateway.ctp_settlement import (
     SIMNOW_BROKER_ID,
     SIMNOW_TRADE_FRONTS,
     fetch_simnow_settlements_subprocess,
-    probe_ctp_td_binding,
 )
 from online_trader.runtime.account_cache import (
     HISTORY_SYNC_CATEGORIES,
@@ -123,13 +122,6 @@ class SimNowCtpHistorySource:
                 day: {cat: ('UNAVAILABLE', [], reason) for cat in HISTORY_SYNC_CATEGORIES}
                 for day in query_days
             }
-        if self._fetcher is None and not probe_ctp_td_binding()[0]:
-            reason = '当前运行环境未安装 openctp_ctp.tdapi，无法查询 SimNow CTP 结算单。'
-            return {
-                day: {cat: ('UNAVAILABLE', [], reason) for cat in HISTORY_SYNC_CATEGORIES}
-                for day in query_days
-            }
-
         user_id, password = self._resolve_simnow_auth()
         fetcher = self._fetcher if self._fetcher is not None else fetch_simnow_settlements_subprocess
         response = fetcher(
@@ -311,6 +303,7 @@ class AccountHistorySyncWorker:
         source: AccountHistorySource | None = None,
         trading_days_calendar: Sequence[str] | None = None,
         current_trading_day: str | None = None,
+        calendar_reader: Callable[[date, date], Sequence[str]] | None = None,
         batch_size: int = 31,
         write_timeout: float = 10.0,
         on_complete: Callable[[dict[str, Any]], None] | None = None,
@@ -323,6 +316,7 @@ class AccountHistorySyncWorker:
         )
         self._trading_days_calendar: tuple[str, ...] = tuple(trading_days_calendar) if trading_days_calendar else ()
         self._current_trading_day: str | None = current_trading_day
+        self._calendar_reader = calendar_reader
         self._batch_size = max(1, int(getattr(self._source, 'max_days_per_sync', batch_size)))
         self._write_timeout = max(0.1, float(write_timeout))
         self._on_complete = on_complete
@@ -371,6 +365,11 @@ class AccountHistorySyncWorker:
         count: int = 5,
     ) -> tuple[bool, str | None]:
         self.update_calendar(current_trading_day=trading_day, trading_days_calendar=trading_days_calendar)
+        if self._calendar_reader is not None:
+            if count <= 0:
+                return False, '没有可同步的已结束交易日。'
+            end = date.fromisoformat(trading_day) - timedelta(days=1)
+            return self._start_calendar_sync('STARTUP_5D', end - timedelta(days=30), end, count=count)
         day_range = compute_recent_trading_days(trading_day, trading_days_calendar, count=count)
         if day_range is None:
             reason = '权威交易日历尚未覆盖最近已结束交易日（T-1 及以前），已跳过自动历史回溯（不使用自然日或周一至周五推算）。'
@@ -398,6 +397,8 @@ class AccountHistorySyncWorker:
         if first > last:
             raise TraderError('E_SCHEMA', '开始交易日不能晚于结束交易日')
         cur, cal = self._effective_calendar(current_trading_day, trading_days_calendar)
+        if self._calendar_reader is not None and cur is not None:
+            return self._start_calendar_sync('RANGE', first, min(last, date.fromisoformat(cur) - timedelta(days=1)))
         if not cal:
             return False, '缺少完整权威交易日历，无法确定已结束历史交易日（不使用周一至周五推算）。'
         days = resolve_ended_trading_days(
@@ -417,6 +418,9 @@ class AccountHistorySyncWorker:
         trading_days_calendar: Sequence[str] | None = None,
     ) -> tuple[bool, str | None]:
         cur, cal = self._effective_calendar(current_trading_day, trading_days_calendar)
+        if self._calendar_reader is not None and cur is not None:
+            current = date.fromisoformat(cur)
+            return self._start_calendar_sync('FULL', current - timedelta(days=365), current - timedelta(days=1))
         if not cal:
             return False, '缺少完整权威交易日历，无法执行全量历史结算单同步。'
         days = resolve_ended_trading_days(
@@ -427,8 +431,24 @@ class AccountHistorySyncWorker:
             return False, '权威交易日历中暂无可同步的已结束历史交易日。'
         return self._start(mode='FULL', days=days)
 
-    def _start(self, *, mode: str, days: list[str]) -> tuple[bool, str | None]:
-        if not days:
+    def _start_calendar_sync(
+        self, mode: str, first: date, last: date, *, count: int | None = None,
+    ) -> tuple[bool, str | None]:
+        if first > last:
+            return False, '所选区间内没有已结束的历史交易日。'
+        reader = self._calendar_reader
+        assert reader is not None
+
+        def read_days() -> list[str]:
+            days = sorted(set(reader(first, last)))
+            return days[-count:] if count is not None else days
+
+        return self._start(mode=mode, days=[], read_days=read_days)
+
+    def _start(
+        self, *, mode: str, days: list[str], read_days: Callable[[], list[str]] | None = None,
+    ) -> tuple[bool, str | None]:
+        if not days and read_days is None:
             return False, '没有可同步的已结束历史交易日。'
         with self._lock:
             if self._closed:
@@ -438,7 +458,7 @@ class AccountHistorySyncWorker:
             self._running = True
             worker = threading.Thread(
                 target=self._run,
-                kwargs={'mode': mode, 'days': list(days)},
+                kwargs={'mode': mode, 'days': list(days), 'read_days': read_days},
                 name='account-history-sync',
                 daemon=True,
             )
@@ -446,10 +466,20 @@ class AccountHistorySyncWorker:
         worker.start()
         return True, None
 
-    def _run(self, *, mode: str, days: list[str]) -> None:
+    def _run(self, *, mode: str, days: list[str], read_days: Callable[[], list[str]] | None = None) -> None:
         day_results: dict[str, dict[str, dict[str, Any]]] = {}
         write_failures: list[str] = []
+        calendar_error = None
         try:
+            if read_days is not None:
+                try:
+                    days = read_days()
+                except Exception as error:
+                    calendar_error = f'读取权威交易日历失败（{getattr(error, "code", type(error).__name__)}）。'
+                    return
+                if not days:
+                    calendar_error = '所选区间内没有已结束的历史交易日。'
+                    return
             for start in range(0, len(days), self._batch_size):
                 if self._closed:
                     break
@@ -538,8 +568,10 @@ class AccountHistorySyncWorker:
                 for per_cat in day_results.values()
                 for item in per_cat.values()
             }
-            if write_failures or (all_statuses and all_statuses == {'FAILED'}):
+            if calendar_error or write_failures or all_statuses == {'FAILED'}:
                 overall_status = 'FAILED'
+            elif all_statuses == {'UNAVAILABLE'}:
+                overall_status = 'UNAVAILABLE'
             elif 'FAILED' in all_statuses:
                 overall_status = 'PARTIAL'
             else:
@@ -549,9 +581,9 @@ class AccountHistorySyncWorker:
                     'mode': mode,
                     'status': overall_status,
                     'write_failed': bool(write_failures),
-                    'error': write_failures[-1] if write_failures else None,
-                    'from_day': days[0],
-                    'to_day': days[-1],
+                    'error': write_failures[-1] if write_failures else calendar_error,
+                    'from_day': days[0] if days else None,
+                    'to_day': days[-1] if days else None,
                     'days': day_results,
                 }
                 self._running = False

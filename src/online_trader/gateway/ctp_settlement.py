@@ -132,26 +132,26 @@ _FUNDS_OUTPUT_KEYS: tuple[str, ...] = (
 
 
 def probe_ctp_td_binding() -> tuple[bool, str | None]:
-    """Check whether ``openctp_ctp.tdapi`` is importable without loading native DLLs."""
+    """Resolve the module behind OpenCTP's exported trader API."""
     try:
-        spec = importlib.util.find_spec('openctp_ctp.tdapi')
+        spec = importlib.util.find_spec('openctp_ctp.thosttraderapi')
     except (ImportError, ValueError, ModuleNotFoundError):
         spec = None
     if spec is not None:
-        return True, 'openctp_ctp.tdapi'
+        return True, spec.name
     return False, None
 
 
 def resolve_ctp_settlement_worker_command(python_executable: str | None = None) -> list[str]:
     """Build the read-only CTP settlement worker command for source and frozen EXE builds."""
     if python_executable is not None:
-        return [python_executable, '-m', 'online_trader.gateway.ctp_settlement']
+        return [python_executable, '-X', 'utf8', '-m', 'online_trader.gateway.ctp_settlement']
     if getattr(sys, 'frozen', False):
         exe = Path(sys.executable).resolve()
         cli_candidate = exe.with_name('OnlineTraderCLI.exe')
         launcher = cli_candidate if cli_candidate.is_file() else exe
         return [str(launcher), '--ctp-settlement-worker']
-    return [sys.executable, '-m', 'online_trader.gateway.ctp_settlement']
+    return [sys.executable, '-X', 'utf8', '-m', 'online_trader.gateway.ctp_settlement']
 
 
 def _schedule_exit_watchdog(timeout_seconds: float = 0.5) -> threading.Timer:
@@ -771,7 +771,7 @@ def _query_one_front(
             auth_req.UserID = user_id
             auth_req.AppID = app_id
             auth_req.AuthCode = auth_code
-            auth_req.UserProductInfo = 'OnlineTraderHistory'
+            auth_req.UserProductInfo = 'OnlineTrad'
             ret = int(api.ReqAuthenticate(auth_req, req_id))
             if ret != 0:
                 return {'ok': False, 'stage': 'AUTH', 'error': f'CTP ReqAuthenticate 返回错误码 {ret}'}
@@ -785,7 +785,7 @@ def _query_one_front(
             login_req.BrokerID = broker_id
             login_req.UserID = user_id
             login_req.Password = password
-            login_req.UserProductInfo = 'OnlineTraderHistory'
+            login_req.UserProductInfo = 'OnlineTrad'
             ret = int(api.ReqUserLogin(login_req, req_id))
             if ret != 0:
                 return {'ok': False, 'stage': 'LOGIN', 'error': f'CTP ReqUserLogin 返回错误码 {ret}'}
@@ -872,8 +872,8 @@ def query_simnow_settlements_inprocess(
             'error_code': None,
         }
 
-    available, _ = probe_ctp_td_binding()
-    if not available:
+    _, module_name = probe_ctp_td_binding()
+    if module_name is None:
         return {
             'protocol': _SETTLEMENT_PROTOCOL_VERSION,
             'ok': False,
@@ -884,7 +884,7 @@ def query_simnow_settlements_inprocess(
             'error_code': 'E_DEPENDENCY',
         }
 
-    tdapi = importlib.import_module('openctp_ctp.tdapi')
+    tdapi = importlib.import_module(module_name)
     last_error = '无可用的 SimNow 交易前置地址'
     last_stage = 'CONNECT'
     for front_url in fronts:
@@ -1085,7 +1085,7 @@ def worker_main() -> int:
                     fronts=tuple(request.get('fronts') or SIMNOW_TRADE_FRONTS),
                     known_contracts=tuple(request.get('known_contracts') or ()),
                 )
-        sys.stdout.write(json.dumps(result, ensure_ascii=False, separators=(',', ':')) + '\n')
+        sys.stdout.write(json.dumps(result, separators=(',', ':')) + '\n')
         sys.stdout.flush()
         watchdog = _schedule_exit_watchdog(0.5)
         return 0
@@ -1100,7 +1100,7 @@ def worker_main() -> int:
             'error_code': getattr(error, 'code', 'E_SUBPROCESS'),
         }
         try:
-            sys.stdout.write(json.dumps(failure, ensure_ascii=False, separators=(',', ':')) + '\n')
+            sys.stdout.write(json.dumps(failure, separators=(',', ':')) + '\n')
             sys.stdout.flush()
         except OSError:
             pass

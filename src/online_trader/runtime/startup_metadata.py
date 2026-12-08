@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 from importlib.metadata import PackageNotFoundError, version
 import re
 import time
+from typing import TYPE_CHECKING
 
 from online_trader.domain.values import decimal_text, identifier
 from online_trader.errors import TraderError
@@ -20,6 +21,9 @@ from online_trader.configuration.rollover import expiry_date, filter_active_cont
 from online_trader.gateway.tqkq import number
 from online_trader.scheduling.calendar import TradingCalendar
 from online_trader.scheduling.clock import NS_PER_SECOND, quote_age_quality, quote_timestamp, sdk_deadline, source_age_ns, utc_text
+
+if TYPE_CHECKING:
+    from online_trader.accounts import StoredSimNowCredential
 
 
 BEIJING = timezone(timedelta(hours=8))
@@ -362,6 +366,15 @@ def quote_reference(api, quotes, deadline):
     if time.monotonic() >= deadline:
         _error('读取行情超时。', 'E_STARTUP_METADATA_TIMEOUT')
     return rows
+
+
+def read_market_trading_days(credential_reference: 'StoredSimNowCredential', start: date, end: date) -> tuple[str, ...]:
+    """Fetch trading dates through the existing read-only market connection."""
+    def read(api, _deadline, _provider):
+        dates = _calendar_dates(api.get_trading_calendar(start, end), start, end)
+        return tuple(day.isoformat() for day, trading in sorted(dates.items()) if trading)
+
+    return _read_market(credential_reference, read, timeout_seconds=45, sdk_factory=None)
 
 
 def read_offset_inputs(credential_reference, profile, formula, *, as_of_date=None, now=None,

@@ -297,7 +297,12 @@ class WorkbenchLifecycleIsolationTests(unittest.TestCase):
             patch('online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.close'),
         ):
             win = WorkbenchWindow('Runtime.Fault.Test', runtime_view=True)
-        self.addCleanup(lambda: (setattr(win, '_closing', True), win.close(), self.app.processEvents()))
+        self.addCleanup(lambda: (
+            setattr(win, '_closing', True),
+            setattr(win, '_runtime_shutdown_verified', True),
+            win.close(),
+            self.app.processEvents(),
+        ))
         return win
 
     @staticmethod

@@ -163,12 +163,12 @@ class WorkbenchLayout:
         QShortcut(QKeySequence('F6'), panel, window.pause_button.click)
         self.toolbar(shell)
         self.sections = {}
-        self.home_tab, self.home_sections = self.section('交易工作台')
+        self.home_tab, self.home_sections = self.section('交易工作台', show_heading=False)
         self.market_tab = self.add_page(self.home_sections, '行情监控', self.home_page)
         self.monitor_tab = self.add_page(self.home_sections, '持仓与监控', self.monitor_page, scroll=True)
         self.position_tab = self.monitor_tab
 
-        _, self.order_sections = self.section('订单与成交')
+        _, self.order_sections = self.section('订单与成交', show_heading=False)
         self.orders = OrdersPanel(contracts=self.names, export_grid=self.export_grid_table)
         self.order_tab = self.add_page(
             self.order_sections,
@@ -311,6 +311,7 @@ class WorkbenchLayout:
         self.render_home()
         self.workspace_clock = QLabel()
         self.connection_recovery_label = QLabel()
+        self.connection_recovery_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.connection_recovery_button = button('立即重连', window.reconnect)
         self.connection_recovery_button.setToolTip('重新查询原执行器与柜台同步状态')
         window.statusBar().setStyleSheet(
@@ -341,17 +342,19 @@ class WorkbenchLayout:
 
     def show_connection_recovery(self, text):
         self.connection_recovery_label.setText(text)
+        self.connection_recovery_label.setToolTip(text)
         self.connection_recovery_label.setVisible(bool(text))
         self.connection_recovery_button.setVisible(bool(text))
 
-    def section(self, title):
+    def section(self, title, *, show_heading=True):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(15, 11, 15, 12)
         layout.setSpacing(8)
-        heading = QLabel(title)
-        heading.setObjectName('workspaceTitle')
-        layout.addWidget(heading)
+        if show_heading:
+            heading = QLabel(title)
+            heading.setObjectName('workspaceTitle')
+            layout.addWidget(heading)
         if not self.sections:
             self.home_header_panel.build(layout)
         tabs = QTabWidget()
@@ -629,14 +632,16 @@ class WorkbenchLayout:
         version.setToolTip(f'OnlineTrader {__version__}{version_suffix}')
         bar.addWidget(version)
         self.toolbar_account = QPushButton('账户 · —', objectName='workspaceAccount')
+        self.toolbar_account.setFixedWidth(168)
         self.toolbar_account.clicked.connect(self.show_account_settings)
         bar.addWidget(self.toolbar_account)
         self.toolbar_status = []
-        for _ in range(4):
+        for width in (101, 98, 134, 101):
             dot = QFrame()
             dot.setFixedSize(8, 8)
             label = QLabel(objectName='topStatus')
             label.setTextFormat(Qt.PlainText)
+            label.setFixedWidth(width)
             bar.addWidget(dot)
             bar.addWidget(label)
             self.toolbar_status.append((dot, label))
@@ -734,6 +739,7 @@ class WorkbenchLayout:
         events.parentWidget().setObjectName('workspaceCard')
         self.dashboard_events = table(('时间', '事件'))
         self.dashboard_events.setObjectName('dashboardGrid')
+        self.dashboard_events.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         events_header = self.dashboard_events.horizontalHeader()
         events_header.setSectionResizeMode(0, QHeaderView.Interactive)
         events_header.resizeSection(0, 76)
@@ -741,8 +747,8 @@ class WorkbenchLayout:
         events.addWidget(self.dashboard_events)
         self.home_event = QLabel(objectName='workspaceNote')
         self.home_event.setTextFormat(Qt.PlainText)
-        self.home_event.setWordWrap(True)
-        self.home_event.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.home_event.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.home_event.setMinimumHeight(self.home_event.fontMetrics().lineSpacing())
         events.addWidget(self.home_event)
         self.home_updated = QLabel()
         self.home_updated.hide()
@@ -970,7 +976,9 @@ class WorkbenchLayout:
         else:
             provider = account_type
             login = f'****{account_login[-4:]}' if account_login not in {'未提供', '未选择'} and '*' not in account_login else account_login
-        self.toolbar_account.setText(' · '.join(filter(None, (provider, login))))
+        account_label = ' · '.join(filter(None, (provider, login)))
+        self.toolbar_account.setText(account_label)
+        self.toolbar_account.setToolTip(account_label)
         clock = conn_display.clock
         health = conn_display.health
         quotes = {item['contract_id']: item for item in (view or {}).get('markets', ())}

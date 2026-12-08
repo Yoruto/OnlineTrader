@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -61,28 +62,33 @@ class WorkbenchSessionToolsCoordinator:
         if store is None or not account_id:
             return None
         try:
-            row = store.account(account_id)
+            row = store.get(account_id)
             history_path = store.history_path(row)
         except (TraderError, KeyError, OSError):
             return None
         provider = str(row.get('provider') or '')
-        account_key = str(row.get('account_key') or view.get('account_key') or '')
-        if not account_key:
+        account_key = row['account_key']
+        if account_key != view.get('account_key'):
             return None
-        credentials: dict[str, Any] | None = None
+        credentials = None
+        calendar_reader = None
         if provider == 'TQ_SIMNOW':
             try:
-                credentials = store.credential_reference(account_id).resolve()
+                credentials = store.credential_reference(account_id)
+                from online_trader.runtime.startup_metadata import read_market_trading_days
+
+                calendar_reader = partial(read_market_trading_days, credentials)
             except (TraderError, OSError):
                 packet = getattr(host.paired_launcher, 'packet', None)
                 if packet is not None and (Path(packet) / 'simnow-credentials.json').is_file():
                     credentials = Path(packet) / 'simnow-credentials.json'
         from online_trader.runtime.history_sync import load_authoritative_trading_days
 
-        run_dir = (view.get('configuration') or {}).get('run_directory')
+        configuration = view.get('configuration') or {}
+        run_dir = configuration.get('run_directory')
         trading_days = load_authoritative_trading_days(run_dir)
         contracts = tuple(
-            sym.get('code') for sym in ((view.get('configuration') or {}).get('symbols') or ())
+            sym.get('code') for sym in (configuration.get('strategy_symbols') or configuration.get('symbols') or ())
             if isinstance(sym, Mapping) and isinstance(sym.get('code'), str)
         )
         return {
@@ -91,6 +97,7 @@ class WorkbenchSessionToolsCoordinator:
             'provider': provider,
             'credentials': credentials,
             'trading_days': trading_days,
+            'calendar_reader': calendar_reader,
             'known_contracts': contracts,
         }
 

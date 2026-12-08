@@ -57,6 +57,23 @@ class RuntimeSubscriptionWorker(QThread):
         except Exception as error:
             log_suppressed(_LOG, 'runtime_client.read_initial_instance', error)
 
+    def _read_account_display(self, account_key: str, boot_id: str) -> dict[str, str] | None:
+        """Resolve the masked label for the account in the verified publication."""
+        from online_trader.runtime.portable_config import PortableAccountStore
+
+        try:
+            instance = read_runtime_instance()
+            if (instance is None or instance['pipe'] != self.pipe or instance['account_key'] != account_key
+                    or instance.get('boot_id') not in (None, boot_id)):
+                return None
+            store = PortableAccountStore(Path(instance['runtime_root']))
+            row = next((item for item in store.read()['accounts'] if item['account_key'] == account_key), None)
+            if row is not None:
+                return {field: row[field] for field in ('provider', 'masked_login', 'alias')}
+        except (TraderError, OSError, KeyError, TypeError, ValueError) as error:
+            log_suppressed(_LOG, 'runtime_client.read_account_display', error)
+        return None
+
     def _capture_identity(self, state):
         if not isinstance(state, dict):
             return
@@ -230,6 +247,7 @@ class RuntimeSubscriptionWorker(QThread):
         known_published_ns = None
         cursor = 0
         last_seen_boot = None
+        account_display = None
         connected_once = False
         while not self.isInterruptionRequested():
             if not connected_once:
@@ -290,13 +308,19 @@ class RuntimeSubscriptionWorker(QThread):
             published_ns = int(pub['published_ns'])
             known_published_ns = published_ns
             connected_once = True
-            state = {'base': pub['base'], 'view': pub['view'], 'metadata': pub['metadata']}
-            boot = pub['view'].get('kernel_boot_id')
+            view = pub['view']
+            boot = view['kernel_boot_id']
             if boot != last_seen_boot:
                 cursor = 1
                 last_seen_boot = boot
+                account_display = None
+                if 'account_display' not in view:
+                    account_display = self._read_account_display(view['account_key'], boot)
             else:
                 cursor += 1
+            if account_display is not None and 'account_display' not in view:
+                view = view | {'account_display': account_display}
+            state = {'base': pub['base'], 'view': view, 'metadata': pub['metadata']}
             self._capture_identity(state)
             if self._expected_account_key is None and self._last_account_key:
                 self._expected_account_key = self._last_account_key

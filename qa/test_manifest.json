@@ -3004,6 +3004,7 @@
         "TargetOwnerRuntimeTests.test_manual_close_all_requires_and_verifies_per_cycle_target_revisions",
         "TargetOwnerRuntimeTests.test_manual_close_requires_and_verifies_expected_target_revision",
         "TargetOwnerRuntimeTests.test_new_boot_uses_a_new_ledger_and_does_not_inherit_runtime_commands",
+        "TargetOwnerRuntimeTests.test_not_started_explicit_manual_close_close_all_and_flatten_then_stop_with_fake_broker",
         "TargetOwnerRuntimeTests.test_persistent_disarm_blocks_auto_recovery_and_requires_reconciliation",
         "TargetOwnerRuntimeTests.test_process_runtime_harness_lifecycle_and_public_pipe_control",
         "TargetOwnerRuntimeTests.test_projection_has_one_rule_set_two_policies_and_bounded_capabilities",
@@ -3071,6 +3072,11 @@
           ]
         },
         "TargetOwnerRuntimeTests.test_new_boot_uses_a_new_ledger_and_does_not_inherit_runtime_commands": {
+          "platform": [
+            "Windows"
+          ]
+        },
+        "TargetOwnerRuntimeTests.test_not_started_explicit_manual_close_close_all_and_flatten_then_stop_with_fake_broker": {
           "platform": [
             "Windows"
           ]

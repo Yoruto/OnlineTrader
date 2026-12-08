@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from io import StringIO
 
-from PySide6.QtCore import QBuffer, QIODevice
+from PySide6.QtCore import QBuffer, QIODevice, Qt
 from PySide6.QtWidgets import QComboBox, QFileDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from online_trader.desktop.reports import EquityChart
@@ -41,6 +41,7 @@ class EquityPanel:
         reports_button: QPushButton,
         open_daily_report: Callable[[], None],
     ) -> None:
+        layout.addLayout(row(reports_button, button('导出日报', open_daily_report)))
         equity = group('权益曲线', layout, stretch=1)
         self.equity_panel = equity.parentWidget()
         equity.addLayout(
@@ -65,13 +66,14 @@ class EquityPanel:
                 button('应用', self.render_equity_chart),
             )
         )
-        equity.addLayout(
-            row(reports_button, button('导出 PNG', self.export_equity_png), button('导出 CSV', self.export_equity_csv))
-        )
+        equity.addLayout(row(button('导出 PNG', self.export_equity_png), button('导出 CSV', self.export_equity_csv)))
         self.equity = EquityChart()
         self.equity.setMinimumHeight(160)
         equity.addWidget(self.equity)
-        layout.addLayout(row(button('导出日报', open_daily_report)))
+        self.equity_disabled = QLabel('权益曲线已关闭，可在「账户与设置 → 系统设置」开启。', objectName='workspaceNote')
+        self.equity_disabled.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        layout.addWidget(self.equity_disabled, 1)
+        self.equity_disabled.hide()
 
     def reset(self) -> None:
         self._account_key = None
@@ -81,6 +83,7 @@ class EquityPanel:
 
     def set_visible(self, visible: bool) -> None:
         self.equity_panel.setVisible(visible)
+        self.equity_disabled.setVisible(not visible)
 
     def record_balance(self, account: ProjectionRecord, view: ProjectionRecord) -> None:
         account_key = view['account_key']

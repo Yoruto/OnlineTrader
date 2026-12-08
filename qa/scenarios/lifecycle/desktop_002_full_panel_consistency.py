@@ -191,10 +191,14 @@ def run(work_dir: Path) -> dict[str, object]:
             if len(sends) != 1:
                 raise AssertionError(f"Expected 1 BUY OPEN send, got {sends}")
             open_child = str(sends[0]["request"]["child_order_id"])
-            broker.accept_order(open_child)
+            accept_fact = broker.accept_order(open_child)
+            expected_native_id = str(accept_fact["native_order_id"])
             push_round(f"{DAY}T01:10:03Z", "1060")
             gui.refresh()
-            ui_working = gui.wait_until(lambda s: len(s.get("orders_rows", [])) >= 1, timeout=8.0)
+            ui_working = gui.wait_until(
+                lambda s: any(str(row[0]) == expected_native_id for row in (s.get("orders_rows") or [])),
+                timeout=8.0,
+            )
             _assert_panel_matches_runtime(ui_working, host.read_workbench_view(min_seq=expected_seq), broker.snapshot())
 
             broker.fill(open_child, 3, "1060")
