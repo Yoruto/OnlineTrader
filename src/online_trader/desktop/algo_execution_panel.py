@@ -202,8 +202,8 @@ class AlgoExecutionPanel(QWidget):
         self.override_contract_combo.setPlaceholderText('如 SHFE.ag2701')
         self.override_algo_combo = QComboBox()
         self.override_algo_combo.addItem('沿用全局算法', None)
-        for code, _ in _ALGORITHM_ITEMS[:2]:
-            self.override_algo_combo.addItem(code, code)
+        for code, label in _ALGORITHM_ITEMS[:2]:
+            self.override_algo_combo.addItem(label, code)
         self.override_adaptive_combo = QComboBox()
         self.override_adaptive_combo.addItem('Adaptive: 沿用全局', None)
         self.override_adaptive_combo.addItem('Adaptive: 开启', True)
@@ -228,20 +228,28 @@ class AlgoExecutionPanel(QWidget):
         self.add_override_button.clicked.connect(self._upsert_contract_override)
         self.remove_override_button = QPushButton('删除选中覆盖')
         self.remove_override_button.clicked.connect(self._remove_selected_override)
+        self.remove_override_button.setEnabled(False)
 
         for widget in (
             self.override_contract_combo,
             self.override_algo_combo,
             self.override_adaptive_combo,
+        ):
+            add_bar.addWidget(widget)
+        add_bar.addStretch()
+        override_layout.addLayout(add_bar)
+
+        parameter_bar = QHBoxLayout()
+        for widget in (
             self.override_ticks_spin,
             self.override_twap_sec_spin,
             self.override_twap_slices_spin,
             self.add_override_button,
             self.remove_override_button,
         ):
-            add_bar.addWidget(widget)
-        add_bar.addStretch()
-        override_layout.addLayout(add_bar)
+            parameter_bar.addWidget(widget)
+        parameter_bar.addStretch()
+        override_layout.addLayout(parameter_bar)
 
         self.overrides_table = QTableWidget(0, 7)
         self.overrides_table.setHorizontalHeaderLabels([
@@ -249,6 +257,9 @@ class AlgoExecutionPanel(QWidget):
         ])
         self.overrides_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.overrides_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.overrides_table.itemSelectionChanged.connect(
+            lambda: self.remove_override_button.setEnabled(bool(self.overrides_table.selectedItems())),
+        )
         self.overrides_table.verticalHeader().setVisible(False)
         self.overrides_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.overrides_table.setMinimumHeight(130)
@@ -313,12 +324,10 @@ class AlgoExecutionPanel(QWidget):
         if is_twap:
             self.algorithm_hint_label.setText(
                 'TWAP 仅在连续撮合、行情新鲜且允许开仓时推进时间片；休市/断流恢复后平滑续跑，不一次性补发。'
-                '（VWAP / POV 属于阶段三/四，待行情数据验收后再开放。）'
             )
         else:
             self.algorithm_hint_label.setText(
                 'DIRECT 立即释放全部目标缺口，可单独配合 Adaptive 三档定价（默认 3 Tick 激进偏移）。'
-                '（VWAP / POV 属于阶段三/四，待行情数据验收后再开放。）'
             )
         adaptive_on = self.adaptive_check.isChecked()
         for widget in (

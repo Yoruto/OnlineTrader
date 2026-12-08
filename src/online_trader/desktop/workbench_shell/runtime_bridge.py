@@ -262,6 +262,8 @@ class WorkbenchRuntimeBridge:
             publication_after_ns=host._publication_after_ns, direct_refresh=direct_refresh,
         )
         host._worker = worker
+        if action == 'recover':
+            host.dashboard.accounts.set_recovery_busy(True)
         worker.result.connect(host._job_result)
         worker.failed.connect(host._job_failed)
         worker.finished.connect(host._finished)
@@ -1144,6 +1146,8 @@ class WorkbenchRuntimeBridge:
         host = self._host
         action = host._worker.action if host._worker is not None else None
         host._complete_status_worker()
+        if action == 'recover':
+            host.dashboard.accounts.set_recovery_busy(False)
         host._enable_commands(
             not host._closing and not host._stale and host.view is not None and not host.view['truncated'],
         )

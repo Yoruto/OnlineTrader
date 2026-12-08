@@ -334,7 +334,7 @@ class TradeParametersPanel(QWidget):
         self.revert_button.clicked.connect(self.revert_requested.emit)
         bottom_layout.addWidget(self.revert_button)
 
-        more_btn = QPushButton('更多工具 ▾')
+        more_btn = QPushButton('更多工具')
         more_btn.setObjectName('paramSecondaryBtn')
         more_menu = QMenu(more_btn)
         more_menu.addAction('选择模板目录…', self.template_directory_requested.emit)

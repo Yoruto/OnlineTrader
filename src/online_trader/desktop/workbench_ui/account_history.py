@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 import threading
 
 from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
@@ -88,6 +89,16 @@ def account_order_cells(record):
     ]
 
 
+def _commission_text(value: object) -> str | None:
+    if value is None:
+        return None
+    try:
+        fee = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return format(fee, '.2f') if fee.is_finite() else None
+
+
 def account_trade_cells(record):
     fact = record.get('fact')
     if not isinstance(fact, dict):
@@ -109,7 +120,7 @@ def account_trade_cells(record):
             ),
             fact.get('quantity'),
             fact.get('price'),
-            fact.get('commission'),
+            _commission_text(fact.get('commission')),
             native_time(fact.get('source_time_ns')),
             record.get('status'),
         )
@@ -148,6 +159,7 @@ class AccountHistoryPanel:
         self._sync_signals = _HistorySyncSignals(parent)
         self._sync_signals.completed.connect(self._on_official_sync_complete, Qt.QueuedConnection)
         self._sync_writer = None
+        self._sync_buttons = ()
         self._sync_worker = None
         self._sync_worker_key: tuple[str, HistoryBinding | None, str] | None = None
         self._startup_sync_triggered: set[HistoryBinding] = set()
@@ -191,6 +203,7 @@ class AccountHistoryPanel:
         worker, self._sync_worker = self._sync_worker, None
         writer, self._sync_writer = self._sync_writer, None
         self._sync_worker_key = None
+        self._update_sync_buttons()
         if worker is None and writer is None:
             return
 
@@ -266,6 +279,7 @@ class AccountHistoryPanel:
                 or results.get('worker_key') != self._sync_worker_key
                 or self._sync_worker_key[1] != self._view_binding()):
             return
+        self._update_sync_buttons()
         if results.get('error') and not results.get('days'):
             self.account_history_error = str(results['error'])
             self._render_account_history()
@@ -419,8 +433,6 @@ class AccountHistoryPanel:
                 self.account_trade_from,
                 QLabel('止'),
                 self.account_trade_to,
-                button('同步历史结算单', lambda: self.sync_official_history(full=False)),
-                button('全量同步', lambda: self.sync_official_history(full=True)),
                 button('刷新', lambda: self.request_account_history(force=True)),
                 button(
                     '导出成交历史',
@@ -433,16 +445,26 @@ class AccountHistoryPanel:
                         to_combo=self.account_trade_to,
                     ),
                 ),
-                self.sync_schedule_enabled,
-                self.sync_schedule_time,
-                self.auto_startup_sync_enabled,
             )
         )
+        self._sync_buttons = (
+            button('同步历史结算单', lambda: self.sync_official_history(full=False)),
+            button('全量同步', lambda: self.sync_official_history(full=True)),
+        )
+        layout.addLayout(row(
+            *self._sync_buttons, self.sync_schedule_enabled, self.sync_schedule_time, self.auto_startup_sync_enabled,
+        ))
         layout.addWidget(self.account_trade_history_status)
         self.account_history_trades = table(ACCOUNT_TRADE_HEADERS)
         self.account_history_trades.setObjectName('dashboardGrid')
         self.account_history_trades.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         layout.addWidget(self.account_history_trades)
+
+    def _update_sync_buttons(self) -> None:
+        busy = self._sync_worker is not None and self._sync_worker.running
+        for button in self._sync_buttons:
+            button.setDisabled(busy)
+            button.setToolTip('历史结算单同步中…' if busy else '')
 
     def _save_sync_schedule(self):
         self.settings.setValue('account_history/scheduled_sync_enabled', self.sync_schedule_enabled.isChecked())
@@ -520,6 +542,7 @@ class AccountHistoryPanel:
                     count=5,
                 )
                 label = '最近 5 个已结束交易日官方结算单'
+        self._update_sync_buttons()
         if not started:
             self._set_account_history_status(reason or '未能启动历史结算单同步。')
             return False

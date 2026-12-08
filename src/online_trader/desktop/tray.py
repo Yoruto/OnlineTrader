@@ -69,7 +69,7 @@ class WorkbenchTray(QObject):
             self.menu = QMenu(self.window)
             restore = self.menu.addAction('显示窗口', self.show_window)
             self.menu.setDefaultAction(restore)
-            self.menu.addAction('退出 OnlineTrader', self.close_window)
+            self.menu.addAction('退出 OnlineTrader（停止后台）', self.close_window)
             self.icon.setContextMenu(self.menu)
             self.icon.activated.connect(self.on_activate)
             self._render_status()
@@ -84,7 +84,7 @@ class WorkbenchTray(QObject):
                 self._render_status()
 
     def _render_status(self):
-        label, color = {'idle': ('策略未启用', '#94a3b8'), 'running': ('策略已启用', '#22c55e'),
+        label, color = {'idle': ('策略未运行', '#94a3b8'), 'running': ('策略运行中', '#22c55e'),
                         'error': ('状态待核对', '#ef4444')}[self.status]
         pixmap = self.base_icon.pixmap(32, 32)
         with QPainter(pixmap) as painter:

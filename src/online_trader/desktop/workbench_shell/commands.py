@@ -393,11 +393,11 @@ class WorkbenchCommandsCoordinator:
         identity = host._command_binding()
         mode = host.dashboard.manual.price_mode()
         policy_id = host.policy('EXECUTION')
-        message = f'按{mode}平掉所列 {len(positions)} 项持仓，共 {sum(positions.values())} 手？'
+        message = f'按{mode}提交当前可平清单中的 {len(positions)} 项持仓，共 {sum(positions.values())} 手？'
         if any(row.get('inventory_source') for row in cycles):
             message += '本次包括本机人工或非人工持仓。'
         message_box = host.message_box_cls()
-        if message_box.question(host, '平所有自有持仓', message) != message_box.Yes:
+        if message_box.question(host, '确认批量平仓', message) != message_box.Yes:
             return
         if host.view is None or identity != host._command_binding():
             raise TraderError('E_SCOPE', '账户、执行器或参数已变化，请重新查询持仓。')
@@ -539,11 +539,6 @@ class WorkbenchCommandsCoordinator:
             {'scope_type': 'ACCOUNT', 'scope_ids': []},
             {'requested_scope': 'FULL_ACCOUNT', 'position_cycle_id': None},
         )
-
-    def dispose_startup_pending(self) -> None:
-        host = self._host
-        host.dashboard.show_details(host.dashboard.manual_tab)
-        host.notice_label.setText('请在持仓明细选择合约、方向和归属，按实际可平手数提交。')
 
     def query_order_archive(self) -> None:
         host = self._host

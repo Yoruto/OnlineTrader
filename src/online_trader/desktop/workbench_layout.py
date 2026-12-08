@@ -64,7 +64,7 @@ from online_trader.desktop.workbench_ui.run_log_source import (
 )
 from online_trader.desktop.workbench_ui.session_hours import SessionHoursPanel
 from online_trader.desktop.workbench_ui.strategy_positions import PositionRow, position_rows
-from online_trader.desktop.workbench_ui.styles import STYLE
+from online_trader.desktop.workbench_ui.styles import style_for_font_size
 from online_trader.desktop.workbench_ui.tables import configure_table, fill_selectable, populate, table
 from online_trader.desktop.workbench_ui.view_state import derive_connection_display, derive_market_health_display
 from online_trader.desktop.workbench_ui.widgets import MinuteCandles, StatusBadge, button, group, row
@@ -122,7 +122,6 @@ class WorkbenchLayout:
         self.connection_monitor = ConnectionMonitorPanel()
         self._position_warnings: tuple[tuple[str, str], ...] = ()
         self.home_header_panel = HomeAttentionPanel(reconcile=window.reconcile, open_detail=self.show_home_attention_detail)
-        self.home_updated_at = None
         self.quote_reference = {}
         self.market_coordinator = WorkbenchMarketCoordinator(self)
         self.market_reads = MarketReads(
@@ -143,7 +142,6 @@ class WorkbenchLayout:
             original.deleteLater()
         panel = QWidget()
         panel.setObjectName('tradingWorkspace')
-        panel.setStyleSheet(STYLE)
         window.setCentralWidget(panel)
         self.panel = panel
         shell = QVBoxLayout(panel)
@@ -219,6 +217,7 @@ class WorkbenchLayout:
             get_current_view=lambda: window.view,
             get_names=lambda: self.names,
             allows_operation=window.runtime_operation_allowed,
+            quote_is_current=lambda: not window.projection_stale and not window.published_snapshot_expired(),
         )
         self.manual_tab = self.add_page(
             self.order_sections,
@@ -227,7 +226,6 @@ class WorkbenchLayout:
                 layout,
                 open_session=window.open_session,
                 load_catalog=self.load_manual_catalog,
-                legacy_order_buttons=() if self.paired else (self.buttons['buy'], self.buttons['sell']),
             ),
             scroll=True,
         )
@@ -632,21 +630,19 @@ class WorkbenchLayout:
         version.setToolTip(f'OnlineTrader {__version__}{version_suffix}')
         bar.addWidget(version)
         self.toolbar_account = QPushButton('账户 · —', objectName='workspaceAccount')
-        self.toolbar_account.setFixedWidth(168)
         self.toolbar_account.clicked.connect(self.show_account_settings)
         bar.addWidget(self.toolbar_account)
         self.toolbar_status = []
-        for width in (101, 98, 134, 101):
+        for _ in range(4):
             dot = QFrame()
             dot.setFixedSize(8, 8)
             label = QLabel(objectName='topStatus')
             label.setTextFormat(Qt.PlainText)
-            label.setFixedWidth(width)
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            label.setWordWrap(True)
             bar.addWidget(dot)
-            bar.addWidget(label)
+            bar.addWidget(label, 1)
             self.toolbar_status.append((dot, label))
-        bar.addStretch(1)
-        bar.addWidget(button('关于', self.show_about))
         bar.addWidget(button('快捷键', self.shortcuts))
         shell.addWidget(header)
         actions = QHBoxLayout()
@@ -661,6 +657,7 @@ class WorkbenchLayout:
         font.setFamilies(['Microsoft YaHei UI', 'Segoe UI'])
         font.setPointSize(size)
         self.panel.setFont(font)
+        self.panel.setStyleSheet(style_for_font_size(size))
         self.settings.setValue('font_size', size)
 
     def shortcuts(self):
@@ -669,9 +666,6 @@ class WorkbenchLayout:
     def show_home_attention_detail(self, target: str) -> None:
         if target == 'reattach':
             self.window.reattach_runtime()
-            return
-        if target == 'dispose_startup_pending':
-            self.window.dispose_startup_pending()
             return
         if target in {'external', 'blocks'}:
             self.show_details(self.monitor_tab)
@@ -750,8 +744,6 @@ class WorkbenchLayout:
         self.home_event.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.home_event.setMinimumHeight(self.home_event.fontMetrics().lineSpacing())
         events.addWidget(self.home_event)
-        self.home_updated = QLabel()
-        self.home_updated.hide()
 
     @property
     def dashboard_markets(self) -> QTableWidget:
@@ -895,7 +887,6 @@ class WorkbenchLayout:
         self.rendered_view = None
         self.quote_reference.clear()
         self.parameters.invalidate_market_read(offset_interrupted=self.market_reads.cancel_for_account_reset())
-        self.home_updated_at = None
         self._projection_account = None
         self.last_state = None
         self._reason_dedupe.reset()
@@ -1002,7 +993,7 @@ class WorkbenchLayout:
             ('策略', state, conn_display.strategy_good, conn_display.strategy_alert),
             ('校时', clock, clock == '无已知异常', clock == '异常'),
         )):
-            label.setText(f'{title} {value}')
+            label.setText(value if value.startswith(title) else f'{title} {value}')
             if title == '策略':
                 label.setToolTip(description)
             elif title == '交易':
@@ -1099,8 +1090,6 @@ class WorkbenchLayout:
             mf_panel = getattr(self, 'market_feed_panel', None)
             if mf_panel is not None and (view is None or stale):
                 mf_panel.apply_view(view, stale=bool(stale))
-        updated = self.home_updated_at if view is not None else None
-        self.home_updated.setText(('最后更新 ' if stale else '状态更新 ') + updated if updated else '')
 
     def home_position_rows(
         self, view: ProjectionRecord | None, cycles: Sequence[ProjectionRecord], available: bool,
@@ -1157,7 +1146,8 @@ class WorkbenchLayout:
             protection=self.tables['protection'],
             external=self.external_panel(),
             blocks=self.tables['blocks'],
-            close_buttons=(self.buttons['close'], self.buttons['flatten']),
+            close_position_button=self.buttons['close'],
+            flatten_button=self.buttons['flatten'],
             show_related_orders=self.open_selected_position_orders,
             market_feed=self.market_feed_panel,
         )
@@ -1574,11 +1564,7 @@ class WorkbenchLayout:
         self.instrument_rules.set_markets(self.names, {})
         cols.addWidget(self.instrument_rules, 6)
         layout.addLayout(cols,1)
-        transfers = group('银期转账时间表（以期货公司 App 为准 · 占位）', layout)
-        bank_times = table(['银行','日盘入金','日盘出金','夜盘入金','夜盘出金'])
-        populate(bank_times, [('银行','日盘入金','日盘出金','夜盘入金','夜盘出金')])
-        bank_times.setMaximumHeight(77)
-        transfers.addWidget(bank_times)
+        layout.addWidget(QLabel('银期转账时间以期货公司 App 公告为准。'))
 
     @property
     def calendar_status(self) -> QLabel:
@@ -1593,7 +1579,7 @@ class WorkbenchLayout:
             layout,
             sound_settings=self.window.create_sound_settings(),
             tray_preference=self.window.tray_preference(),
-            recover=self.window.force_recover_workbench,
+            recover=None if self.window.runtime_mode else self.window.force_recover_workbench,
             fit_screen=self.fit_current_screen,
             show_license=self.show_license_status,
             show_about=self.show_about,
@@ -1736,7 +1722,6 @@ class WorkbenchLayout:
         all_quote_codes = dict.fromkeys((*codes, *self.names, *markets))
         quote_states = market_quote_states(markets, all_quote_codes, monitor or {})
 
-        self.home_updated_at = datetime.now(BEIJING).strftime('%H:%M:%S')
         self.render_home(
             precomputed_quote_states=quote_states,
             changed_domains=changed_domains,

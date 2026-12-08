@@ -101,7 +101,7 @@ class WorkbenchSounds:
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
-        notifications = QGroupBox('通知设置')
+        notifications = QGroupBox('通知设置（勾选即生效）')
         controls = QHBoxLayout(notifications)
         controls.addWidget(self._checkbox('enabled', '启用声音提醒'))
         test = QPushButton('测试声音')
@@ -110,7 +110,7 @@ class WorkbenchSounds:
         controls.addStretch()
         layout.addWidget(notifications)
 
-        sound_events = QGroupBox('通知事件')
+        sound_events = QGroupBox('通知事件（勾选即生效）')
         row = QHBoxLayout(sound_events)
         for event, (label, _) in SOUNDS.items():
             row.addWidget(self._checkbox(event, label))

@@ -91,9 +91,9 @@ class MarketFeedMonitorPanel(QWidget):
 
         summary_group = QGroupBox('双行情源状态与只读旁路摘要')
         summary_layout = QVBoxLayout(summary_group)
-        self.overview_label = QLabel('等待 Runtime 投影…')
+        self.overview_label = QLabel('等待后台行情状态同步…')
         self.overview_label.setWordWrap(True)
-        self.aux_detail_label = QLabel('CTP 只读接收器：未启用（TQ_ONLY 默认模式）')
+        self.aux_detail_label = QLabel('CTP 辅助行情：未启用（当前仅使用主行情源）')
         self.aux_detail_label.setWordWrap(True)
         self.note_label = QLabel(
             '说明：双源对照仅作旁路延时与一致性观测，不改变交易策略输入、持仓权威或既有行情/权限门禁；'

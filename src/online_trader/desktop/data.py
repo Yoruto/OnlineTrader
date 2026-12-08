@@ -1,6 +1,7 @@
 """Explicit local history/calendar tools, independent of execution authority."""
 from PySide6.QtWidgets import (QApplication,QDialog,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,QFileDialog,QPlainTextEdit)
 import json
+from online_trader.diagnostics.redaction import redact_text
 from online_trader.errors import TraderError
 
 
@@ -13,11 +14,14 @@ class DataDialog(QDialog):
         self.daily=QPushButton('导入日线CSV');self.calendar=QPushButton('核对并保存日历包');self.export=QPushButton('导出缓存日线CSV')
         for widget in (self.at,self.daily,self.calendar,self.export):controls.addWidget(widget)
         layout.addLayout(controls);self.result=QPlainTextEdit();self.result.setReadOnly(True);layout.addWidget(self.result)
-        self.digest=QLineEdit();self.digest.setPlaceholderText('缓存记录content_hash');layout.addWidget(self.digest)
+        self.digest=QLineEdit();self.digest.setPlaceholderText('缓存记录哈希值（从导入结果复制）');layout.addWidget(self.digest)
         self.daily.clicked.connect(self.import_daily);self.calendar.clicked.connect(self.import_calendar);self.export.clicked.connect(self.export_daily)
     def _show(self,callback):
         try:self.result.setPlainText(json.dumps(callback(),ensure_ascii=False,indent=2))
-        except (TraderError,OSError) as error:self.result.setPlainText('操作未完成：'+getattr(error,'code','E_REFERENCE_DATA'))
+        except TraderError as error:
+            self.result.setPlainText(f'操作未完成 · {redact_text(str(error))}（{error.code}）')
+        except OSError:
+            self.result.setPlainText('操作未完成 · 无法读取或写入所选文件，请检查路径及权限。（E_REFERENCE_DATA）')
     def import_daily(self):
         path,_=QFileDialog.getOpenFileName(self,'选择参考日线CSV','','CSV (*.csv)')
         if path:self._show(lambda:self.store.import_daily(path))

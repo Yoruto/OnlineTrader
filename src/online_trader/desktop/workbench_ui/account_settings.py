@@ -64,8 +64,8 @@ class AccountSettingsPanel:
 
         funds = group('账号资金', layout, horizontal=True)
         for key, name, note in (
-            ('today_pnl', '今日权益变动', '相比上一交易日结算'),
-            ('float_profit', '当前浮动盈亏', '当前账户持仓'),
+            ('today_pnl', '当日权益变动', '相比上一交易日结算'),
+            ('float_profit', '浮动盈亏', '当前账户持仓'),
             ('available', '可用资金', '保证金占用 —'),
         ):
             card = group(name, funds, stretch=1)
@@ -130,7 +130,7 @@ class AccountSettingsPanel:
         *,
         sound_settings: QWidget,
         tray_preference: QWidget,
-        recover: Callable[[], None],
+        recover: Callable[[], None] | None,
         fit_screen: Callable[[], None],
         show_license: Callable[[], None],
         show_about: Callable[[], None] | None = None,
@@ -138,11 +138,13 @@ class AccountSettingsPanel:
         set_equity_visible: Callable[[bool], None],
     ) -> None:
         layout.addWidget(sound_settings)
-        recovery = group('运行恢复', layout)
-        recovery.addWidget(button('强制恢复工作台', recover))
-        self._recovery_status = QLabel('核对原执行器及空仓退出状态，恢复后保持停止开仓。')
-        self._recovery_status.setWordWrap(True)
-        recovery.addWidget(self._recovery_status)
+        if recover is not None:
+            recovery = group('运行恢复', layout)
+            self._recovery_button = button('强制恢复工作台', recover)
+            recovery.addWidget(self._recovery_button)
+            self._recovery_status = QLabel('核对原执行器及空仓退出状态，恢复后保持停止开仓。')
+            self._recovery_status.setWordWrap(True)
+            recovery.addWidget(self._recovery_status)
         appearance = group('界面偏好', layout)
         appearance.addWidget(tray_preference)
         appearance.addLayout(row(QLabel('字号'), self.font_size, button('按屏幕自适应', fit_screen)))
@@ -166,6 +168,10 @@ class AccountSettingsPanel:
             chart.toggled.connect(lambda visible, setting=key: self._settings.setValue(setting, visible))
             appearance.addWidget(chart)
         layout.addStretch()
+
+    def set_recovery_busy(self, busy: bool) -> None:
+        self._recovery_button.setDisabled(busy)
+        self._recovery_button.setText('正在恢复工作台…' if busy else '强制恢复工作台')
 
     def set_recovery_status(self, message: str) -> None:
         self._recovery_status.setText(message)

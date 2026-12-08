@@ -63,7 +63,8 @@ class ConnectionMonitorPanel:
         protection: QWidget,
         external: QWidget,
         blocks: QWidget,
-        close_buttons: Sequence[QPushButton],
+        close_position_button: QPushButton,
+        flatten_button: QPushButton,
         show_related_orders: Callable[[], None] | None = None,
         market_feed: QWidget | None = None,
     ) -> None:
@@ -71,8 +72,10 @@ class ConnectionMonitorPanel:
         funds_label.hide()
         self.home_state = QLabel()
         self.home_connection = QLabel()
+        self.home_connection.setWordWrap(True)
         self.home_quote_delay = QLabel()
-        account.addLayout(row(self.home_state, self.home_connection, self.home_quote_delay))
+        account.addLayout(row(self.home_state, self.home_quote_delay))
+        account.addWidget(self.home_connection)
         metrics = QGridLayout()
         self.fund_metrics = {}
         fields = (
@@ -112,14 +115,16 @@ class ConnectionMonitorPanel:
         positions.setColumnCount(len(POSITION_HEADERS))
         positions.setHorizontalHeaderLabels(POSITION_HEADERS)
         positions.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self._details.addTab(positions, '实时持仓')
+        positions_page = QWidget()
+        positions_layout = QVBoxLayout(positions_page)
+        positions_layout.addWidget(positions, 1)
+        self._details.addTab(positions_page, '实时持仓')
         execution = QWidget()
         execution_layout = QVBoxLayout(execution)
         self.home_symbol_source = QLabel()
         execution_layout.addWidget(self.home_symbol_source)
         self.home_symbols = table(SYMBOL_HEADERS)
-        execution_layout.addWidget(self.home_symbols)
-        execution_layout.addStretch()
+        execution_layout.addWidget(self.home_symbols, 1)
         self._details.addTab(execution, '执行参数')
         self._details.addTab(markets, '实时行情')
         protection_index = self._details.addTab(protection, '保护明细')
@@ -131,9 +136,9 @@ class ConnectionMonitorPanel:
         self._details.addTab(blocks, '阻挡详情')
         if market_feed is not None:
             self._details.addTab(market_feed, '双行情源对照')
-        positions_group = group('实时持仓', layout, stretch=4)
+        positions_group = group('持仓与运行明细', layout, stretch=4)
         positions_group.addWidget(self._details)
-        action_buttons: list[QPushButton] = list(close_buttons)
+        action_buttons = [close_position_button]
         self.related_orders_button: QPushButton | None = None
         if show_related_orders is not None:
             self.related_orders_button = button('查看关联委托', show_related_orders)
@@ -141,8 +146,11 @@ class ConnectionMonitorPanel:
             positions.itemSelectionChanged.connect(self._update_related_orders_state)
             positions.currentCellChanged.connect(self._update_related_orders_state)
             action_buttons.append(self.related_orders_button)
-        positions_group.addLayout(row(*action_buttons))
-        self._destinations = {'positions': positions, 'execution': execution, 'external': external, 'blocks': blocks}
+        positions_layout.addLayout(row(*action_buttons))
+        positions_group.addLayout(row(flatten_button))
+        self._destinations = {
+            'positions': positions_page, 'execution': execution, 'external': external, 'blocks': blocks,
+        }
 
     def _update_related_orders_state(self, *_: object) -> None:
         if self.related_orders_button is None:
@@ -168,10 +176,7 @@ class ConnectionMonitorPanel:
 
     def render_execution_settings(self, source: str, rows: Sequence[Sequence[object]]) -> None:
         self.home_symbol_source.setText(source)
-        grid = self.home_symbols
-        populate(grid, rows)
-        row_height = grid.verticalHeader().defaultSectionSize()
-        grid.setFixedHeight(grid.horizontalHeader().sizeHint().height() + min(6, len(rows)) * row_height + 2)
+        populate(self.home_symbols, rows)
 
     def set_quote_status(self, message: str) -> None:
         self.quote_status.setText(message)

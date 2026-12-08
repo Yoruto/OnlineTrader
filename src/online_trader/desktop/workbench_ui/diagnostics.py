@@ -152,6 +152,7 @@ class DiagnosticsPanel:
         self.log_search.setPlaceholderText('搜索已加载日志')
         self.log_search.textChanged.connect(self._log_search_timer.start)
         self.log_count = QLabel('0 行')
+        self._copy_status = QLabel()
         self.log_source_status = QLabel('日志来源未绑定')
         layout.addLayout(
             row(
@@ -169,6 +170,7 @@ class DiagnosticsPanel:
                 button('导出Excel', self.export_log),
                 button('清空', self.clear_log),
                 button('导出日报', self._open_daily_report),
+                self._copy_status,
             )
         )
         layout.addWidget(self.log_source_status)
@@ -215,8 +217,10 @@ class DiagnosticsPanel:
 
     def copy_log(self):
         self.render_snapshot()
-        if self.visible_log_lines:
+        count = len(self.visible_log_lines)
+        if count:
             QApplication.clipboard().setText('\n'.join(self.visible_log_lines))
+        self._copy_status.setText(f'已复制 {count} 行日志。' if count else '当前没有可复制的日志。')
 
     def export_log(self):
         self.render_snapshot()

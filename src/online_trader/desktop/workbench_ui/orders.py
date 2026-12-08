@@ -109,8 +109,10 @@ class OrdersPanel:
         cancel_buttons: Sequence[QPushButton],
     ) -> None:
         filters = group('筛选', layout)
-        controls = row(QLabel('品种'), self._contract, QLabel('方向'), self._side, QLabel('开平'), self._effect)
-        controls.insertWidget(6, self._source)
+        controls = row(
+            QLabel('品种'), self._contract, QLabel('方向'), self._side, QLabel('开平'), self._effect,
+            QLabel('来源'), self._source,
+        )
         controls.addWidget(self._count)
         controls.addWidget(button('刷新', refresh))
         controls.addWidget(button('导出当前委托', self._export_current))

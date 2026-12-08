@@ -1,7 +1,7 @@
 """Workbench top-level tab bar."""
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPaintEvent, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPaintEvent, QPainter, QPen
 from PySide6.QtWidgets import QTabBar, QWidget
 
 
@@ -19,7 +19,10 @@ class WorkspaceNavigation(QTabBar):
         )
 
     def tabSizeHint(self, index: int) -> QSize:
-        return QSize(155, 47)
+        font = QFont(self.font())
+        font.setBold(True)
+        metrics = QFontMetrics(font)
+        return QSize(max(155, metrics.horizontalAdvance(self.tabText(index)) + 55), max(47, metrics.height() + 18))
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
@@ -33,7 +36,7 @@ class WorkspaceNavigation(QTabBar):
                 painter.setBrush(QColor('#dceaff' if selected else '#eaf2ff'))
                 painter.drawRoundedRect(rect, 8, 8)
             painter.setPen(QColor('#075de5' if selected else '#28394e'))
-            if self.icon_family:
+            if self.icon_family and index < len(self.icons):
                 icon_font = QFont(self.icon_family)
                 icon_font.setPixelSize(17)
                 painter.setFont(icon_font)

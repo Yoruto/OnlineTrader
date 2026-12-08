@@ -6,7 +6,9 @@ from decimal import Decimal
 from html import escape
 
 from PySide6.QtCore import QItemSelectionModel, Qt
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout
+from PySide6.QtWidgets import (
+    QComboBox, QHBoxLayout, QLabel, QLineEdit, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+)
 
 from online_trader.configuration.symbol_csv import match_contract_catalog
 from online_trader.desktop.workbench_ui.formatting import beijing, display_value
@@ -43,11 +45,13 @@ class ManualTradingPanel:
         get_current_view: Callable[[], ProjectionRecord | None],
         get_names: Callable[[], Iterable[str]],
         allows_operation: Callable[[str], bool],
+        quote_is_current: Callable[[], bool] = lambda: True,
     ) -> None:
         self._actions = actions
         self._get_current_view = get_current_view
         self._get_names = get_names
         self._allows_operation = allows_operation
+        self._quote_is_current = quote_is_current
         self._view: ProjectionRecord | None = None
         self._selection_binding: tuple[str, str, str | None] | None = None
         self._price_scope: tuple[str, str, str | None] | None = None
@@ -68,6 +72,7 @@ class ManualTradingPanel:
         self._price_scope = None
         self.manual_code.clear()
         self.manual_price.clear()
+        self._price_feedback.hide()
         self.manual_catalog = None
         self.manual_scoped_codes = ()
         self.manual_catalog_status.clear()
@@ -121,7 +126,6 @@ class ManualTradingPanel:
         *,
         open_session: Callable[[], None],
         load_catalog: Callable[[], bool],
-        legacy_order_buttons: Sequence[QPushButton],
     ) -> None:
         account = group('连接', layout)
         self.manual_status = QLabel('等待账户同步')
@@ -130,7 +134,7 @@ class ManualTradingPanel:
         account.addLayout(
             row(
                 self.manual_status,
-                button('模拟连接设置', open_session),
+                button('连接设置', open_session),
                 QLabel('平仓价格'),
                 self.manual_close_price_mode,
             )
@@ -157,12 +161,18 @@ class ManualTradingPanel:
         self.manual_price.setPlaceholderText('0 = 最新价')
         self.submit_button = button('提交开仓', self.submit)
         self.latest_button = button('用最新价', self.fill_latest)
+        self._price_feedback = QLabel()
+        self._price_feedback.setWordWrap(True)
+        self._price_feedback.hide()
+        self.manual_code.currentTextChanged.connect(self._price_feedback.hide)
+        self.manual_price.textChanged.connect(self._price_feedback.hide)
         self.quick_sizes = []
-        order.addWidget(QLabel('快捷开仓'))
+        order.addWidget(QLabel('快捷开仓（对手价，确认后提交）'))
         for side, label in enumerate(('买开', '卖开')):
             controls = []
             for qty in (1, 2, 5, 10, 20):
                 control = button(f'{label}{qty}', lambda checked=False, s=side, q=qty: self.quick_open(s, q))
+                control.setToolTip('使用当前对手价生成限价，确认后提交。价格框只用于下方的「提交开仓」。')
                 controls.append(control)
                 self.quick_sizes.append(control)
             order.addLayout(row(*controls))
@@ -175,16 +185,15 @@ class ManualTradingPanel:
             control.setMinimumWidth(120)
             order.addLayout(row(QLabel(label), control))
         order.addLayout(row(self.submit_button, self.latest_button))
+        order.addWidget(self._price_feedback)
         self.manual_position = QLabel('选中持仓：无')
         self.manual_close_buttons = {}
-        for qty, label in ((None, '全部平仓'), (1, '平1手'), (5, '平5手')):
+        for qty, label in ((None, '平所选持仓'), (1, '平1手'), (5, '平5手')):
             self.manual_close_buttons[qty] = button(label, lambda checked=False, q=qty: self.close_manual_position(q))
-        self.manual_close_all = button('平所有持仓', lambda: self._actions.close_all())
-        order.addWidget(self.manual_position)
-        order.addLayout(row(*self.manual_close_buttons.values(), self.manual_close_all))
-        if legacy_order_buttons:
-            order.addLayout(row(*legacy_order_buttons))
-        self.manual_notice = QLabel('人工交易需要独立人工范围')
+        self.manual_close_all = button('批量平仓', lambda: self._actions.close_all())
+        self.manual_close_all.setToolTip('按当前可平持仓清单批量提交，需确认。')
+        self.manual_notice = QLabel('等待账户同步。')
+        self.manual_notice.setWordWrap(True)
         order.addWidget(self.manual_notice)
         order.addStretch()
         quote = group('行情盘口', columns, stretch=4)
@@ -199,8 +208,11 @@ class ManualTradingPanel:
         funds.addWidget(self.manual_funds)
         layout.addLayout(columns, 3)
         summary = group('当日委托、成交与持仓', layout, stretch=4)
-        manual_tabs = QTabWidget()
+        self._tabs = QTabWidget()
         self.manual_tables = {}
+        self._pages = {}
+        self.manual_cancel = button('撤所选委托', self.cancel_manual_order)
+        self.manual_cancel_account = button('撤全部挂单', self._actions.cancel_account)
         for key, title, headers in (
             ('orders', '当日委托', ORDER_HEADERS),
             ('trades', '当日成交', TRADE_HEADERS),
@@ -208,15 +220,22 @@ class ManualTradingPanel:
         ):
             grid = table(headers)
             self.manual_tables[key] = grid
-            manual_tabs.addTab(grid, title)
+            page = QWidget()
+            page_layout = QVBoxLayout(page)
+            page_layout.addWidget(grid, 1)
+            if key == 'orders':
+                page_layout.addLayout(row(self.manual_cancel, self.manual_cancel_account))
+            elif key == 'cycles':
+                page_layout.addWidget(self.manual_position)
+                page_layout.addLayout(row(*self.manual_close_buttons.values()))
+                page_layout.addLayout(row(self.manual_close_all))
+            self._pages[key] = page
+            self._tabs.addTab(page, title)
         self.manual_controls_enabled = False
         self.manual_owner_controls = False
-        self.manual_cancel = button('撤单', self.cancel_manual_order)
-        self.manual_cancel_account = button('撤全部挂单', self._actions.cancel_account)
         for key in ('cycles', 'orders'):
             self.manual_tables[key].itemSelectionChanged.connect(self.refresh_manual_selection)
-        summary.addWidget(manual_tabs)
-        summary.addLayout(row(self.manual_cancel, self.manual_cancel_account))
+        summary.addWidget(self._tabs)
 
     def set_controls(self, enabled: bool, *, owner_controls: bool = False) -> None:
         self.manual_controls_enabled = enabled
@@ -237,15 +256,16 @@ class ManualTradingPanel:
             and self._allows_operation('MANUAL_OPEN')
         )
         self.submit_button.setEnabled(ready)
-        self.latest_button.setEnabled(ready)
         for control in self.quick_sizes:
             control.setEnabled(ready)
         if ready:
             message = '提交前确认合约、方向、手数和限价'
         elif (config.get('manual_workbench') or config.get('manual_single_order')) and not bound:
-            message = '请选择当前人工范围内的合约'
+            message = '请选择当前账户允许人工开仓的合约。'
+        elif view is None:
+            message = '请连接账户并等待柜台同步。'
         else:
-            message = '人工开仓需要已同步的独立人工范围'
+            message = '当前暂不可人工开仓，请检查账户连接和交易状态。'
         self.manual_notice.setText(message)
 
     def manual_catalog_edited(self, text):
@@ -311,7 +331,7 @@ class ManualTradingPanel:
             if position
             else '选中持仓：无'
         )
-        self.manual_close_buttons[None].setText('选择持仓平仓' if detail_unavailable else '全部平仓')
+        self.manual_close_buttons[None].setText('查询可平持仓' if detail_unavailable else '平所选持仓')
         for qty, control in self.manual_close_buttons.items():
             control.setEnabled(
                 close_allowed
@@ -341,14 +361,14 @@ class ManualTradingPanel:
         if (current_view or {}).get('detail_unavailable'):
             self._actions.close_positions()
             return
-        if not self._selection_is_current():
+        if self._tabs.currentWidget() is not self._pages['cycles'] or not self._selection_is_current():
             return
         selected = self.selected_manual_ids('cycles')
         if len(selected) == 1:
             self._actions.close_cycle(selected[0], quantity)
 
     def cancel_manual_order(self) -> None:
-        if not self._selection_is_current():
+        if self._tabs.currentWidget() is not self._pages['orders'] or not self._selection_is_current():
             return
         selected = self.selected_manual_ids('orders')
         if selected:
@@ -397,8 +417,12 @@ class ManualTradingPanel:
 
     def fill_latest(self):
         market = self.current_market()
-        if market.get('fresh') and market.get('last'):
+        if self._quote_is_current() and market.get('fresh') and market.get('last'):
             self.manual_price.setText(market['last'])
+            self._price_feedback.hide()
+        else:
+            self._price_feedback.setText('所选合约暂无可用的最新价，请等待行情更新。')
+            self._price_feedback.show()
 
     def current_market(self):
         return next(

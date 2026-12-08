@@ -256,6 +256,7 @@ class WorkbenchDingTalk(QObject):
         row = QHBoxLayout()
         test = QPushButton('测试推送')
         test.clicked.connect(lambda: use_inputs(self.test))
+        self.status_changed.connect(lambda _: test.setDisabled(self._test_pending))
         row.addWidget(test)
         save = QPushButton('保存通知设置')
         save.clicked.connect(lambda: use_inputs(self.save))

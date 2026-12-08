@@ -608,7 +608,7 @@ class SettingsDialog(QDialog):
 
     def _confirm_template_overwrite(self):
         name = self.template_combo.currentText()
-        if name and QMessageBox.question(self, "覆盖模板", f"用当前预览的33项交易参数覆盖模板“{name}”？旧版本将保留。",
+        if name and QMessageBox.question(self, "覆盖模板", f"用当前预览的交易参数覆盖模板“{name}”？旧版本将保留。",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
             self.save_template(name, overwrite=True)
 

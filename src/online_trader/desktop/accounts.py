@@ -1,6 +1,9 @@
 """Account editing UI. Saving/selecting never starts an execution connection."""
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QPushButton,
     QFormLayout,QTableWidget,QTableWidgetItem,QMessageBox,QComboBox)
+from PySide6.QtCore import Qt
+
+from online_trader.diagnostics.redaction import redact_text
 from online_trader.errors import TraderError
 
 
@@ -11,6 +14,7 @@ class AccountDialog(QDialog):
         self.setWindowTitle('OnlineTrader · 账户管理');self.resize(900,650)
         layout=QVBoxLayout(self)
         self.notice=QLabel('SimNow / 快期模拟账户 · 选择账户不登录。口令仅保存在当前 Windows 用户的凭据管理器。');self.notice.setWordWrap(True);layout.addWidget(self.notice)
+        self.notice.setTextFormat(Qt.PlainText)
         self.table=QTableWidget(0,5);self.table.setHorizontalHeaderLabels(['名称','登录身份','环境','公司 / 线路','账户标识'])
         self.table.setSelectionBehavior(QTableWidget.SelectRows);self.table.setEditTriggers(QTableWidget.NoEditTriggers);layout.addWidget(self.table)
         form=QFormLayout();self.alias=QLineEdit();self.username=QLineEdit();self.username.setEchoMode(QLineEdit.Password)
@@ -61,12 +65,19 @@ class AccountDialog(QDialog):
         self.clear_credentials()
 
     def _apply(self,callback):
-        try:callback();self.reload();self.notice.setText('操作已保存。账户连接和新增交易权限没有改变。')
+        try:
+            callback()
+            self.reload()
+            self.notice.setText('操作已保存。账户连接和新增交易权限没有改变。')
         except TraderError as error:
             if error.code=='E_REVISION_CONFLICT':
                 self.reload()
-            message = '正在刷新或启动账号，请稍后重试。' if error.code=='E_ACCOUNT_BUSY' else error.code
-            self.notice.setText('账户操作未完成 · '+message)
+            message = (
+                '正在刷新或启动账号，请稍后重试。'
+                if error.code == 'E_ACCOUNT_BUSY'
+                else redact_text(str(error))
+            )
+            self.notice.setText(f'账户操作未完成 · {message}（{error.code}）')
         finally:self.clear_credentials()
 
     def add(self):self._apply(lambda:self.store.change('add',expected_revision=self.state['revision'],alias=self.alias.text(),username=self.username.text(),broker=self.broker.text(),line=self.line.text(),provider=self.provider.currentData()))
@@ -95,7 +106,17 @@ class AccountDialog(QDialog):
             fields={'market_username':self.market_username.text(),'market_password':self.market_password.text()} if row['provider']=='TQ_SIMNOW' else {}
             self.store.save_credentials(row['account_id'],self.username.text(),self.password.text(),**fields)
         self._apply(action)
-    def forget(self):self._apply(lambda:self.store.forget_credentials(self.selected()['account_id']))
+    def forget(self):
+        try:
+            account = self.selected()
+        except TraderError:
+            self.notice.setText('请先选择要清除凭据的账户。（E_ACCOUNT）')
+            return
+        if QMessageBox.question(
+            self, '忘记凭据', f"清除「{account['alias']}」已保存的登录凭据？下次连接时需要重新保存。",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes:
+            self._apply(lambda: self.store.forget_credentials(account['account_id']))
     def delete(self):
         if QMessageBox.question(self,'删除账户档案','删除所选档案及保存的凭据？原账本和历史证据保留。')==QMessageBox.Yes:
             self._apply(lambda:self.store.change('delete',expected_revision=self.state['revision'],account_id=self.selected()['account_id']))

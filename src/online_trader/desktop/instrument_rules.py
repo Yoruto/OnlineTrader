@@ -99,8 +99,11 @@ class InstrumentRulesPanel(QGroupBox):
         self.fee_input.setValue(float(self.fee_add))
         apply = QPushButton('应用')
         apply.clicked.connect(self.apply_markup)
+        self.markup_status = QLabel()
+        self.margin_input.valueChanged.connect(self.markup_status.clear)
+        self.fee_input.valueChanged.connect(self.markup_status.clear)
         for widget in (QLabel('保证金 +'), self.margin_input, QLabel('个百分点'),
-                       QLabel('手续费 +'), self.fee_input, QLabel('元／手'), apply):
+                       QLabel('手续费 +'), self.fee_input, QLabel('元／手'), apply, self.markup_status):
             markup.addWidget(widget)
         markup.addStretch()
         layout.addLayout(markup)
@@ -112,6 +115,7 @@ class InstrumentRulesPanel(QGroupBox):
         source.addWidget(import_button)
         source.addWidget(self.source_label, 1)
         layout.addLayout(source)
+        layout.addWidget(QLabel('「表」表示采用导入规则表保证金，「⚠」表示行情与规则表保证金有差异。'))
         self.grid = _table(('品种','交易所','保证金（交易所）','保证金（公司）','手续费（交易所）','手续费（公司）'))
         layout.addWidget(self.grid, 1)
         self.render()
@@ -153,6 +157,7 @@ class InstrumentRulesPanel(QGroupBox):
             QMessageBox.warning(self, '期货公司加价', str(error))
             return
         self.margin_add, self.fee_add = margin, fee
+        self.markup_status.setText('已保存并应用。')
         self.log(f'[品种信息] 公司加价：保证金 +{margin:.2f} 个百分点，手续费 +{fee:.2f} 元／手')
         self.render()
 
@@ -181,6 +186,7 @@ class InstrumentRulesPanel(QGroupBox):
         layout.addWidget(grid, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.Apply | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Apply).setText('应用导入')
+        buttons.button(QDialogButtonBox.Cancel).setText('取消')
         buttons.button(QDialogButtonBox.Apply).clicked.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)

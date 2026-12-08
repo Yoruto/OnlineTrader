@@ -108,10 +108,9 @@ class MarketOverview:
             self.decision_fields[field] = value
         self.decision_reason = QLabel('—', objectName='decisionReason')
         self.decision_reason.setTextFormat(Qt.PlainText)
+        self.decision_reason.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.decision_reason.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.decision_reason.setWordWrap(True)
-        self.decision_reason.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.decision_reason.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.decision_reason.setFixedHeight(58)
         explanation.addWidget(self.decision_reason)
         self.grid.currentCellChanged.connect(self._select_market)
 

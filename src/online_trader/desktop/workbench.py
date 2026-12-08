@@ -67,7 +67,10 @@ def display_cell(key,value):
     if key=='quote_time_reason':
         return QUOTE_TIME_MESSAGES.get(value, value or '—')
     if key=='close_route_review' and isinstance(value,dict):
-        if value.get('status')=='BLOCKED':return '待核对 · '+value['error_code']
+        if value.get('status') == 'BLOCKED':
+            code = value.get('error_code')
+            message = format_reason_text(code)
+            return '平仓条件待核对' if code is None or message == code else f'待核对 · {message}'
         if value.get('status')=='NO_OWNED_QUANTITY':return '无自有持仓'
         routes=' / '.join(('平今' if r['native_offset']=='CLOSETODAY' else '平仓')+' '+str(r['quantity'])+'手' for r in value.get('routes',[]))
         return f"今{value['owned_today']} / 昨{value['owned_historical']} · {routes or '已预占'}（核对预览）"
@@ -211,6 +214,7 @@ class WorkbenchWindow(QMainWindow):
             table.setSelectionBehavior(QTableWidget.SelectRows)
             self.tables[name]=table
         self.connection_detail=QLabel('尚未连接 · 等待柜台同步')
+        self.connection_detail.setWordWrap(True)
         self.filter_input=QLineEdit()
         self.filter_input.setPlaceholderText('搜索合约、名称或月份')
         self.filter_input.textChanged.connect(self.filter_markets)
@@ -231,10 +235,10 @@ class WorkbenchWindow(QMainWindow):
             ('arm','启动策略 (F5)',self.start_strategy),('close','平选定自有仓',self.close_selected),
             ('flatten','平仓后停开',self.flatten),('cancel','撤所选自有单',self.cancel_selected),
             ('cancel_entries','撤自有开仓单',self.cancel_entries),('buy','手动开多',lambda:self.manual_open('LONG')),
-            ('sell','手动开空',lambda:self.manual_open('SHORT')),('reconcile','请求完整核对',self.reconcile),
+            ('sell','手动开空',lambda:self.manual_open('SHORT')),('reconcile','重新核对',self.reconcile),
             ('receipt','查询上次回执',self.receipt),('adopt','核对并调整所选持仓',self.adopt_selected),
             ('lot_review','核对等量换仓',lambda:self.adopt_selected(lot_review=True)),
-            ('cancel_account','账户全部撤单',self.cancel_account),('historical_orders','回补历史原单',self.import_historical_orders),
+            ('cancel_account','撤全部挂单',self.cancel_account),('historical_orders','回补历史原单',self.import_historical_orders),
             ('order_archive','查询原单留档',self.query_order_archive),
             ('symbol_enable','启用品种新增',lambda:self.set_symbol_entries(True)),
             ('symbol_pause','停用品种新增',lambda:self.set_symbol_entries(False)),
@@ -619,7 +623,7 @@ class WorkbenchWindow(QMainWindow):
         elif v['configuration'].get('age_filter_enabled'):
             age_sec = market_health.get('max_quote_age_seconds')
             diagnostic_notice += f' · 开仓报价年龄限制({age_sec}秒)' if age_sec else ' · 开仓报价年龄检查已启用'
-        self.connection_detail.setText(f"账户连接：{'已连接' if c['broker_connected'] else '未连接'} · 事实同步：{'完整' if c['synchronized'] else '不完整'} · 通道：{'故障' if c['fault'] else '无已知故障'} · 持仓核对：{'待处理' if c['recovery_required'] else '无未决屏障'} · 时钟：{'故障' if c['clock_fault'] else '无已知故障'} · {authority_label}：{v['entry_authority']}" + diagnostic_notice)
+        self.connection_detail.setText(f"账户连接：{'已连接' if c['broker_connected'] else '未连接'} · 事实同步：{'完整' if c['synchronized'] else '不完整'} · 通道：{'故障' if c['fault'] else '无已知故障'} · 持仓核对：{'待处理' if c['recovery_required'] else '无未决屏障'} · 时钟：{'故障' if c['clock_fault'] else '无已知故障'} · {authority_label}：{DISPLAY.get(v['entry_authority'], '待核对')}" + diagnostic_notice)
         table_domains = {
             'markets': frozenset({'markets'}),
             'protection': frozenset({'cycles'}),
@@ -648,14 +652,14 @@ class WorkbenchWindow(QMainWindow):
                         item = table.item(i, j) if self._runtime_mode else None
                         if item is None:
                             item = QTableWidgetItem(label)
-                            item.setToolTip(str(value))
+                            item.setToolTip(label)
                             table.setItem(i, j, item)
                             resized = True
                         else:
                             if item.text() != label:
                                 item.setText(label)
-                            if item.toolTip() != str(value):
-                                item.setToolTip(str(value))
+                            if item.toolTip() != label:
+                                item.setToolTip(label)
                 if resized:
                     table.resizeColumnsToContents()
                     for column in range(table.columnCount()):
@@ -678,14 +682,11 @@ class WorkbenchWindow(QMainWindow):
                           str(sum(v.get('history_omitted', {}).values())) + ' 条。' if v.get('history_truncated') else '')
         capacity_notice = ('当前明细超过容量，省略 ' + str(sum(v.get('detail_omitted', {}).values())) +
                            ' 条。可停止策略、撤自有开仓单或平仓。平仓时向执行器查询可操作持仓。')
-        source_notice = ('状态来自目标执行 Owner' if
-                         v['configuration'].get('execution_core') == 'DSV_TARGET_EXECUTION'
-                         else '状态来自原内核')
         age_tier, age_sec = self.snapshot_age_tier()
         stale_notice = (
-            f'无法确认后台最新状态（已超过 {age_sec} 秒未收到刷新），请核查运行进程/日志；仍可向 Owner 提交停策略、撤单或平仓请求。'
+            f'无法确认后台最新状态（已超过 {age_sec} 秒未收到刷新），请核查运行进程/日志；仍可向交易服务提交停策略、撤单或平仓请求。'
             if self._stale and age_tier == 'UNKNOWN_BACKEND' and age_sec is not None else
-            f'工作台快照已滞后 {age_sec} 秒（显示上次确认数据；后台策略由 Owner 独立维持，可提交降风险请求）。'
+            f'工作台快照已滞后 {age_sec} 秒（显示上次确认数据；策略由交易服务维持，可提交降风险请求）。'
             if self._stale and age_sec is not None else
             f'界面更新偏慢（快照已滞后 {age_sec} 秒）。'
             if age_tier == 'SLOW' and age_sec is not None else ''
@@ -694,7 +695,7 @@ class WorkbenchWindow(QMainWindow):
             '当前摘要不完整，请通过执行器核对控制请求。' if v['truncated'] else
             stale_notice or
             history_notice or
-            self._control_notice or source_notice + '；行情来源时间与新鲜度单独显示。关闭工作台保留原持仓保护。')
+            self._control_notice or '关闭窗口并驻留托盘时，后台继续运行并维持持仓保护。')
 
     def filter_markets(self):
         table=self.tables['markets'];term=self.filter_input.text().casefold()
@@ -765,9 +766,6 @@ class WorkbenchWindow(QMainWindow):
 
     def reconcile(self):
         self._commands.reconcile()
-
-    def dispose_startup_pending(self):
-        self._commands.dispose_startup_pending()
 
     def query_order_archive(self):
         self._commands.query_order_archive()

@@ -132,12 +132,6 @@ def attention_summary(
         }
         and not str(code).startswith('MARKET_FEED_')
     ]
-    startup_pending = [
-        row
-        for row in (connection.get('startup_evidence_pending') or ())
-        if isinstance(row, Mapping) and row.get('contract_id')
-    ]
-    external = view.get('external_positions') or []
     unknown_orders = [
         row
         for row in view.get('orders', ())
@@ -360,7 +354,8 @@ class HomeAttentionPanel:
         attention.setSpacing(6)
         self.home_pending = QLabel(objectName='homePending')
         self.home_pending.setTextFormat(Qt.PlainText)
-        self.home_pending.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.home_pending.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.home_pending.setWordWrap(True)
         attention.addWidget(self.home_pending, 1)
         self.home_reconcile_button = QPushButton('重新核对')
         self.home_reconcile_button.setObjectName('homeAttentionAction')
@@ -374,7 +369,6 @@ class HomeAttentionPanel:
         policy = self.home_attention.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         self.home_attention.setSizePolicy(policy)
-        self.home_attention.setFixedHeight(self.home_reconcile_button.sizeHint().height() + 4)
         self._home_detail_target = None
         layout.addWidget(self.home_attention)
 
@@ -432,11 +426,10 @@ class HomeAttentionPanel:
                 or row.get('cancel_status') == 'UNKNOWN'
                 for row in ((view or {}).get('orders') or ())
             )
-            has_startup_pending = bool(conn.get('startup_evidence_pending'))
             self._last_reconcile_eligible = bool(
                 attention['reconcile']
                 and connected
-                and (synced or owner_fault_present or has_clock_fault or has_unknown_orders or has_startup_pending)
+                and (synced or owner_fault_present or has_clock_fault or has_unknown_orders)
             )
             self.home_reconcile_button.setEnabled(self._last_reconcile_eligible and can_reconcile)
             self._home_detail_target = attention['detail_target']

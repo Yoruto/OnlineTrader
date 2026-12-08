@@ -1,5 +1,8 @@
 """Qt stylesheet for the Trading Workbench shell."""
 
+import re
+
+
 STYLE = """
 QWidget { color: #162236; }
 QWidget#tradingWorkspace { background: #f4f7fb; }
@@ -129,3 +132,12 @@ QPlainTextEdit#runtimeLog {
     border-radius: 6px; font-family: Consolas;
 }
 """
+
+
+def style_for_font_size(size_pt: int) -> str:
+    # Preserve the existing visual hierarchy at the default 12 pt setting.
+    return re.sub(
+        r'font-size: (\d+)px',
+        lambda match: f'font-size: {round(int(match[1]) * size_pt / 12)}px',
+        STYLE,
+    )
