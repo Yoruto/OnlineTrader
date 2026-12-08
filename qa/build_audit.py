@@ -34,8 +34,6 @@ def main():
     parser.add_argument('--check',type=Path,required=True)
     parser.add_argument('--smoke-template',type=Path,default=None,
                         help='Optional external smoke script template (no historical output path hardcoded)')
-    parser.add_argument('--include-legacy-rehearsals',action='store_true',
-                        help='Also execute legacy dsv_session/workbench/crossday rehearsal scripts')
     args=parser.parse_args()
     from online_trader import __version__
     name=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+__version__.split('.')[-1]+'-'+uuid.uuid4().hex[:8]
@@ -86,10 +84,6 @@ def main():
         else:
             smoke.write_text(_DEFAULT_WHEEL_PROBE, encoding='utf-8')
         run('installed-smoke',[python,'-I',smoke],cwd=out)
-        if args.include_legacy_rehearsals:
-            run('installed-dsv-ipc',[python,'-I',ROOT/'qa/dsv_session_rehearsal.py','--output',out/'installed-dsv-ipc'],cwd=out)
-            run('installed-workbench-ipc',[python,'-I',ROOT/'qa/workbench_rehearsal.py','--output',out/'installed-workbench-ipc'],cwd=out)
-            run('installed-crossday-ipc',[python,'-I',ROOT/'qa/crossday_rehearsal.py','--output',out/'installed-crossday-ipc'],cwd=out)
         install=clean/'Lib/site-packages'
         assert all((install/name).read_bytes()==raw for name,raw in product.items())
         assert not (install/'tqsdk').exists()
@@ -100,7 +94,6 @@ def main():
             complete_check={'path':str(args.check.resolve()),'sha256':digest(args.check),'tests':check['tests']},
             source_sha256=check['source_sha256'],validation_sha256=check['validation_sha256'],
             isolated_smoke_template_sha256=template_sha,installed_smoke_sha256=digest(smoke),core_sdk_absent=True,
-            legacy_rehearsals_executed=bool(args.include_legacy_rehearsals),
             broker_connections=0,real_orders=0,visible_online_acceptance='NOT_RUN')
     except BaseException as error:report.update(status='FAIL',error=str(error),traceback=traceback.format_exc())
     finally:
