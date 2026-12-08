@@ -144,8 +144,8 @@ class RestoreMonthStopHistoryTests(unittest.TestCase):
             day_stopped_reason=MONTH_STOP_REASON, calendar=calendar,
         )
         self.assertEqual(result['month_stop'], '2026-12')
-        self.assertFalse(result['day_stopped'])
-        self.assertIsNone(result['day_stopped_reason'])
+        self.assertTrue(result['day_stopped'])
+        self.assertEqual(result['day_stopped_reason'], MONTH_STOP_REASON)
         self.assertEqual(result['stop_days'], ['2026-11-26', '2026-11-27', '2026-12-01'])
 
     def test_explicit_failed_sync_day_breaks_a_streak(self):
