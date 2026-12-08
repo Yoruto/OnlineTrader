@@ -11,7 +11,7 @@ Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Tradi
   - `session_tools.py`：账户选择器、定时启动与辅助工具窗口；
   - `market_reads_coordinator.py`（`WorkbenchMarketCoordinator`）：合约目录缓存与有界排队的参考行情/偏移读取。
 - **独立展示组件与后台 Worker（`src/online_trader/desktop/workbench_ui/`）**：
-  - 核心面板：`MarketOverview`（行情表、策略解释、原生分钟图与告警摘要）、`StrategyPositionsPanel`、`OrdersPanel`、`AccountHistoryPanel`（分页查询、延迟刷新与 `history_sync_status` 同步状态摘要；手动区间/全量回溯按钮尚未接入 UI）、`ManualTradingPanel`、`ParameterWorkspace`、`AccountSettingsPanel`、`ConnectionMonitorPanel`、`EquityPanel`、`DiagnosticsPanel`、`SessionHoursPanel`、`HomeAttentionPanel`、`MarketFeedMonitorPanel`；
+  - 核心面板：`MarketOverview`（行情表、策略解释、原生分钟图与告警摘要）、`StrategyPositionsPanel`、`OrdersPanel`、`AccountHistoryPanel`（分页查询、延迟刷新与 `history_sync_status` 同步状态摘要；「同步历史结算单」按所选起止日同步，两端均选「全部」时同步最近 5 个已结束交易日。「全量同步」按可用交易日历回溯）、`ManualTradingPanel`、`ParameterWorkspace`、`AccountSettingsPanel`、`ConnectionMonitorPanel`、`EquityPanel`、`DiagnosticsPanel`、`SessionHoursPanel`、`HomeAttentionPanel`、`MarketFeedMonitorPanel`；
   - 后台卸载与纯视图状态：`log_worker.py`、`export_worker.py` 将日志解析与报表导出移出 GUI 线程，`view_state.py` 收敛纯显示态计算；
   - **静态导入边界**：`scripts/static_gate.py` 中的 `WORKBENCH_SHELL_MODULES` 禁止 `desktop/workbench_ui/*` 反向导入壳层或客户端模块（`workbench`、`workbench_layout`、`workbench_shell`、`runtime_client`、`runtime_bootstrap`）；组件通过显式参数、信号或回调交互，Qt 控件严格在 GUI 线程更新，定时器与 Worker 由创建方在确认退出后停止。
 
@@ -42,9 +42,9 @@ Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Tradi
 - **投影过期与 `OWNER_RECHECK_OPERATIONS`**：
   - 客户端处于 `STALE` / `SYNCHRONIZING` 时，阻止开新仓、启动策略、修改参数等新增风险操作；
   - 若已有目标归属基线且未断连/存储故障（`E_STORAGE`），放行降风险操作（停策略、暂停开仓、撤单 `CANCEL_SELECTED`、人工平仓 `MANUAL_CLOSE` / `MANUAL_CLOSE_ALL`、全平并停止、重新核对），由 Owner 按最新实态裁决；
-  - 不得把界面 `STALE` 误判为「Owner 行情滞后」；仅当 Owner 明确返回 Standalone 的 `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>`（或 Legacy 的 `DSV_QUOTE_AGE_EXCEEDED`）时显示行情滞后或断流提示。
+  - 不得把界面 `STALE` 误判为「Owner 行情滞后」；仅当 Owner 明确返回 Standalone 的 `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>`时显示行情滞后或断流提示。
 - **状态提示与断线重连**：
-  - Standalone 下不再因时钟异常、单合约未确认子单、来源库旁路故障或启动证据不足锁死整个工作台（本机未确认子单保留 8 秒防重窗口后由 Owner 自动释放；跨日遗留旧单与残余非人工昨仓由 Runtime 在 `DISARMED` 下自动撤单与平仓清理并通过 `connection.cross_day_cleanup` 展示只读进度，Standalone 界面不展示跨日人工处置按钮/确认弹窗且拒绝 `RESOLVE_CROSS_DAY_ORDERS`；`CROSS_DAY_MANUAL_REVIEW_REQUIRED`、`STARTUP_EVIDENCE_PENDING`、`EXTERNAL_ORDER_PRICE_CONFLICT` 仅作为 Replacement/Legacy 对照路径保留）；
+  - 换日后界面显示 `NOT_STARTED`。Owner 同步新交易日的柜台事实并预览目标，用户点击「启动策略」且快照完整后才按目标收敛。旧单的本地过期与柜台撤单分别核对，详见 [换日规范](day-rollover.md)。
   - 运行中失联时底部显示已等待时间与 30 秒重试倒计时，支持「立即重连」查询原执行器状态。
 - **左侧导航分区（`WorkbenchLayout`）**：5 个一级分区——`交易工作台`（行情监控、策略持仓）、`订单与成交`（当前委托、自有成交、自有历史订单、账号委托历史、账号成交历史、对账与报表、手动下单）、`策略参数`（监控合约、交易参数与模板、偏移计算、算法执行）、`日志与诊断`（运行事件、连接与行情含 `MarketFeedMonitorPanel` 双行情只读对照面板、命令回执）、`账户与设置`（账户、系统设置、品种信息及可选软件更新）。`MarketFeedMonitorPanel` 按北京时间毫秒级格式做增量刷新（隐藏标签页延后刷新），不直接读取原始录制文件。
 
@@ -54,8 +54,8 @@ Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Tradi
 
 - **关闭窗口（`X`）**：默认最小化到托盘，Runtime Owner 继续在后台维持订单与保护责任。
 - **监控态账户冷切换**：在 `MONITORING`（无本机活跃交易责任）下，保持 Workbench 打开，经 `SAFE_STOP_FOR_MAINTENANCE` 安全退出旧账户 Runtime 后再拉起新账户 Runtime，绝不触发平仓。
-- **显式退出**：从托盘选择「退出 OnlineTrader」（或关闭托盘驻留后点 `X`），无持仓与活动委托时自动安全停机；存在持仓或在途委托时须用户确认 `FLATTEN_THEN_STOP`；Qt 进程必须等待 Owner 与 `runtime-view-process` 完全退出后才结束。
-- **子进程隔离与 UI 卡顿监控**：Workbench 或 `runtime-view-process` 崩溃时 Owner 保持既有责任；内置 `UiHangMonitor` 后台线程每 1 秒巡检主线程心跳（默认 5 秒阈值），触发时异步落盘 `ui-hang-diagnostics.jsonl` 与 `ui-hang-faulthandler.log`。
+- **显式退出**：从托盘选择「退出 OnlineTrader」（或关闭托盘驻留后点 `X`），无持仓与活动委托时自动安全停机；存在持仓或在途委托时须用户确认 `FLATTEN_THEN_STOP`；Qt 进程必须等待 Owner 安全退出后才结束。
+- **子进程隔离与 UI 卡顿监控**：Workbench 崩溃时 Owner 保持既有责任；内置 `UiHangMonitor` 后台线程每 1 秒巡检主线程心跳（默认 5 秒阈值），触发时异步落盘 `ui-hang-diagnostics.jsonl` 与 `ui-hang-faulthandler.log`。
 
 ---
 

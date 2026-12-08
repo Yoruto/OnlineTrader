@@ -5,44 +5,11 @@ description: Develop or debug OnlineTrader Standalone Trading Runtime, Target Ow
 
 # Standalone Trading Runtime Development
 
-Start with [AGENTS.md](../../../AGENTS.md), [architecture.md](../../../docs/architecture.md), [runtime.md](../../../docs/runtime.md), and [storage.md](../../../docs/storage.md). Check [HANDOVER.md](../../../docs/HANDOVER.md) for onboarding and open roadmap items, and read [diagnostics.md](../../../docs/diagnostics.md) when modifying diagnostic event schemas, redaction, evidence sinks, or uploads. For PySide6 Workbench UI use `workbench-ui-dev`; for incident log triage use `live-trading-diagnostics`; for diff/PR audits use `trading-change-review`.
+从用户操作对应的柜台事实或工作台命令开始，沿单一 Owner 的调用链定位第一处差异。模块入口见[架构](../../../docs/architecture.md)，业务约束见[运行时合同](../../../docs/runtime.md)。
 
-## Core invariants
+- 订单与平仓：依次检查 `order_risk.py` 的剩余占量、`execution_planner.py` 的意图优先级、Controller 的发送前 Journal 和 SDK 原生回报。检查迟到回报重绑时复用同一笔子单证据。
+- 启动与换日：对照[换日规范](../../../docs/day-rollover.md)核实授权、新日完整快照和旧单是否仍活跃，再检查 `runner_preview.py` 的目标推算。
+- 行情门禁：从 `market_permissions.py` 和 `market_health.py` 分别追查交易时段与新开仓报价年龄，逐项核对开、平、撤的影响。
+- 存储与维护：按[存储合同](../../../docs/storage.md)区分临时执行库、本机人工来源与历史缓存。切号或更新从 `SAFE_STOP_FOR_MAINTENANCE` 追到进程退出回执。
 
-0. **Continuous Tradability & Binary Attribution Principles (Top Design Principles — see `AGENTS.md` §3 #9–#10 & `docs/runtime.md`)**:
-   - **Non-blocking tradability**: As long as **account data is normal, market data is normal, and strategy is normal**, Standalone MUST remain able to trade. Non-storage errors (`owner_tick.py`, `_PERSISTENT_DISARM_CODES = frozenset()`), single-contract issues, clock-sync warnings, or reconciliation/attribution uncertainties must NOT disarm or block trading.
-   - **Binary classification only**: Classify and process all orders, executions, and positions strictly into two categories via `manual_inventory.py` + `dsv_storage/manual_origins.py`: **(a) locally recorded manual operations** and **(b) non-manual operations (regardless of whether produced by local strategy or elsewhere)**.
-   - **Minimal physical guardrails retained in Standalone**: `DISARMED` zero auto-orders, initial/reconnect live broker snapshot wait, exchange session phase & open `QUOTE_AGE`, 8-second short-TTL anti-duplicate window (`_STANDALONE_UNCONFIRMED_TTL_SECONDS = 8.0`), exchange rejection backoff, and `E_STORAGE` fail-stop.
-1. **Single Owner / Single Sender / Single SQLite Writer**: Only `StandaloneDsvOwner` holds `DsvSdkAdapter` and writes the per-boot temporary `Journal` (deleted on exit; never handed off across boots). Broker account is the sole authority for positions, orders, trades, and funds (`DsvSdkAdapter._capture_account_positions()` captures a unified account-level snapshot).
-   - **Approved Limited Exceptions (Isolated Read-Only CTP Subprocesses)**:
-     - Optional read-only CTP `MdApi` subprocess (`--ctp-md-worker`, `gateway/ctp_worker.py`, `gateway/ctp_market.py`, `dsv_runtime/market_feed.py`, config `<runtime-root>/market-data.json`) for P1/P2 shadow observation (`TQ_ONLY` / `DUAL_OBSERVE`; `DUAL_SELECTED` not open yet). Must never create `TraderApi`.
-     - Short-lived read-only SimNow settlement query subprocess (`--ctp-settlement-worker`, `gateway/ctp_settlement.py`, invoked by `runtime/history_sync.py` `AccountHistorySyncWorker`) strictly calling `ReqAuthenticate`/`ReqUserLogin`/`ReqQrySettlementInfo`.
-     - Neither subprocess may place/cancel orders, access the control pipe or temporary `Journal`, write authoritative trading facts, or affect TqSdk strategy signals / `FEED_ENTRY_BLOCKED_STATES`.
-2. **`NOT_STARTED` Safety & Unified Convergence**: `auth_mode` follows 3+1 states (`NOT_STARTED` / `TRADING` / `USER_STOPPED` / `MAINTENANCE`). `NOT_STARTED` (cold start & post-rollover) syncs facts and previews Plan B targets only—never sends orders, closes, or cancels. `TRADING` converges Actual to Target uniformly via `_plan_side_close()` (including overnight/unconfigured/external holdings -> `0`, preserving provable local same-day manual positions). `USER_STOPPED` stops opens and auto-convergence while preserving active protective exits. Never treat `position_known=False` as 0 (`DEFERRED_FACTS_INCOMPLETE`), never guess SHFE/INE `CLOSETODAY`/`CLOSE` when `position_buckets_inconsistent=True`, and never let one contract's missing facts block other contracts.
-3. **Unified Order Risk, Execution Planning & 8s Short-TTL Anti-Duplicate (`order_risk.py`, `execution_planner.py`, `target_execution.py`, `controller.py`, `controller_convergence.py`, `controller_reconciliation.py`, `sdk_reconciliation.py`)**:
-   - Persist child intent before SDK call (`commit-before-send`).
-   - Single `_unconfirmed_first_seen` cache + `_reconcile_unconfirmed_orders()` (no background Probe FSM or extra SDK connection). On `SEND_POSSIBLE`/`UNKNOWN`/`CALL_RETURNED`: retain max remaining reservation for `_STANDALONE_UNCONFIRMED_TTL_SECONDS = 8.0` (or until fresh reconnect snapshot proves absence); release via `local_ttl_expiry` (never forging `DEFINITELY_NOT_SENT`), apply 60s OPEN TTL cooldown + 8s REDUCE manual-bucket hold, and allow late native `ORDER`/`TRADE` acks to re-bind cleanly (including after `settle()`).
-   - All exit paths share one account/contract/direction/bucket close budget (`SHFE`/`INE` split today/history buckets from live broker facts, preferring `CLOSETODAY` for same-day strategy positions; `DCE`/`CZCE`/`CFFEX`/`GFEX` set `historical_first_on_combined=True`). Keep single-round `CANCELLING_NON_STRATEGY_ORDERS` sequencing without `EXTERNAL_ORDER_PRICE_CONFLICT` deadlocks.
-   - Allocate capacity in priority order: cancels -> forced close & stop-loss -> other protective & manual closes -> convergence -> ordinary opens (with optional `controller_algo.py` refinement).
-4. **Cross-Day Rollover & Plan B Startup (`runner_protection.py`, `runner_preview.py`, `startup_inference.py`)**:
-   - On `_roll_day()`, auto-expire prior-day unresolved local children (`CROSS_DAY_ORDER_AUTO_EXPIRED`), clear prior-day positions (`CROSS_DAY_RESIDUAL_POSITION_RESET`), and reset `auth_mode='NOT_STARTED'` (`running=False`) with zero auto-closes or auto-cancels until the user explicitly starts trading.
-   - `runner_preview.py` uses per-contract `position_known` + `summarize_today_trades()` and degrades incomplete startup evidence directly to `PROVED` (if flat) or `UNPROVED` (if holding non-manual positions).
-5. **Market Health, Quote Freshness & Permissions (`market_health.py`, `market_permissions.py`, `runner.py`)**:
-   - `quote_fresh_for_open` and `FEED_ENTRY_BLOCKED_STATES` (`RECONNECTING`, `RESYNCHRONIZING` — `FEED_SUSPECTED_STALLED`, `OWNER_STALLED`, `CLOCK_UNCERTAIN` are monitoring-only) gate **new opens only** (`QUOTE_AGE`, `FEED_HEALTH_BLOCK`, projection `MARKET_FEED_<status>`). Never block protective exits, scheduled closes, or cancels on open quote-age, `clock_unverified`, or `QUOTE_LEADS_LOCAL_UTC` without NTP.
-   - Unsent opens deferred by `QUOTE_REVISION_CHANGED`, `NATIVE_QUOTE_NOT_CURRENT`, or `QUOTE_AGE` stay `AWAITING_FRESH_QUOTE` without failure penalty until a newer fresh quote arrives.
-   - `OPEN` broker phase rejections (`open_only=True`) never close `can_close`/`can_cancel`. `BROKER_MARKET_PHASE` uses `(5, 15, 30, 60)`s backoff; stuck cancels retry every 5s (up to 4 attempts) then probe periodically every 120s without any permanent cap, rolling back retry count on local `E_DSV_MARKET_PHASE` rejection.
-6. **Contract Identity, Startup Metadata, Process Identity & Maintenance (`instrument_identity.py`, `startup_metadata.py`, `maintenance_policy.py`, `shutdown.py`, `process_identity.py`, `instance_registry.py`)**:
-   - Use unified contract parsing in `configuration/instrument_identity.py` (`MAX_SYMBOLS = 64`; no offline month generation; enforce exchange ownership, CZCE horizon, three-state catalog, and contract expiry/horizon across runtime and CSV/XLSX imports).
-   - Derive `MONITORING` / `TRADING` / `DRAINING` solely from `ResponsibilitySummary` (`NONE`/`ACTIVE`/`DRAINING`/`UNKNOWN`); do not block maintenance on `clock_fault` or non-storage alerts.
-   - `SAFE_STOP_FOR_MAINTENANCE` (`SWITCH_ACCOUNT`, `UPDATE`, `RESTART_CONFIG`) emits `DSV_MAINTENANCE_COMPLETION/1` and must **never** trigger `FLATTEN_THEN_STOP`.
-   - Use `runtime-instance.json` (`instance_registry.py`) + `process_identity.py` (`GetProcessTimes` + `WaitForSingleObject`) for PID-reuse-safe liveness/exit waits, `_PipeHandleOwner` (`transport/named_pipe.py`) for IPC handle teardown, and bounded Owner scheduling (`25ms` inbound / `15ms` async hot-add tasks).
-7. **Storage & Control-Plane Boundaries (`runtime/account_cache.py`, `runtime/history_sync.py`, `runtime/export.py`, `dsv_storage/journal.py`, `dsv_storage/manual_origins.py`)**:
-   - Keep `account-history.db` as a rebuildable cache written serially by `BrokerHistoryWriter` (with `AccountHistorySyncWorker`) and read strictly read-only (`?mode=ro` + `PRAGMA query_only=ON`, unified WAL checkpoint consistency).
-   - Trading commands arrive only through the same-user Named Pipe / `CommandBus` (`MANUAL_CLOSE*` requires `target_revision`); ignore deprecated `runtime-control.json`, `private/operators.json`, watchdog, and handoff files.
-
-## Verification workflow
-
-- Routine source edits: run **only** `.\.venv\Scripts\python.exe -X utf8 -m compileall -q src tests qa` (and optionally read-only `.\.venv\Scripts\python.exe -X utf8 scripts\static_gate.py`).
-- Never run unit/E2E tests, connect to broker accounts, place/cancel orders, or build packages without explicit authorization for the current task.
-- When authorized to add/rename/delete `unittest` cases, sync `qa/test_manifest.json` via `.\.venv\Scripts\python.exe -X utf8 qa\test_registry.py --refresh` and verify with `qa\test_registry.py`.
-- If docs conflict with source code, report `CONFLICT / NEEDS_REVIEW` immediately instead of silently masking defects.
+跨模块设计使用 [occam-review](../occam-review/SKILL.md)，交易改动复核使用 [trading-change-review](../trading-change-review/SKILL.md)。检查范围按 [AGENTS.md](../../../AGENTS.md) 执行。

@@ -1,6 +1,6 @@
 # OnlineTrader
 
-OnlineTrader 是一款独立的 Windows 期货交易桌面软件，默认以 **Standalone Trading Runtime** 作为运行与交付路径：交易执行器（Target Owner）与桌面工作台（Trading Workbench）进程解耦，统一以期货账户为资金、持仓、委托与成交的唯一权威。
+OnlineTrader 是一款独立的 Windows 期货交易桌面软件，以 **Standalone Trading Runtime** 作为唯一生产运行与交付路径：交易执行器（Target Owner）与桌面工作台（Trading Workbench）进程解耦，统一以期货账户为资金、持仓、委托与成交的唯一权威。
 
 ---
 
@@ -43,10 +43,12 @@ OnlineTrader 是一款独立的 Windows 期货交易桌面软件，默认以 **S
 
 | 文档 | 核心职责 |
 | --- | --- |
-| [HANDOVER.md](docs/HANDOVER.md) | **项目交接与快速上手**：版本基线、环境与凭据清单、开放演进路线、排障速查 |
+| [HANDOVER.md](docs/HANDOVER.md) | 启动入口、任务导航、未决事项与版本核实 |
 | [AGENTS.md](AGENTS.md) | AI 与工程师开发规范、安全红线、授权门禁与交付约束 |
-| [architecture.md](docs/architecture.md) | 系统分层、四条执行路径、完整模块地图与跨模块禁止越权边界 |
-| [runtime.md](docs/runtime.md) | Standalone 非阻塞交易原则与二元归属、订单风险/执行规划、全账户收敛、行情健康、维护停机、可选算法与 Replacement/Legacy 差异 |
+| [architecture.md](docs/architecture.md) | 系统分层、生产与隔离 QA 路径、完整模块地图与跨模块禁止越权边界 |
+| [runtime.md](docs/runtime.md) | Standalone 非阻塞交易原则与二元归属、订单风险/执行规划、全账户收敛、行情健康、维护停机、可选算法与跨日授权 |
+| [day-rollover.md](docs/day-rollover.md) | 换日授权重置、旧委托核对与迟到成交归属 |
+| [occam-review](.agents/skills/occam-review/SKILL.md) | 设计、改动、提交及存量模块的复杂度审查 |
 | [strategy.md](docs/strategy.md) | DSV 策略业务规范（B01–B20）、参数基准与已批准行为差异 |
 | [workbench.md](docs/workbench.md) | 桌面工作台（`workbench_shell/` + `workbench_ui/`）、CommandBus、参数中心、双行情监控、算法配置、只读报表与卡顿监控 |
 | [storage.md](docs/storage.md) | 柜台权威、临时 Journal、本机人工来源库、WAL 历史缓存与 SimNow 结算单同步、合约目录缓存与凭证协议 |

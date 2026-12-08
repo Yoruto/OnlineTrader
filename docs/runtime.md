@@ -110,6 +110,12 @@ Runtime 按合约独立计算市场阶段与权限（`market_phase`、`can_open`
 
 ---
 
+### 算法时钟、行情采样与成交指标
+
+TWAP 以 Runtime 注入的 `active_elapsed_ms` 推进。只有连续交易、行情新鲜且允许开仓的时间计入计划，暂停期间调用 `pause_plan_clock()`，恢复后继续累计。价格速度仅在 `quote_version` 更新时采样，按 `price_velocity_window_ms` 取窗；缓冲溢出标记 `velocity_data_incomplete`，行情过期、离开连续交易、断线、换日或会话代际变化时重置采样。
+
+计划创建时固定理论参考价和初始对手价。成交指标扣除计划开始或恢复时的 `baseline_filled_qty` 与 `baseline_entry_notional`，参考价或最小变动价位缺失时，相应指标返回 `None`。
+
 ## 8. 异常分级、有界调度、进程身份与时钟
 
 - **Owner 异常分级（`runtime/owner_tick.py`）**：
@@ -119,5 +125,5 @@ Runtime 按合约独立计算市场阶段与权限（`market_phase`、`can_open`
 - **时钟与跨日续展**：执行器使用应用内 NTP 校准的 UTC（单调时钟推进）；Standalone 下时钟未就绪仅记遥测告警，不设 `clock_recovery_required` 锁交易，亦不阻断 `ARM_ENTRIES`/`SAVE_DSV_PARAMETERS`/`MANUAL_OPEN` 或维护停机。跨日运行超出原日历覆盖时自动续展下一交易日并保持换日后 `DISARMED`。
 - **单轮有界调度、单一权威与进程生命周期**：
   - `ControlServer.serve()` 按 `P0/P1/P2`（事实与时钟、风险保护、账户收敛与开仓）优先，随后有界入站命令受理（`25 ms` 预算）与 `P3` 低优控制面异步任务（`15 ms` 预算，如热新增合约元数据探测 `probe_added_contract_quotes` / `advance_pending_control_tasks`）；
-  - `config_revision` 由 `DsvSession._state['config_revision']` 作为唯一领域权威；当前 boot 命令回执统一落盘临时 `Journal`，覆盖 `COMMAND` 至 `RUNTIME_COMMAND` 的崩溃恢复窗口；
+  - `config_revision` 由 `DsvSession._state['config_revision']` 作为唯一领域权威；当前 boot 命令回执统一落盘临时 `Journal`，供当前 boot 按原命令查询。下一 boot 从柜台重新同步事实；
   - `RuntimeLock` 仅负责 Owner 防双开，存活探测与防 PID 复用退出等待收敛至 `runtime-instance.json`（`runtime/instance_registry.py`，记录 `process_started_ns`/`boot_id`/`startup_phase`）+ `runtime/process_identity.py`（Win32 `GetProcessTimes` + `WaitForSingleObject`）；`ClockActivity` ACL 收紧为 `OW+BA+SY`（剔除 `AU`）；Named Pipe 由单一 `_PipeHandleOwner` 状态机与引用计数管理关闭。

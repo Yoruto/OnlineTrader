@@ -50,7 +50,7 @@
 
 ## 4. DSV 对照与回放准则
 
-进行 Replacement candidate 或策略一致性核对时（参见 [.agents/skills/dsv-parity-review/SKILL.md](../.agents/skills/dsv-parity-review/SKILL.md)）：
+核对 Standalone 与冻结 DSV 策略行为时（参见 [.agents/skills/dsv-parity-review/SKILL.md](../.agents/skills/dsv-parity-review/SKILL.md)）：
 1. 向原版与 OnlineTrader 注入完全相同的配置、Tick、持仓快照与有序柜台事实；
 2. 沿 `wait_update` → 策略目标 → SDK API 调用 → 出站报文链路定位**第一个出现差异的轮次**；
 3. 严禁将 QA 注入输入用作在线生产环境端口。

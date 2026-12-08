@@ -5,7 +5,7 @@ description: Investigate OnlineTrader live, simulation, or desktop incidents usi
 
 # Live Trading & Desktop Incident Diagnostics
 
-Start with [AGENTS.md](../../../AGENTS.md), [diagnostics.md](../../../docs/diagnostics.md), [HANDOVER.md](../../../docs/HANDOVER.md) §5, [runtime.md](../../../docs/runtime.md), and [workbench.md](../../../docs/workbench.md).
+Start with [AGENTS.md](../../../AGENTS.md), [diagnostics.md](../../../docs/diagnostics.md), [runtime.md](../../../docs/runtime.md), and [workbench.md](../../../docs/workbench.md).
 
 ## Iron law: root cause before any fix
 
@@ -30,14 +30,14 @@ Locate artifacts under `<runtime-root>/diagnostics/` (dev-launcher logs live sep
 | No auto-orders after start | Standalone boots `DISARMED` (fact sync + Plan B preview only) until user arms strategy. |
 | `E_STARTUP_METADATA` | Inspect `startup-failure.json` and `configuration/instrument_identity.py` / `startup_metadata.py`. |
 | `LOCAL_ORDER_TTL_AUTO_RELEASED` | Expected Standalone self-healing: an unconfirmed local child exceeded 8s (`_STANDALONE_UNCONFIRMED_TTL_SECONDS = 8.0`) with no matching broker order/trade in live snapshot and was released; late native acks re-bind automatically. |
-| `CROSS_DAY_ORDER_AUTO_EXPIRED` / `CROSS_DAY_RESIDUAL_POSITION_RESET` | Expected Standalone `_roll_day()` cleanup: prior-day unresolved local children expired and residual positions reset to target `0` (stays `DISARMED`). |
-| `CROSS_DAY_MANUAL_REVIEW_REQUIRED` / `RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT` / `EXTERNAL_ORDER_PRICE_CONFLICT` | **Replacement / Legacy paths only** (not emitted as blockers in Standalone; see `docs/runtime.md` §9). If observed on Standalone, investigate whether `owner_mode == 'STANDALONE'` / `_is_standalone()` was misconfigured. |
+| `CROSS_DAY_ORDER_AUTO_EXPIRED` / `CROSS_DAY_RESIDUAL_POSITION_RESET` | Check new-day snapshot completeness and absence of the prior-day child. A local expiry or strategy reset does not establish a broker cancel or closing fill. |
+| Historical cross-day manual-review or probe blocker | Identify the build and boot in the logs. For the current Standalone lifecycle trace [day rollover](../../../docs/day-rollover.md) and the new-day broker snapshot. |
 | `STALE` vs `QUOTE_AGE` / `FEED_HEALTH_BLOCK` / `MARKET_FEED_<status>` | `STALE` is Workbench projection lag; `OWNER_RECHECK_OPERATIONS` (including `MANUAL_CLOSE`, `MANUAL_CLOSE_ALL`, `CANCEL_SELECTED`) pass through when target ownership exists and no disconnect/`E_STORAGE` exists. `QUOTE_AGE` / `FEED_HEALTH_BLOCK` is the Owner market freshness gate (blocks **new opens only**, never protective exits/cancels; `CLOCK_UNCERTAIN` is not a blocker). `DSV_QUOTE_AGE_EXCEEDED` is Legacy-only. |
 | Optional CTP feed or settlement worker errors | Both `--ctp-md-worker` (`gateway/ctp_worker.py`) and `--ctp-settlement-worker` (`gateway/ctp_settlement.py`) are isolated read-only subprocesses; verify errors stay isolated and never block Owner. |
 
 ## Phase 3: Trace boundaries & report honestly
 
-1. Trace backward across component boundaries: `Workbench UI -> workbench_shell / CommandBus / Named Pipe -> runtime-view -> StandaloneDsvOwner -> ExecutionPlanner/OrderRisk -> ExplicitOrderController/Journal -> DsvSdkAdapter/Broker`.
+1. Trace backward across component boundaries: `Workbench UI -> workbench_shell / CommandBus / Named Pipe -> Owner ControlServer -> StandaloneDsvOwner -> ExecutionPlanner/OrderRisk -> ExplicitOrderController/Journal -> DsvSdkAdapter/Broker`.
 2. Compare the failing path against the expected working path and recent `git log` changes on the implicated files.
 3. Structure every diagnostic report into three explicit sections before proposing any fix:
    - **Confirmed Root Cause** (backed by exact log lines, event sequences, and source file/line references);

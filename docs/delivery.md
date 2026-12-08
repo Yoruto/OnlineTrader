@@ -8,7 +8,7 @@ OnlineTrader 以包含 `EXE`、`_internal`、必需脚本与配置的**完整交
    - 构建入口：`scripts/build-portable.ps1 -DeliveryMode RuntimeConfigured -DeliveryConfigDirectory <confirmed-config>`（内部先执行 [release_preflight.py](../scripts/release_preflight.py) 校验版本/工具链锁/配置完整性，并经 `scripts/portable_delivery.py:scan_bundle_security()` 执行产物安全扫描），产出 `*-Runtime-Configured.zip`。
    - 必须随包带齐已确认的 `runtime.json`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、已启用的 `private/diagnostics-upload.json`（可通过 [configure_diagnostics_upload.py](../scripts/configure_diagnostics_upload.py) 生成），以及受控更新配置（`-UpdateHost` / `-UpdateProjectId` / `-UpdateChannel` / `-UpdateReadTokenFile`）。
    - 含账户口令的制品只通过获准的私有渠道交付。
-   - **测试用临时实包**：尚未获准正式出包但需验证真实 EXE 时，使用 `scripts/build-test-portable.ps1`（`CachedTest` 模式，支持 `-CleanCache`）生成显式标记 `TEST-ONLY` 的目录（不生成发布 ZIP）。
+   - **测试用临时实包**：本次明确获准生成测试包时，使用 `scripts/build-test-portable.ps1`（`CachedTest` 模式，支持 `-CleanCache`）生成显式标记 `TEST-ONLY` 的目录（不生成发布 ZIP）。
 2. **不可独立启动的程序更新载荷（`ONLINE_TRADER_UPDATE_PAYLOAD/1`）**
    - 构建入口：`scripts/build-update-payload.ps1`（或 `scripts/portable_delivery.py --update-payload`），产出 `OnlineTrader-<版本>-windows-x64.zip`。
    - 根内仅含程序本体与 `update-payload.json`（`standalone: false, requires_managed_root: true`），**严禁包含** `runtime/`、`OnlineTrader-defaults.json`、`OnlineTrader-parameters.json`、`OnlineTrader-overrides.json`、`algo-execution.json`、`market-data.json`、`update-source.json`、`active.json`、`OnlineTrader.ini`。
@@ -27,13 +27,13 @@ OnlineTrader 以包含 `EXE`、`_internal`、必需脚本与配置的**完整交
 
 ## 2. 发布与受管更新流程
 
-- **本机私有凭据与账户约定（`.local/`）**：极狐发布令牌、自动更新只读令牌及模拟期货账号等本地私有凭据统一存放于仓库根目录 `.local/`（见 [HANDOVER.md](HANDOVER.md) §3），严禁提交 Git、打印明文或打入交付物。
-- **发布源**：支持 `gitlab.com` 与极狐 `jihulab.com`。使用 [publish_gitlab_update.py](../scripts/publish_gitlab_update.py) 校验载荷、上传资产、按客户端同款逻辑回读大小与 SHA-256 后创建 Release。`update-source.json` 中仅允许可选只读 `read_token`，严禁携带写权限令牌或跨域名跳转透传。
+- **本机私有凭据与账户约定（`.local/`）**：极狐发布令牌、自动更新只读令牌及模拟期货账号等本地私有凭据统一存放于仓库根目录 `.local/`（文件名及用途见 [开发规范 §5.2](../AGENTS.md)），严禁提交 Git、打印明文或打入交付物。
+- **发布源**：支持 `gitlab.com` 与极狐 `jihulab.com`。使用 [publish_gitlab_update.py](../scripts/publish_gitlab_update.py) 默认在本地校验载荷与 SHA-256。取得发布授权后加 `--publish` 上传资产、按客户端同款逻辑回读大小与 SHA-256 后创建 Release。`update-source.json` 中仅允许可选只读 `read_token`，严禁携带写权限令牌或跨域名跳转透传。
 - **安装根目录布局**：安装根维护 `active.json`、`update-source.json`、`OnlineTrader.ini` 与稳定的 `runtime/`；程序本体解压在 `versions/<版本>/`。
 - **更新状态、锁分离与安全切换（`release/entry.py` / `update_install.py`）**：
   - Workbench 后台线程可检查并下载更新包到 `updates/`，**绝不**为了更新自动停止策略、杀 Owner、撤单或平仓；
   - 正常启动时先执行 `try_activate_existing_workbench()`（避免已被锁阻塞），仅在校验/切换期持有 `launcher_lock`，在拉起子进程前释放 `launcher_lock`（保留 `runtime_lease`），遇到 `E_INSTANCE_EXISTS` 时自动唤醒已有窗口；
-  - 用户确认「安全更新并重启」后，在独占锁与 Runtime 单实例锁内确认相关进程退出，执行离线检查并原子切换 `active.json`；若新版在就绪期限内失败，自动回退 `previous` 版本并恢复 `defaults_backup`；
+  - 用户确认「安全更新并重启」后，在独占锁与 Runtime 单实例锁内确认相关进程退出，执行离线检查并原子切换 `active.json`；若新版在工作台就绪前失败且存在 `previous`，启动器将 `active.json` 切回上一程序版本，标记候选版本失败，再启动上一版。根目录配置由原位置继续提供；
   - 更新器**绝不**扫描、解释或迁移旧执行账本，亦不改动根目录既有 `runtime/` 配置。
 
 ---
@@ -53,6 +53,6 @@ OnlineTrader 以包含 `EXE`、`_internal`、必需脚本与配置的**完整交
 
 ## 4. 交付前强制核对清单
 
-1. **测试确认**：每次获准打包前先询问用户是否运行该包全量测试；用户批准则跑全量测试并独立验收最终制品，用户拒绝则明确标注「未测试」并列出省略项。
+1. **测试确认**：每次获准打包前先询问用户是否运行该包全量测试；用户批准时，由未参与该版本实现的测试 Agent 使用 `independent-testing`，构建前执行全量测试，构建后从最终制品独立验收，用户拒绝则明确标注「未测试」并列出省略项。
 2. **制品实检**：检查 ZIP 实际归档列表、`scan_bundle_security()` 结果与配置一致性（或隔离目录安装验证）；使用用户实际启动入口（双击 `OnlineTrader.exe`）验证配置可读，并另核 `runtime run` 与 `--runtime-pipe` 运维入口。
 3. **交付记录**：写明版本号、候选 Git SHA、制品 `SHA-256` 与脱敏配置验证结果。任一检查失败则停止交付。

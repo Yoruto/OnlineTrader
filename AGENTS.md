@@ -11,7 +11,7 @@ OnlineTrader 生产运行、启动、重启、验收与打包统一采用 **Stan
 - 普通用户入口：`online-trader-desktop --runtime-root <目录>`，或配置便携版直接双击 `OnlineTrader.exe`。
 - 统一入口先附着已有 Runtime，缺失时以 `NOT_STARTED`（`DISARMED`）启动 Owner，再打开同一个 `WorkbenchWindow` / `WorkbenchLayout`。
 - `runtime run` 和 `--runtime-pipe` 仅保留为运维及高级附着入口；CLI 不提供交易命令或无人值守调度，禁止另建第二套界面。
-- **Isolated QA**（`qa/dsv_parity/`、`qa/test_runner.py`、`offline_endpoint.py`）仅用于离线回放与策略差分对照，严禁接入生产在线模式（各边界见 [architecture.md](docs/architecture.md)）。
+- **Isolated QA**（`qa/dsv_parity/`、`qa/test_runner.py`、`qa/target_owner/offline_runtime.py`）仅用于离线回放与策略差分对照，严禁接入生产在线模式（各边界见 [architecture.md](docs/architecture.md)）。
 
 ---
 
@@ -19,7 +19,7 @@ OnlineTrader 生产运行、启动、重启、验收与打包统一采用 **Stan
 
 | 任务类型 | 必读文档 | 说明 |
 | --- | --- | --- |
-| 项目交接与全局上手 | [HANDOVER.md](docs/HANDOVER.md) | 版本基线、模块地图、环境/发版清单、演进路线与排障速查 |
+| 项目交接与全局上手 | [HANDOVER.md](docs/HANDOVER.md) | 启动入口、任务导航、未决事项与版本核实 |
 | 架构与模块定位 | [architecture.md](docs/architecture.md) | 确认执行路径、模块入口与禁止越权边界 |
 | 执行、订单、持仓收敛、权限、时钟 | [runtime.md](docs/runtime.md) | 单 Owner/Sender、临时 Journal、收敛与市场门禁 |
 | DSV 策略规则与参数 | [strategy.md](docs/strategy.md) | B01–B20 基准、慢部分成交差异、纯逻辑边界 |
@@ -34,6 +34,10 @@ OnlineTrader 生产运行、启动、重启、验收与打包统一采用 **Stan
 > `.agents/skills/` 中的 Skill 仅定义任务工作流而非独立业务合同；`AGENTS.md` 与上述权威文档优先于冲突的 Skill 条目，若发现 Skill 与现行合同冲突，应按 `CONFLICT / NEEDS_REVIEW` 报告而非照搬过期指引。
 
 ---
+
+## 设计与减法审查
+
+架构设计、跨模块改动或存量减法审查采用 [occam-review](.agents/skills/occam-review/SKILL.md)。先核实用户入口、权威数据源和已有机制，再说明新增状态或抽象解决的问题。删除前追查调用方、引入原因及受影响的保障。证据不足列为 D 类待查。普通局部修复按影响范围处理。涉及交易决策时，结合 [trading-change-review](.agents/skills/trading-change-review/SKILL.md) 核对正确性。
 
 ## 3. 交易业务与安全红线
 

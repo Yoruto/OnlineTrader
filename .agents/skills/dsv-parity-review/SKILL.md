@@ -1,15 +1,15 @@
 ---
 name: dsv-parity-review
-description: Develop or review OnlineTrader DSV parity, Replacement Candidate, ExplicitOrderController, DsvSdkAdapter, Journal, or isolated frozen-DSV / recorded-market replay work. Excludes ordinary Standalone Runtime UI and Legacy maintenance.
+description: Develop or review OnlineTrader DSV parity, Standalone strategy execution, ExplicitOrderController, DsvSdkAdapter, Journal, or isolated frozen-DSV / recorded-market replay work. Excludes ordinary Standalone Runtime UI and Legacy maintenance.
 ---
 
-# DSV Parity and Replacement Review
+# DSV Parity Review
 
 Start with the repository [AGENTS.md](../../../AGENTS.md), [strategy.md](../../../docs/strategy.md), [runtime.md](../../../docs/runtime.md), and [dsv-confirmation-20261109.json](../../../docs/specs/dsv-confirmation-20261109.json). Read [testing.md](../../../docs/testing.md) when preparing isolated replay, scenario engine runs, or parity verification.
 
 ## Current boundaries
 
-- Replacement uses `DsvSession`, `ExplicitOrderController`, `order_risk.py`, `execution_planner.py`, `Journal`, and `DsvSdkAdapter`; it does not share the Legacy Kernel sender.
+- Standalone uses `DsvSession`, `ExplicitOrderController`, `order_risk.py`, `execution_planner.py`, `Journal`, and `DsvSdkAdapter`; compare behavior against verified frozen inputs and approved differences.
 - Feed both implementations the same configuration, ticks, position snapshots, and ordered native facts. Trace the first differing round through `wait_update`, strategy target, SDK API call, and outbound packet.
 - Keep `online_trader.dsv_core` free of SDK, UI, I/O, system clock, and Legacy-owner dependencies (verified by `scripts/static_gate.py` and `qa/check.py`).
 - Preserve per-child `commit-before-send` evidence and conservative `UNKNOWN` reservation. An exception from inside native `insert_order` is not proof that nothing was sent.
@@ -23,7 +23,7 @@ Only apply explicitly approved behavioral differences documented in [strategy.md
 
 ## Workflow
 
-1. Confirm the task is Replacement or isolated DSV QA and record the applicable frozen fixture or `MARKET_REPLAY_FIXTURE/1` recording.
+1. Identify the Standalone behavior under comparison and record the applicable frozen fixture or `MARKET_REPLAY_FIXTURE/1` recording.
 2. Locate the first differing round (or minimize via `qa/scenario_engine/shrinker.py` when authorized) before changing strategy or order behavior.
 3. Separate strategy target, prepared child, SDK call, native order, fill, and protection evidence.
 4. Keep `dsv_core` pure; ensure morning gap protection (`morning_open_price`, `night_had_open_fill`), open volume bounds (`open_min/max_limit_order_volume`), and `open_limit` checks remain consistent across `dsv_core`, `dsv_runtime`, and `startup_inference.py`.

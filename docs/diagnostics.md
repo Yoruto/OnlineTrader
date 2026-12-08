@@ -7,7 +7,7 @@ OnlineTrader 内置 **Runtime & Workbench Diagnostics** 旁路观测系统，用
 ## 1. 权威边界与核心原则
 
 - **非权威旁路**：诊断记录写入 `<runtime-root>/diagnostics/`，**不是**交易权威、恢复账本或测试通过证明。磁盘满或诊断写入失败绝不传播阻塞交易主循环。
-- **每进程单写入器**：Runtime Owner、runtime-view、Workbench 各自最多一个 `Evidence Sink` 异步有界写入小型不可变记录（事件模型 `ONLINE_TRADER_DIAGNOSTIC_EVENT/1`），统一由 `diagnostics/redaction.py` 脱敏（覆盖 `account_key`、`username`/`login`、UNC 路径、Bearer/Deploy/Private/Job 令牌与 URL 凭据）并保留 `runtime_boot_id`、`account_pseudonym`、`configuration_revision` 与 `event_seq`。
+- **每进程单写入器**：Runtime Owner 与 Workbench 各自最多一个 `Evidence Sink` 异步有界写入小型不可变记录（事件模型 `ONLINE_TRADER_DIAGNOSTIC_EVENT/1`），统一由 `diagnostics/redaction.py` 脱敏（覆盖 `account_key`、`username`/`login`、UNC 路径、Bearer/Deploy/Private/Job 令牌与 URL 凭据）并保留 `runtime_boot_id`、`account_pseudonym`、`configuration_revision` 与 `event_seq`。
 - **交易链与历史链分离**：分别使用 `execution_journal_event_seq` 与 `history_snapshot_seq` 关联，不混用模糊的提交 ID。
 
 ---
@@ -23,10 +23,10 @@ OnlineTrader 内置 **Runtime & Workbench Diagnostics** 旁路观测系统，用
 
 ## 3. 关键排障链路
 
-1. **行情拒绝与停开**：日志须能还原实际失败的报价年龄、交易时段（`market_phase`）、盘口条件及输入依据；区分界面投影过期（`STALE`）与 Owner 行情滞后/断流——Standalone 路径由 Owner 发布 `QUOTE_AGE`（规则 `D01`）、`FEED_HEALTH_BLOCK` 及投影阻断 `MARKET_FEED_<status>`（4 项：`FEED_SUSPECTED_STALLED`、`RECONNECTING`、`RESYNCHRONIZING`、`OWNER_STALLED`），`DSV_QUOTE_AGE_EXCEEDED` 仅属于 Legacy 路径。
+1. **行情拒绝与停开**：日志须能还原实际失败的报价年龄、交易时段（`market_phase`）、盘口条件及输入依据；区分界面投影过期（`STALE`）与 Owner 行情滞后/断流——Standalone 路径由 Owner 发布 `QUOTE_AGE`（规则 `D01`）、`FEED_HEALTH_BLOCK` 。行情源状态中仅 `RECONNECTING`、`RESYNCHRONIZING` 限制新开仓，`FEED_SUSPECTED_STALLED`、`OWNER_STALLED` 用于监控。
 2. **订单全链路、8 秒防重释放与结构性拒单**：
    - 事件须能区分 UI 触发、发送前中止、IPC 入队/拒绝、Owner 接收、SDK 调用前、SDK 结果未知（`SEND_POSSIBLE`/`UNKNOWN`）、柜台回报、成交与保护推进；
-   - Standalone 新增关键自治事件：`LOCAL_ORDER_TTL_AUTO_RELEASED`（未确认本地子单满 8 秒且实时快照无活动委托/成交时自动释放）、`CROSS_DAY_ORDER_AUTO_EXPIRED`（换日自动作废上日未结子单）与 `CROSS_DAY_RESIDUAL_POSITION_RESET`（换日重置上日持仓基线）；
+   - Standalone 新增关键自治事件：`LOCAL_ORDER_TTL_AUTO_RELEASED`（未确认本地子单满 8 秒且实时快照无活动委托/成交时自动释放）、`CROSS_DAY_ORDER_AUTO_EXPIRED`（新日完整柜台快照确认旧单缺席后记录本地过期）与 `CROSS_DAY_RESIDUAL_POSITION_RESET`（换日重置上日持仓基线）；
    - `order_diagnostics.py` 将结构性拒单细分为 `EXCHANGE_OPEN_OR_POSITION_LIMIT`、`SELF_TRADE_PREVENTED`、`INVALID_ORDER_PARAMETERS`、`INSUFFICIENT_FUNDS` 等；注：`EXTERNAL_ORDER_PRICE_CONFLICT` 阻断仅属于 Replacement/Legacy 对照路径，Standalone 下不再因反向外部挂单永久阻塞保护平仓；
    - 可选只读 CTP 子进程（`--ctp-md-worker` 行情辅源与 `--ctp-settlement-worker` SimNow 历史结算单查询）及 `AccountHistorySyncWorker` 的异常、超时或退出码仅记录于旁路诊断与 `history_sync_status`，绝不传播至 Owner 交易主循环。
 3. **启动失败与 UI 卡顿现场**：

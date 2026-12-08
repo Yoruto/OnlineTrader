@@ -1,20 +1,15 @@
 ---
 name: trading-change-review
-description: Review diffs, PRs, commits, or external audit feedback on OnlineTrader trading execution, risk, runtime, SDK adapter, contract identity, or configuration changes. Enforces subtraction-first design review, original DSV baseline priority, regression-aware git-history checks, and live trading safety invariants.
+description: Review diffs, PRs, commits, or external audit feedback on OnlineTrader trading execution, risk, runtime, SDK adapter, contract identity, or configuration changes. Check trading correctness, regression history, and safety invariants. Use occam-review for design necessity.
 ---
 
 # Trading Change & Subtraction-First Review
 
 Start with [AGENTS.md](../../../AGENTS.md), [architecture.md](../../../docs/architecture.md), [runtime.md](../../../docs/runtime.md), and [strategy.md](../../../docs/strategy.md). Check [storage.md](../../../docs/storage.md) or [workbench.md](../../../docs/workbench.md) when changes touch persistence, exports, or UI command contracts.
 
-## Phase 0: Subtraction-first & Original-DSV-baseline lens (default review direction)
+## Pairing with complexity review
 
-By default, do **not** add new state machines, safety gates, recovery dialogs, or redundant checks. Prefer removing, merging, simplifying, or reverting to original DSV behavior:
-1. **Original DSV Baseline First**: Any deviation from verified original DSV behavior must justify itself by at least one of: confirmed real trading defect, explicit user requirement, measurable stability/performance improvement, lower maintenance cost, or OnlineTrader product requirement.
-2. **Minimal Necessary Complexity**: Between equivalent designs, prefer fewer states, shorter paths, fewer dependencies, less persistence, simpler recovery, and fewer user clicks.
-3. **Continuous Tradability & Minimal User Operations**: Auxiliary module faults (manual origins SQLite, history cache/sync, diagnostics, projection, auxiliary market feed, optional algo) must never block core trading. Auto-handle internal anomalies in Runtime rather than adding buttons/modals.
-4. **Uniform Review Classification** (default `KEEP`; never force changes on mature stable modules):
-   `KEEP` | `DELETE` | `MERGE` | `SIMPLIFY` | `REVERT` | `OPTIONAL` | `VERIFY`.
+Review trading correctness against the contract and verified DSV baseline first. For design necessity, apply [occam-review](../occam-review/SKILL.md) and its evidence classes, priorities and recommendation format. After a simplification, recheck the affected trading invariants below.
 
 ## Phase 1: Regression-aware history check (mandatory first step)
 

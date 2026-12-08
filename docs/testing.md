@@ -44,10 +44,12 @@ $env:PYTHONPATH = 'src'
   - [qa/perf_baseline.py](../qa/perf_baseline.py)（`ONLINE_TRADER_PERF_BASELINE/1`）：按 `1 / 11 / 32 / 64` 合约规模 × 6 类场景采集核心热路径延迟、Journal 提交、投影与内存基线；
   - [qa/view_perf_baseline.py](../qa/view_perf_baseline.py) + `tests/test_view_perf_and_invariants.py`：工作台视图刷新性能与纯视图不变量测试；
   - [qa/diff_harness.py](../qa/diff_harness.py)（`ONLINE_TRADER_DIFF_BASELINE/2`）：确定性差分对比框架。
+离线场景使用无凭据 fixture，隔离 TqSdk、CTP 与发布服务的网络端点。按[运行时合同](runtime.md)核对部分及迟到成交、撤单在途占量、SHFE/INE 分桶和行情门禁；换日后的授权、旧单与迟到成交按[换日规范](day-rollover.md)判断。冻结 DSV 同输入差分走 [dsv-parity-review](../.agents/skills/dsv-parity-review/SKILL.md)。
+
 - **核心交易与工程不变量测试映射**：
-  - **Standalone 非阻塞执行、8 秒短超时自动释放与迟到重绑、跨日自动清理、撤单周期恢复**：`tests/test_order_execution_invariants.py`、`tests/test_audit_reconciliation_cancel_cache.py`、`tests/test_audit_round2_reconciliation_recovery.py`、`tests/test_dev46_rollover_and_pending.py`、`tests/test_runtime_fault_isolation.py`、`tests/test_maintenance_policy.py`（Replacement/Legacy 严格核对用例同文件按模式分测）；
+  - **Standalone 非阻塞执行、8 秒短超时自动释放与迟到重绑、换日零自动交易与新日快照核对、撤单周期恢复**：`tests/test_order_execution_invariants.py`、`tests/test_audit_reconciliation_cancel_cache.py`、`tests/test_dev46_rollover_and_pending.py`、`tests/test_runtime_fault_isolation.py`、`tests/test_maintenance_policy.py`；
   - **集合竞价 / 停盘恢复 / 涨跌停与柜台拒单退避**：`tests/test_market_permissions_and_auction.py`、`tests/test_account_convergence.py`；
-  - **本机人工来源与二元归属 / 重启 `DISARMED` 恢复**：`tests/test_external_position_recovery.py`、`tests/test_dev51_special_cases.py`、`tests/test_manual_workbench.py`；
+  - **本机人工来源与二元归属 / 重启 `DISARMED` 恢复**：`tests/test_dev51_special_cases.py`、`tests/test_runtime_workbench.py`；
   - **架构收口、CTP 结算单历史同步与交付安全**：`tests/test_runtime_consolidation_and_history_sync.py`、`tests/test_ctp_settlement_history.py`、`tests/test_delivery_security.py`。
 - **场景引擎（`qa/scenario_engine/`）**：三层真值分离（市场真值 / 通道观测 / 模拟撮合），支持确定性录盘回放（`runner.py`、`replay_source.py`）、离线生产 `DsvSdkAdapter` 桥接（`sdk_bridge.py`）、通道与撮合故障注入（`channel.py`、`matcher.py`）、合成行情（`segment_index.py`、`synthesizer.py`、`random_gen.py`）、最小失败缩减（`shrinker.py`）、实墙钟与 UI 压测（`stress_runner.py`、`monitor.py`、`ui_stress.py`）及跨多日耐久回放（`multiday.py`）。
 
@@ -55,7 +57,7 @@ $env:PYTHONPATH = 'src'
 
 ## 4. 测试注册表与静态架构守卫
 
-- 新增、重命名或删除 `unittest` 用例时，必须同步更新 [qa/test_manifest.json](../qa/test_manifest.json)（当前 `171` 模块 / `2,436` 用例，以清单文件实时值为准）：
+- 新增、重命名或删除 `unittest` 用例时，必须同步更新 [qa/test_manifest.json](../qa/test_manifest.json)：
   ```powershell
   .\.venv\Scripts\python.exe -X utf8 qa\test_registry.py --refresh
   .\.venv\Scripts\python.exe -X utf8 qa\test_registry.py
@@ -67,5 +69,6 @@ $env:PYTHONPATH = 'src'
 
 ## 5. 独立验收与报告规范
 
+- 授权验收由未参与该版本实现的测试 Agent 使用 `independent-testing` 执行。先根据用户流程、公开合同或冻结参考记录预期，再从实际入口核对结果。全量测试先汇总同一版本的缺陷及未测项，再安排修复与复测。
 - **范围隔离**：离线仿真、连接模拟盘（TqKq/SimNow）、Windows 实包验收必须分别报告，**严禁将离线通过混写为真实柜台或最终制品通过**。
 - **验收声明要素**：每项验收结论必须绑定完整候选 Git `SHA`、实际运行入口与场景/fixture、运行环境，以及分列的 `PASS / FAIL / SKIP / NOT_RUN` 计数；未取得原件的本地报告只能记为 `REPORTED`，不可当作本次独立核验结论。
