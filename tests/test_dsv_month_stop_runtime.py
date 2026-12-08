@@ -186,6 +186,7 @@ class MonthRuntimeTests(unittest.TestCase):
         self.round('2026-12-01')
         self.assertIsNone(self.row()['month_stop'])
         self.assertFalse(self.row()['day_stop'])
+        self.assertIsNone(self.row()['day_stop_reason'])
 
     def test_disabled_rule_does_not_clear_marker_during_roll(self):
         self.runtime._trade['month_stop_days'] = 0
