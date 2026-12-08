@@ -242,6 +242,80 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
                 loop_state={},
             )
 
+    def test_write_failure_propagates_failed_status_and_recovers_on_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'account-history.db'
+            account_key = 'SIM:SIMNOW:write-fail'
+            writer = BrokerHistoryWriter(db_path, account_key, 'TQ_SIMNOW')
+            real_write = writer._write_history_batch
+            inject_fail = {'armed': True}
+
+            def flaky_write(batch: dict) -> None:
+                statuses = {st for st, _rows, _reason in batch['results'].values()}
+                if inject_fail['armed'] and 'RUNNING' not in statuses:
+                    raise sqlite3.OperationalError('database is locked')
+                real_write(batch)
+
+            writer._write_history_batch = flaky_write  # type: ignore[method-assign]
+
+            class OneDaySource:
+                source_name = 'SIMNOW_CTP_SETTLEMENT'
+
+                def fetch_days(self, days, *, account_key, provider):
+                    return {
+                        d: {
+                            'TRADES': ('COMPLETE_EMPTY', [], None),
+                            'POSITIONS': ('COMPLETE_EMPTY', [], None),
+                            'FUNDS': ('COMPLETE', [{'trading_day': d, 'balance': '200000'}], None),
+                        }
+                        for d in days
+                    }
+
+            completed: list[dict] = []
+            done = threading.Event()
+
+            def on_complete(res: dict) -> None:
+                completed.append(res)
+                done.set()
+
+            worker = AccountHistorySyncWorker(
+                writer,
+                account_key=account_key,
+                provider='TQ_SIMNOW',
+                source=OneDaySource(),
+                trading_days_calendar=('2026-11-12', '2026-11-13'),
+                current_trading_day='2026-11-13',
+                on_complete=on_complete,
+            )
+            try:
+                ok1, err1 = worker.request_range_sync('2026-11-12', '2026-11-12')
+                self.assertTrue(ok1, err1)
+                self.assertTrue(done.wait(timeout=5.0))
+                self.assertFalse(worker.running)
+                first = completed[-1]
+                self.assertEqual(first['status'], 'FAILED')
+                self.assertTrue(first['write_failed'])
+                self.assertIn('database is locked', first['error'] or '')
+                for cat in ('TRADES', 'POSITIONS', 'FUNDS'):
+                    self.assertEqual(first['days']['2026-11-12'][cat]['status'], 'FAILED')
+
+                inject_fail['armed'] = False
+                done.clear()
+                ok2, err2 = worker.request_range_sync('2026-11-12', '2026-11-12')
+                self.assertTrue(ok2, err2)
+                self.assertTrue(done.wait(timeout=5.0))
+                self.assertFalse(worker.running)
+                second = completed[-1]
+                self.assertEqual(second['status'], 'COMPLETE')
+                self.assertFalse(second['write_failed'])
+                self.assertEqual(second['days']['2026-11-12']['FUNDS']['status'], 'COMPLETE')
+            finally:
+                worker.close()
+                writer.close()
+
+            rep = broker_report(db_path, account_key)
+            self.assertEqual(rep['daily'][0]['balance'], '200000')
+
 
 if __name__ == '__main__':
     unittest.main()

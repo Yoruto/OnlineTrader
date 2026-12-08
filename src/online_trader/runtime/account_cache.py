@@ -1,6 +1,7 @@
 """Rebuildable broker-account history cache; never an execution authority."""
 
 from collections import deque
+from concurrent.futures import Future
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 import json
@@ -350,6 +351,7 @@ class BrokerHistoryWriter:
         *,
         source_name: str,
         results: dict[str, tuple[str, list[dict], str | None]],
+        result_future: Future[bool] | None = None,
     ) -> bool:
         """Enqueue one ended trading day's official settlement results (per category) to the sole writer."""
         try:
@@ -360,16 +362,26 @@ class BrokerHistoryWriter:
             if category not in HISTORY_SYNC_CATEGORIES or status not in HISTORY_SYNC_STATES:
                 raise TraderError('E_SCHEMA', 'Invalid historical sync category or state')
         if self._closed.is_set():
+            if result_future is not None and not result_future.done():
+                result_future.set_exception(TraderError('E_STORAGE', '历史缓存写线程已关闭，写入请求未提交。'))
             return False
         batch = {
             'trading_day': trading_day,
             'source_name': str(source_name or 'UNKNOWN'),
             'results': {cat: (st, list(rows or ()), reason) for cat, (st, rows, reason) in results.items()},
             'observed': _utc_now(),
+            'future': result_future,
         }
         with self._cond:
             if self._closed.is_set() or self._stop_requested:
+                if result_future is not None and not result_future.done():
+                    result_future.set_exception(TraderError('E_STORAGE', '历史缓存写线程已关闭，写入请求未提交。'))
                 return False
+            if self._history_batches.maxlen is not None and len(self._history_batches) >= self._history_batches.maxlen:
+                evicted = self._history_batches.popleft()
+                evicted_future = evicted.get('future')
+                if evicted_future is not None and not evicted_future.done():
+                    evicted_future.set_exception(TraderError('E_STORAGE', '历史缓存写队列已满，旧批次被丢弃。'))
             self._history_batches.append(batch)
             self._cond.notify_all()
         return True
@@ -426,9 +438,12 @@ class BrokerHistoryWriter:
                     history_batch = self._history_batches.popleft()
                 else:
                     return
+            future = history_batch.get('future')
             try:
                 self._write_history_batch(history_batch)
             except Exception as error:
+                if future is not None and not future.done():
+                    future.set_exception(error)
                 if _is_sqlite_corruption(error):
                     try:
                         quarantined = quarantine_corrupt_cache(self.path)
@@ -441,6 +456,9 @@ class BrokerHistoryWriter:
                         self.on_error(error)
                     except Exception as callback_error:
                         log_suppressed(_LOG, 'account_cache.history_batch_error_callback', callback_error)
+            else:
+                if future is not None and not future.done():
+                    future.set_result(True)
 
     def close(self, timeout=3.0):
         self._closed.set()

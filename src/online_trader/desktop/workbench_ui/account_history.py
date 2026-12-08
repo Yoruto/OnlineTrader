@@ -259,9 +259,33 @@ class AccountHistoryPanel:
         if not self._is_closing():
             self._sync_signals.completed.emit(results)
 
-    def _on_official_sync_complete(self, _results: object) -> None:
+    def _on_official_sync_complete(self, results: object) -> None:
         if self._is_closing():
             return
+        if isinstance(results, dict) and results.get('write_failed'):
+            days = results.get('days') if isinstance(results.get('days'), dict) else {}
+            failed_days_by_cat: dict[str, list[str]] = {}
+            reason_by_cat: dict[str, str] = {}
+            for day, per_cat in sorted(days.items()):
+                if not isinstance(per_cat, dict):
+                    continue
+                for cat, item in per_cat.items():
+                    if isinstance(item, dict) and item.get('status') == 'FAILED':
+                        failed_days_by_cat.setdefault(cat, []).append(str(day))
+                        if item.get('reason'):
+                            reason_by_cat[cat] = str(item['reason'])
+            fallback_reason = str(results.get('error') or '历史缓存写入失败。')
+            for cat in ('TRADES', 'POSITIONS', 'FUNDS'):
+                if cat in failed_days_by_cat:
+                    self.account_history_sync_status[cat] = {
+                        'status': 'FAILED',
+                        'failed_days': failed_days_by_cat[cat],
+                        'reason': reason_by_cat.get(cat) or fallback_reason,
+                    }
+            self.account_history_error = fallback_reason
+            self._render_account_history()
+            return
+        self.account_history_error = None
         self.request_account_history(force=True)
 
     def reset(self) -> None:

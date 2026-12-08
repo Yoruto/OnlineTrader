@@ -1522,7 +1522,8 @@
         "OfficialSettlementHistoryV2Tests.test_owner_tick_never_touches_history_writer",
         "OfficialSettlementHistoryV2Tests.test_readonly_connection_rejects_writes_and_coexists_with_wal_writer",
         "OfficialSettlementHistoryV2Tests.test_trade_primary_key_allows_cross_exchange_and_direction_offset_coexistence",
-        "OfficialSettlementHistoryV2Tests.test_v1_to_v2_migration_creates_backup_drops_snapshots_and_marks_conflicts"
+        "OfficialSettlementHistoryV2Tests.test_v1_to_v2_migration_creates_backup_drops_snapshots_and_marks_conflicts",
+        "OfficialSettlementHistoryV2Tests.test_write_failure_propagates_failed_status_and_recovers_on_retry"
       ],
       "case_overrides": {}
     },

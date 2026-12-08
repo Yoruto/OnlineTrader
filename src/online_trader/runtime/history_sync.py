@@ -8,6 +8,7 @@ commits all batches exclusively through the single BrokerHistoryWriter thread.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from datetime import date
 import json
 from pathlib import Path
@@ -311,6 +312,7 @@ class AccountHistorySyncWorker:
         trading_days_calendar: Sequence[str] | None = None,
         current_trading_day: str | None = None,
         batch_size: int = 31,
+        write_timeout: float = 10.0,
         on_complete: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._writer = writer
@@ -322,6 +324,7 @@ class AccountHistorySyncWorker:
         self._trading_days_calendar: tuple[str, ...] = tuple(trading_days_calendar) if trading_days_calendar else ()
         self._current_trading_day: str | None = current_trading_day
         self._batch_size = max(1, int(getattr(self._source, 'max_days_per_sync', batch_size)))
+        self._write_timeout = max(0.1, float(write_timeout))
         self._on_complete = on_complete
         self._lock = threading.Lock()
         self._running = False
@@ -445,6 +448,7 @@ class AccountHistorySyncWorker:
 
     def _run(self, *, mode: str, days: list[str]) -> None:
         day_results: dict[str, dict[str, dict[str, Any]]] = {}
+        write_failures: list[str] = []
         try:
             for start in range(0, len(days), self._batch_size):
                 if self._closed:
@@ -489,15 +493,63 @@ class AccountHistorySyncWorker:
                             'record_count': len(rows or ()),
                             'reason': reason,
                         }
-                    self._writer.submit_day_results(
+                    commit_future: Future[bool] = Future()
+                    submitted = self._writer.submit_day_results(
                         day,
                         source_name=self._source.source_name,
                         results=normalized,
+                        result_future=commit_future,
                     )
+                    write_error: BaseException | None = None
+                    if not submitted:
+                        write_error = (
+                            commit_future.exception()
+                            if commit_future.done() and not commit_future.cancelled()
+                            else TraderError('E_STORAGE', '历史缓存写线程已关闭，写入请求未提交。')
+                        )
+                    else:
+                        try:
+                            commit_future.result(timeout=self._write_timeout)
+                        except FutureTimeoutError:
+                            write_error = TraderError(
+                                'E_STORAGE',
+                                f'历史缓存写入超时（>{self._write_timeout:g}s）。',
+                            )
+                        except Exception as error:
+                            write_error = error
+                    if write_error is not None:
+                        err_reason = (
+                            f'历史缓存写入失败：{getattr(write_error, "code", type(write_error).__name__)}: '
+                            f'{write_error}'
+                        )
+                        write_failures.append(err_reason)
+                        for cat in HISTORY_SYNC_CATEGORIES:
+                            day_results[day][cat] = {
+                                'trading_day': day,
+                                'category': cat,
+                                'status': 'FAILED',
+                                'source_name': self._source.source_name,
+                                'record_count': 0,
+                                'reason': err_reason,
+                            }
         finally:
+            all_statuses = {
+                item.get('status')
+                for per_cat in day_results.values()
+                for item in per_cat.values()
+            }
+            if write_failures or (all_statuses and all_statuses == {'FAILED'}):
+                overall_status = 'FAILED'
+            elif 'FAILED' in all_statuses:
+                overall_status = 'PARTIAL'
+            else:
+                overall_status = 'COMPLETE'
             with self._lock:
                 self._last_results = {
                     'mode': mode,
+                    'status': overall_status,
+                    'write_failed': bool(write_failures),
+                    'error': write_failures[-1] if write_failures else None,
                     'from_day': days[0],
                     'to_day': days[-1],
                     'days': day_results,
