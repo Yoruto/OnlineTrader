@@ -9,7 +9,6 @@ from uuid import uuid4
 
 from online_trader.errors import TraderError
 from online_trader.runtime.operator_api import RuntimeWorkbenchClient
-from online_trader.transport.runtime_view import RuntimeViewClient
 from qa.e2e import assert_offline_qa_environment
 from qa.e2e.assembler import FrameAssembler
 from qa.e2e.clock import VirtualClock
@@ -47,22 +46,9 @@ def run(work_dir: Path) -> dict[str, object]:
         assembler = FrameAssembler(market=market, broker=broker, clock=clock, trading_day=DAY)
         oracle = ReferenceOracle()
         oracle.set_boot_expectation(host.boot_id)
-        view_client = RuntimeViewClient(host.pipe)
         wb_client = RuntimeWorkbenchClient(host.pipe)
         cursor = 0
         expected_seq = 1
-
-        def read_workbench_view(*, min_seq: int = 0) -> dict[str, object]:
-            deadline = time.monotonic() + 5.0
-            while True:
-                msg = view_client.read()
-                if msg.get("kind") == "BASELINE":
-                    view = msg["body"]["view"]
-                    if int(view.get("checkpoint_event_seq", 0)) >= min_seq:
-                        return view
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"Timed out waiting for RuntimeViewClient baseline (min_seq={min_seq})")
-                time.sleep(0.1)
 
         def push_round(wall_time: str, last: str) -> list[dict[str, object]]:
             nonlocal cursor, expected_seq
@@ -79,7 +65,7 @@ def run(work_dir: Path) -> dict[str, object]:
             outbound = [ev for ev in events if ev.get("event_type") in {"OUTBOUND_SEND", "OUTBOUND_CANCEL"}]
             for ev in outbound:
                 broker.observe_adapter_event(ev)
-            wb = read_workbench_view(min_seq=expected_seq)
+            wb = host.read_workbench_view(min_seq=expected_seq)
             oracle.verify(broker_snapshot=broker.snapshot(), workbench_view=wb, round_seq=int(frame["sequence"]), frame_id=fid)
             return outbound
 
@@ -112,11 +98,11 @@ def run(work_dir: Path) -> dict[str, object]:
         receipt_ok = submit_wb("SAVE_DSV_PARAMETERS", {"profile": updated_flat}, config_revision="1")
         if receipt_ok.get("status") != "SUCCEEDED":
             raise AssertionError(f"Expected flat SAVE_DSV_PARAMETERS to succeed, got {receipt_ok}")
-        wb_after = read_workbench_view()
+        wb_after = host.read_workbench_view()
         deadline_rev = time.monotonic() + 3.0
         while str(wb_after["configuration"]["config_revision"]) != "2" and time.monotonic() < deadline_rev:
             time.sleep(0.1)
-            wb_after = read_workbench_view()
+            wb_after = host.read_workbench_view()
         if str(wb_after["configuration"]["config_revision"]) != "2":
             raise AssertionError(f"Expected config_revision=2, got {wb_after['configuration']['config_revision']}")
         oracle.set_config_revision_expectation("2")
@@ -152,7 +138,7 @@ def run(work_dir: Path) -> dict[str, object]:
             pass
 
         # Verify INV-013 & INV-014: revision unchanged (still "2") AND file on disk untouched
-        wb_final = read_workbench_view()
+        wb_final = host.read_workbench_view()
         if str(wb_final["configuration"]["config_revision"]) != "2":
             raise AssertionError(f"INV-013 violation: config_revision changed after failed save: {wb_final['configuration']}")
         if param_file.read_bytes() != saved_disk_before:

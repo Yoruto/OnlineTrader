@@ -6,7 +6,6 @@ from decimal import Decimal
 from pathlib import Path
 import time
 
-from online_trader.transport.runtime_view import RuntimeViewClient
 from qa.e2e import assert_offline_qa_environment
 from qa.e2e.assembler import FrameAssembler
 from qa.e2e.clock import VirtualClock
@@ -140,21 +139,8 @@ def run(work_dir: Path) -> dict[str, object]:
         assembler = FrameAssembler(market=market, broker=broker, clock=clock, trading_day=DAY)
         oracle = ReferenceOracle()
         oracle.set_boot_expectation(host.boot_id)
-        view_client = RuntimeViewClient(host.pipe)
         cursor = 0
         expected_seq = 1
-
-        def read_workbench_view(*, min_seq: int = 0) -> dict[str, object]:
-            deadline = time.monotonic() + 5.0
-            while True:
-                msg = view_client.read()
-                if msg.get("kind") == "BASELINE":
-                    view = msg["body"]["view"]
-                    if int(view.get("checkpoint_event_seq", 0)) >= min_seq:
-                        return view
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"Timed out waiting for RuntimeViewClient baseline (min_seq={min_seq})")
-                time.sleep(0.1)
 
         def push_round(wall_time: str, last: str | None, *, drop_tick: bool = False) -> list[dict[str, object]]:
             nonlocal cursor, expected_seq
@@ -171,7 +157,7 @@ def run(work_dir: Path) -> dict[str, object]:
             outbound = [ev for ev in events if ev.get("event_type") in {"OUTBOUND_SEND", "OUTBOUND_CANCEL"}]
             for ev in outbound:
                 broker.observe_adapter_event(ev)
-            wb = read_workbench_view(min_seq=expected_seq)
+            wb = host.read_workbench_view(min_seq=expected_seq)
             oracle.verify(
                 broker_snapshot=broker.snapshot(),
                 workbench_view=wb,
@@ -190,7 +176,7 @@ def run(work_dir: Path) -> dict[str, object]:
                 lambda s: bool(s.get("markets_rows")) and bool((s.get("button_enabled") or {}).get("arm")),
                 timeout=8.0,
             )
-            _assert_panel_matches_runtime(ui_init, read_workbench_view(min_seq=expected_seq), broker.snapshot())
+            _assert_panel_matches_runtime(ui_init, host.read_workbench_view(min_seq=expected_seq), broker.snapshot())
 
             # 2. User clicks real 'arm' button on Qt Workbench panel -> verify panel & Runtime agree
             gui.click_button("arm")
@@ -198,7 +184,7 @@ def run(work_dir: Path) -> dict[str, object]:
             expected_seq += 1
             oracle.set_authority_expectation("ARMED")
             oracle.set_target_expectation(CONTRACT, direction="LONG", quantity=5)
-            _assert_panel_matches_runtime(ui_armed, read_workbench_view(min_seq=expected_seq), broker.snapshot())
+            _assert_panel_matches_runtime(ui_armed, host.read_workbench_view(min_seq=expected_seq), broker.snapshot())
 
             # 3. Trigger BUY OPEN 5 -> accept -> partial fill 3 -> fill 2 -> check UI tables & labels
             sends = push_round(f"{DAY}T01:10:02Z", "1060")
@@ -209,7 +195,7 @@ def run(work_dir: Path) -> dict[str, object]:
             push_round(f"{DAY}T01:10:03Z", "1060")
             gui.refresh()
             ui_working = gui.wait_until(lambda s: len(s.get("orders_rows", [])) >= 1, timeout=8.0)
-            _assert_panel_matches_runtime(ui_working, read_workbench_view(min_seq=expected_seq), broker.snapshot())
+            _assert_panel_matches_runtime(ui_working, host.read_workbench_view(min_seq=expected_seq), broker.snapshot())
 
             broker.fill(open_child, 3, "1060")
             push_round(f"{DAY}T01:10:04Z", "1060")
@@ -220,7 +206,7 @@ def run(work_dir: Path) -> dict[str, object]:
                 lambda s: len(s.get("cycles_rows", [])) == 1 and len(s.get("trades_rows", [])) == 2 and len(s.get("protection_rows", [])) >= 1,
                 timeout=8.0,
             )
-            _assert_panel_matches_runtime(ui_filled, read_workbench_view(min_seq=expected_seq), broker.snapshot())
+            _assert_panel_matches_runtime(ui_filled, host.read_workbench_view(min_seq=expected_seq), broker.snapshot())
 
             # 4. Inject 7s quote stall -> verify panel shows stall/blocks while preserving 5-lot position
             push_round(f"{DAY}T01:10:12Z", None, drop_tick=True)
@@ -230,7 +216,7 @@ def run(work_dir: Path) -> dict[str, object]:
                 or bool(s.get("blocks_rows")),
                 timeout=8.0,
             )
-            _assert_panel_matches_runtime(ui_stalled, read_workbench_view(min_seq=expected_seq), broker.snapshot())
+            _assert_panel_matches_runtime(ui_stalled, host.read_workbench_view(min_seq=expected_seq), broker.snapshot())
 
             # 5. Market recovers -> user selects position row in panel & clicks real 'close' button (QInputDialog=5)
             push_round(f"{DAY}T01:10:14Z", "1061")
@@ -242,7 +228,7 @@ def run(work_dir: Path) -> dict[str, object]:
             expected_seq += 1
 
             # Wait until Runtime commits MANUAL_CLOSE (target_remaining_quantity == 0), then push next round to emit SELL CLOSE 5
-            wb_after_close = read_workbench_view(min_seq=expected_seq)
+            wb_after_close = host.read_workbench_view(min_seq=expected_seq)
             close_sends = push_round(f"{DAY}T01:10:15Z", "1061")
             if len(close_sends) != 1:
                 raise AssertionError(
@@ -263,14 +249,14 @@ def run(work_dir: Path) -> dict[str, object]:
                 ),
                 timeout=8.0,
             )
-            _assert_panel_matches_runtime(ui_flat, read_workbench_view(min_seq=expected_seq), broker.snapshot())
+            _assert_panel_matches_runtime(ui_flat, host.read_workbench_view(min_seq=expected_seq), broker.snapshot())
 
             # 6. User clicks real 'pause' button (F6) -> verify DISARMED across panel & Runtime
             gui.click_button("pause")
             ui_paused = gui.wait_until(lambda s: s.get("view_entry_authority") == "DISARMED", timeout=8.0)
             expected_seq += 1
             oracle.set_authority_expectation("DISARMED")
-            _assert_panel_matches_runtime(ui_paused, read_workbench_view(min_seq=expected_seq), broker.snapshot())
+            _assert_panel_matches_runtime(ui_paused, host.read_workbench_view(min_seq=expected_seq), broker.snapshot())
 
             gui.close(force=True)
 

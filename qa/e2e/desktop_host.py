@@ -24,6 +24,7 @@ from online_trader.dsv_runtime.runner import DsvSession
 from online_trader.dsv_runtime.standalone_owner import StandaloneDsvOwner
 from online_trader.runtime.control_server import ControlServer
 from online_trader.runtime.session_storage import RuntimeSessionStorage
+from online_trader.transport.workbench_snapshot import read_workbench_publication
 from qa.target_owner.offline_runtime import DAY, profile
 from qa.target_owner.process_runtime import (
     OwnerProcessError,
@@ -483,6 +484,19 @@ class QADesktopHost:
         if remaining <= 0:
             raise OwnerProcessError("Timed out before QA Desktop Host teardown completed")
         return self.wait_for_event("OWNER_STOPPED", timeout=remaining, after=cursor)
+
+    def read_workbench_view(self, *, min_seq: int = 0, timeout: float = 5.0) -> dict[str, object]:
+        """Poll the active Workbench publication stream until ``checkpoint_event_seq >= min_seq``."""
+        deadline = time.monotonic() + timeout
+        while True:
+            pub = read_workbench_publication(self.pipe, self.account_key)
+            if pub is not None and "view" in pub:
+                view = pub["view"]
+                if int(view.get("checkpoint_event_seq", 0)) >= min_seq:
+                    return view
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out waiting for WorkbenchPublication (min_seq={min_seq})")
+            time.sleep(0.05)
 
     def close(self, *, force: bool = False) -> None:
         if self._closed:

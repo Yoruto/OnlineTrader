@@ -9,7 +9,6 @@ from uuid import uuid4
 from online_trader.runtime.instance import runtime_owner_exists
 from online_trader.runtime.instance_registry import read_runtime_instance
 from online_trader.runtime.operator_api import RuntimeWorkbenchClient
-from online_trader.transport.runtime_view import RuntimeViewClient
 from qa.e2e import assert_offline_qa_environment
 from qa.e2e.assembler import FrameAssembler
 from qa.e2e.clock import VirtualClock
@@ -48,21 +47,8 @@ def run(work_dir: Path) -> dict[str, object]:
         assembler = FrameAssembler(market=market, broker=broker, clock=clock, trading_day=DAY)
         oracle = ReferenceOracle()
         oracle.set_boot_expectation(host.boot_id)
-        view_client = RuntimeViewClient(host.pipe)
         cursor = 0
         expected_seq = 1
-
-        def read_workbench_view(*, min_seq: int = 0) -> dict[str, object]:
-            deadline = time.monotonic() + 5.0
-            while True:
-                msg = view_client.read()
-                if msg.get("kind") == "BASELINE":
-                    view = msg["body"]["view"]
-                    if int(view.get("checkpoint_event_seq", 0)) >= min_seq:
-                        return view
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"Timed out waiting for RuntimeViewClient baseline (min_seq={min_seq})")
-                time.sleep(0.1)
 
         def push_round(wall_time: str, last: str) -> list[dict[str, object]]:
             nonlocal cursor, expected_seq
@@ -79,7 +65,7 @@ def run(work_dir: Path) -> dict[str, object]:
             outbound = [ev for ev in events if ev.get("event_type") in {"OUTBOUND_SEND", "OUTBOUND_CANCEL"}]
             for ev in outbound:
                 broker.observe_adapter_event(ev)
-            wb = read_workbench_view(min_seq=expected_seq)
+            wb = host.read_workbench_view(min_seq=expected_seq)
             oracle.verify(broker_snapshot=broker.snapshot(), workbench_view=wb, round_seq=int(frame["sequence"]), frame_id=fid)
             return outbound
 
@@ -139,7 +125,7 @@ def run(work_dir: Path) -> dict[str, object]:
             if external_runtime_present:
                 # Another unrelated Runtime owns the host-wide RuntimeLock; verify
                 # FLATTEN_THEN_STOP + Host/ViewProcess exit directly without touching it.
-                wb_view = read_workbench_view(min_seq=expected_seq)
+                wb_view = host.read_workbench_view(min_seq=expected_seq)
                 RuntimeWorkbenchClient(host.pipe).request(
                     "submit",
                     {
