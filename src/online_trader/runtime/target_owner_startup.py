@@ -260,7 +260,7 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
             profile=profile, calendar=calendar, clock=clock,
             configuration_revision=configuration_revision,
             algo_supervisor=algo_supervisor,
-            market_feed_manager=market_feed_manager)
+            market_feed_manager=market_feed_manager, history_path=history_cache)
         market_feed_owned_by_owner = True
         if diagnostic_sink is not None:
             trackers = (
@@ -348,7 +348,7 @@ def run_target_owner(*, grant, profile, calendar, credentials, output, pipe,
         else:
             owner.run_directory = str(output)
         # Official history cache writes & CTP settlement sync live in Workbench, never Owner.
-        _ = history_cache
+        # The Owner only reads it once at startup to restore month-stop day history (read-only).
         publish_runtime_file_bytes(canonical_bytes({
             'phase': 'WAITING_FOR_NATIVE_SYNC', 'runtime_boot_id': binding.boot_id,
             'account_key': binding.account_key, 'entry_authority': 'DISARMED',

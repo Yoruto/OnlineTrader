@@ -19,6 +19,7 @@ from online_trader.contracts.codec import content_hash, payload_hash
 from online_trader.contracts.context import ContextRegistry
 from online_trader.contracts.validation import validate_message
 from online_trader.domain.values import identifier, sequence
+from online_trader.dsv_runtime.month_stop_history import restore_month_stop_history
 from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
 from online_trader.dsv_runtime.runner import DsvSession
@@ -1339,7 +1340,8 @@ class StandaloneDsvOwner:
 
 
 def create_standalone_owner(database, *, binding, connection, profile, calendar, clock,
-                            configuration_revision, algo_supervisor=None, market_feed_manager=None):
+                            configuration_revision, algo_supervisor=None, market_feed_manager=None,
+                            history_path=None):
     binding.validate()
     grant = getattr(connection, 'grant', None)
     schema = None if grant is None else grant.value.get('schema_version')
@@ -1366,6 +1368,10 @@ def create_standalone_owner(database, *, binding, connection, profile, calendar,
         database, profile=profile, port=adapter, _execution_lock=binding.account_lock,
         _owner_binding=binding, account_key=binding.account_key, provider=binding.provider,
         trading_day=grant.value['trading_day'], algo_supervisor=algo_supervisor)
+    # Best-effort restore of month-stop day history from the settlement cache (read-only, never blocks).
+    restore_month_stop_history(
+        session, history_path=history_path, account_key=binding.account_key,
+        trading_day=grant.value['trading_day'])
     # A complete broker baseline is still processed through the first native
     # frame.  Construction never grants entry authority.
     session.disconnect('STANDALONE_OWNER_CREATED_DISARMED')
