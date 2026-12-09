@@ -139,11 +139,19 @@ class StartupMetadataTests(unittest.TestCase):
         self.assertTrue(api.closed)
 
     def test_evening_selects_next_trading_day_and_covers_wait_before_night(self):
-        result = self.build('2026-11-12T11:30:00+00:00')
+        # Before 20:00 Beijing time (19:30 Beijing = 11:30 UTC), stays on 2026-11-12
+        pre_rollover = self.build('2026-11-12T11:30:00+00:00')
+        self.assertEqual(pre_rollover['trading_day'], '2026-11-12')
+        pre_cal = TradingCalendar.from_record(pre_rollover['calendar'])
+        pre_at = pre_cal.query(CODE, '2026-11-12T11:30:00Z')
+        self.assertTrue(pre_at['complete']); self.assertFalse(pre_at['is_trading'])
+
+        # At/after 20:00 Beijing time (20:30 Beijing = 12:30 UTC), rolls over to 2026-11-13
+        result = self.build('2026-11-12T12:30:00+00:00')
         self.assertEqual(result['trading_day'], '2026-11-13')
         self.assertEqual(result['last_completed_day'], '2026-11-12')
         calendar = TradingCalendar.from_record(result['calendar'])
-        at = calendar.query(CODE, '2026-11-12T11:30:00Z')
+        at = calendar.query(CODE, '2026-11-12T12:30:00Z')
         self.assertTrue(at['complete']); self.assertFalse(at['is_trading'])
         self.assertEqual(at['next_session']['open_utc'], '2026-11-12T13:00:00Z')
         self.assertEqual(calendar.session_times(CODE, '2026-11-13')[-1][1], '2026-11-13T07:00:00Z')
@@ -159,12 +167,12 @@ class StartupMetadataTests(unittest.TestCase):
 
     def test_weekday_holiday_gap_does_not_fabricate_prior_night(self):
         with self.assertRaises(TraderError) as error:
-            self.build('2026-11-13T11:30:00+00:00', days=dates(closed=(date(2026, 11, 16),)))
+            self.build('2026-11-13T12:30:00+00:00', days=dates(closed=(date(2026, 11, 16),)))
         self.assertEqual(error.exception.code, 'E_CALENDAR_INCOMPLETE')
 
     def test_no_night_contract_has_only_confirmed_day_periods(self):
         value = quote(trading_time={'day': [['09:00:00', '15:00:00']], 'night': []})
-        result = self.build('2026-11-12T11:30:00+00:00', quote=value)
+        result = self.build('2026-11-12T12:30:00+00:00', quote=value)
         sessions = result['calendar']['contracts'][0]['sessions']
         self.assertEqual(len(sessions), 1)
         self.assertEqual(sessions[0]['open_utc'], '2026-11-13T01:00:00Z')

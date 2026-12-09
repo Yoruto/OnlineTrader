@@ -171,6 +171,187 @@ class StandaloneReportMathAndCoverageTests(unittest.TestCase):
         self.assertIsNone(rep_mixed["daily"][1]["period_return_pct"])
         self.assertEqual(rep_mixed["daily"][1]["pnl_basis"], "MIXED_CASHFLOW_COVERAGE")
 
+    def test_daily_excel_export_merges_live_session_trades_and_orders_before_settlement(self):
+        import tempfile
+        import xml.etree.ElementTree as ET
+        import zipfile
+        from pathlib import Path
+        from online_trader.runtime.export import export_standalone_daily_report
+
+        live_snapshot = {
+            "account_key": "SIM:SIMNOW:fake91",
+            "trading_day": "2026-12-09",
+            "status": "READY",
+            "observed_at_utc": "2026-12-09T07:21:02Z",
+            "funds": {
+                "pre_balance": "20006344.32",
+                "balance": "20006568.82",
+                "available": "20006568.82",
+                "margin": "0",
+                "close_profit": "245",
+                "position_profit": "0",
+                "float_profit": "0",
+                "commission": "20.5",
+                "risk_ratio": "0",
+                "deposit": "0",
+                "withdraw": "0",
+            },
+            "trades": [
+                {
+                    "trading_day": "2026-12-09",
+                    "trade_id": "13545",
+                    "order_id": "otdsv-ru-1",
+                    "contract_id": "SHFE.ru2705",
+                    "direction": "BUY",
+                    "offset": "OPEN",
+                    "quantity": 1,
+                    "price": "20165",
+                    "commission": "3.0",
+                    "source_time_ns": "1796735040000000000",
+                },
+                {
+                    "trading_day": "2026-12-09",
+                    "trade_id": "20594",
+                    "order_id": "otdsv-ru-2",
+                    "contract_id": "SHFE.ru2705",
+                    "direction": "SELL",
+                    "offset": "CLOSETODAY",
+                    "quantity": 1,
+                    "price": "20125",
+                    "commission": "0",
+                    "source_time_ns": "1796735318000000000",
+                },
+                {
+                    "trading_day": "2026-12-09",
+                    "trade_id": "37548",
+                    "order_id": "otdsv-y-1",
+                    "contract_id": "DCE.y2705",
+                    "direction": "SELL",
+                    "offset": "OPEN",
+                    "quantity": 1,
+                    "price": "8241",
+                    "commission": "2.5",
+                    "source_time_ns": "1796736522000000000",
+                },
+                {
+                    "trading_day": "2026-12-09",
+                    "trade_id": "61279",
+                    "order_id": "otdsv-y-2",
+                    "contract_id": "DCE.y2705",
+                    "direction": "BUY",
+                    "offset": "CLOSE",
+                    "quantity": 1,
+                    "price": "8205",
+                    "commission": "1.25",
+                    "source_time_ns": "1796738465000000000",
+                },
+            ],
+            "orders": [
+                {
+                    "trading_day": "2026-12-09",
+                    "order_id": "otdsv-ru-1",
+                    "contract_id": "SHFE.ru2705",
+                    "direction": "BUY",
+                    "offset": "OPEN",
+                    "quantity": 1,
+                    "remaining": 0,
+                    "limit_price": "20165",
+                    "status": "FINISHED",
+                    "last_msg": "全部成交",
+                    "source_time_ns": "1796735040000000000",
+                },
+            ],
+        }
+        report = build_standalone_report(
+            "SIM:SIMNOW:fake91",
+            live_snapshot=live_snapshot,
+        )
+        self.assertEqual(len(report["trades"]), 4)
+        self.assertEqual(len(report["orders"]), 1)
+        self.assertEqual(report["trades"][0]["source_label"], "当前会话")
+        self.assertEqual(report["overview"]["open_qty"], 2)
+        self.assertEqual(report["overview"]["close_qty"], 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            xlsx = Path(tmp) / "日报_2026-12-09.xlsx"
+            saved = export_standalone_daily_report(report, xlsx, "2026-12-09", overwrite=True)
+            self.assertTrue(saved.is_file())
+            with zipfile.ZipFile(saved) as zf:
+                wb = ET.fromstring(zf.read("xl/workbook.xml"))
+                ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+                sheet_names = [el.attrib["name"] for el in wb.findall(".//m:sheet", ns)]
+                self.assertEqual(sheet_names, ["交易日报", "按品种", "交易明细", "委托明细", "每日权益"])
+                # Sheet 3 is 交易明细: 1 header row + 4 trade rows
+                trade_sheet = ET.fromstring(zf.read("xl/worksheets/sheet3.xml"))
+                trade_rows = trade_sheet.findall(".//m:sheetData/m:row", ns)
+                self.assertEqual(len(trade_rows), 5)
+                trade_xml = zf.read("xl/worksheets/sheet3.xml").decode("utf-8")
+                self.assertIn("SHFE.ru2705", trade_xml)
+                self.assertIn("DCE.y2705", trade_xml)
+                self.assertIn("2026-12-08 21:04:00", trade_xml)
+                self.assertIn("当前会话", trade_xml)
+                # Sheet 4 is 委托明细: 1 header row + 1 order row
+                order_sheet = ET.fromstring(zf.read("xl/worksheets/sheet4.xml"))
+                self.assertEqual(len(order_sheet.findall(".//m:sheetData/m:row", ns)), 2)
+
+        # Fallback to view['trades'] converts strategy direction LONG/SHORT + effect OPEN/REDUCE to 买/卖
+        view_only = build_standalone_report(
+            "SIM:SIMNOW:fake91",
+            view={
+                "account_metrics": {"trading_day": "2026-12-09", "balance": "20006568.82"},
+                "trades": [
+                    {
+                        "trading_day": "2026-12-09",
+                        "contract_id": "DCE.y2705",
+                        "direction": "SHORT",
+                        "effect": "OPEN",
+                        "offset_kind": "OPEN",
+                        "quantity": 1,
+                        "price": "8241",
+                        "native_trade_id": "37548",
+                        "source_time_ns": "1796736522000000000",
+                    },
+                    {
+                        "trading_day": "2026-12-09",
+                        "contract_id": "DCE.y2705",
+                        "direction": "SHORT",
+                        "effect": "REDUCE",
+                        "offset_kind": "CLOSE",
+                        "quantity": 1,
+                        "price": "8205",
+                        "native_trade_id": "61279",
+                        "source_time_ns": "1796738465000000000",
+                    },
+                ],
+            },
+        )
+        by_id = {row["trade_id"]: row for row in view_only["trades"]}
+        self.assertEqual((by_id["37548"]["side"], by_id["37548"]["offset"]), ("卖", "开仓"))
+        self.assertEqual((by_id["61279"]["side"], by_id["61279"]["offset"]), ("买", "平仓"))
+
+        # Once official SYNCED settlement arrives for 2026-12-09, it supersedes live_snapshot without duplicates
+        synced_report = build_standalone_report(
+            "SIM:SIMNOW:fake91",
+            trade_records=[
+                {
+                    "trading_day": "2026-12-09",
+                    "status": "SYNCED",
+                    "fact": {
+                        "trade_id": "13545",
+                        "contract_id": "SHFE.ru2705",
+                        "direction": "BUY",
+                        "offset": "OPEN",
+                        "quantity": 1,
+                        "price": "20165",
+                        "commission": "3.0",
+                    },
+                },
+            ],
+            live_snapshot=live_snapshot,
+        )
+        self.assertEqual(len(synced_report["trades"]), 1)
+        self.assertEqual(synced_report["trades"][0]["source_label"], "官方结算单")
+
 
 class StandaloneReportsWindowCacheTests(unittest.TestCase):
     @classmethod

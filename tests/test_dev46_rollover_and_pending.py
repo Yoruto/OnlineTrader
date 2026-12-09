@@ -206,7 +206,8 @@ class StandaloneCalendarRolloverTests(unittest.TestCase):
         }
         self.assertIsNone(session._state.get('scope_expired_at'))
 
-        sample = ClockSample('2026-11-12T07:00:05Z', '1000000000')
+        # 20:00:05 Beijing (12:00:05 UTC): post-close rollover into Day 2
+        sample = ClockSample('2026-11-12T12:00:05Z', '1000000000')
         refreshed = adapter._maybe_refresh_standalone_calendar(session, sample)
 
         self.assertTrue(refreshed)
@@ -257,12 +258,12 @@ class StandaloneCalendarRolloverTests(unittest.TestCase):
             return _calendar_rows(start, end)
 
         session, adapter, _sink = _build_rollover_harness(self, name='t3', calendar_fn=_flaky)
-        session._state['scope_expired_at'] = '2026-11-12T07:00:02Z'
+        session._state['scope_expired_at'] = '2026-11-12T12:00:02Z'
         session._state['running'] = False
-        sample = ClockSample('2026-11-12T07:00:05Z', '1000000000')
+        sample = ClockSample('2026-11-12T12:00:05Z', '1000000000')
 
         self.assertFalse(adapter._maybe_refresh_standalone_calendar(session, sample))
-        self.assertEqual(session.snapshot().get('scope_expired_at'), '2026-11-12T07:00:02Z')
+        self.assertEqual(session.snapshot().get('scope_expired_at'), '2026-11-12T12:00:02Z')
 
         adapter._last_calendar_refresh_attempt_mono = time.monotonic() - 35.0
         self.assertTrue(adapter._maybe_refresh_standalone_calendar(session, sample))
@@ -494,10 +495,20 @@ class PendingCommandRecoveryTests(unittest.TestCase):
         adapter.quote_observations = {}
         adapter._continuity = ClockContinuity()
 
-        # 1) Day 1 closes at 15:00 -> at 15:00:05 calendar & grant roll over to Day 2 and force DISARMED.
-        close_sample = ClockSample('2026-11-12T07:00:05Z', '1000000000')
+        # 1) At 20:00:05 Beijing (12:00:05 UTC), calendar & grant roll over to Day 2 and force DISARMED.
+        close_sample = ClockSample('2026-11-12T12:00:05Z', '1000000000')
         self.assertTrue(adapter._maybe_refresh_standalone_calendar(session, close_sample))
         self.assertFalse(session.snapshot()['running'])
+
+        # 1b) Before 20:00 (19:59:59 Beijing = 11:59:59 UTC), active day stays DAY1; at 20:00:05 advances to DAY2.
+        self.assertEqual(
+            resolve_active_trading_day(adapter.calendar, adapter.contracts, DAY1, now='2026-11-12T11:59:59Z'),
+            DAY1,
+        )
+        self.assertEqual(
+            resolve_active_trading_day(adapter.calendar, adapter.contracts, DAY1, now='2026-11-12T12:00:05Z'),
+            DAY2,
+        )
 
         # 2) Next morning Day 2 09:19:18 -> resolve_active_trading_day advances to DAY2.
         day2_now = '2026-11-13T01:19:18Z'

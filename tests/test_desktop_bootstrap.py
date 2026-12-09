@@ -118,7 +118,7 @@ class DesktopBootstrapTests(unittest.TestCase):
         grant, _, calendar, _ = compile_start_scope(request, self.store, metadata, now=instant)
         self.assertEqual(grant.value['trading_days'], ['2026-11-16'])
         self.assertEqual(grant.value['not_before_utc'], '2026-11-13T12:55:00Z')
-        self.assertEqual(grant.value['not_after_utc'], '2026-11-16T07:00:00Z')
+        self.assertEqual(grant.value['not_after_utc'], '2026-11-16T12:00:00Z')
         self.assertFalse(grant.value['resume_entries_on_day_change'])
         self.assertEqual({s['trading_day'] for row in calendar.to_record()['contracts'] for s in row['sessions']},
                          {'2026-11-16'})
