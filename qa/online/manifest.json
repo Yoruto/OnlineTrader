@@ -1,0 +1,1378 @@
+{
+  "source": "Yoruto/OnlineTrader#112@eccf322186cb073c5dec6fc5cd5c37ad526a9f5b",
+  "modules": {
+    "A01": {
+      "name": "启动与连接",
+      "preconditions": "启动前记录进程、账户、交易日及柜台委成仓资金；冷启动使用实际用户入口。",
+      "evidence": "进程清单、启动日志、账户快照、UI 截图、柜台委托差分。"
+    },
+    "A02": {
+      "name": "参数和配置一致性",
+      "preconditions": "对照当前参数页面、默认文件、覆盖文件、有效参数只读投影；保存前后记录版本/hash。",
+      "evidence": "UI 参数、脱敏配置差分、有效参数/回执、行为证据。"
+    },
+    "A03": {
+      "name": "开仓过滤器",
+      "preconditions": "真实行情与独立计算先确定前置条件；每项执行开/关、阈值下/等/上，按各业务比较符判断；无法命中记 NOT_RUN。",
+      "evidence": "Tick/K线、有效配置、独立触发线计算、拒绝原因、实际出站委托。"
+    },
+    "A04": {
+      "name": "行情、时钟及盘段",
+      "preconditions": "覆盖实际在市品种；所有时间使用北京时间并保留原生时间/UTC。",
+      "evidence": "原生行情、盘段/日历、行情权限、订单时间、诊断。"
+    },
+    "A05": {
+      "name": "策略普通开仓",
+      "preconditions": "真实行情事先记录参考线和有效信号；用合法参数降低触发门槛但不伪造行情；分别执行多空。",
+      "evidence": "原始行情、独立信号计算、参数、目标、原生报单及成交。"
+    },
+    "A06": {
+      "name": "委托与成交生命周期",
+      "preconditions": "全部通过真实模拟柜台；不伪造成交、拒单或回报；只使用服务商允许的合法测试方式。",
+      "evidence": "原生订单ID、成交ID、状态序列、剩余量、冻结量、回执。"
+    },
+    "A07": {
+      "name": "保护与平仓",
+      "preconditions": "有真实策略持仓；按配置选择可触发保护的真实行情；不能通过 fake tick 连接在线账户。",
+      "evidence": "成交均价、保护线、触发时点、平仓报文、成交及残余责任。"
+    },
+    "A08": {
+      "name": "人工与非人工仓位",
+      "preconditions": "专用模拟账户和获准的外部终端；按原生订单ID与交易日独立记录来源。",
+      "evidence": "本机人工确认、外部订单原件、分桶仓位、出站单、柜台最终仓位。"
+    },
+    "A09": {
+      "name": "风险与日月停",
+      "preconditions": "小风险预算，通过合法参数触发；同一 boot 记录已确认的月停统计；禁止为了制造亏损无限报单。",
+      "evidence": "资金、风险度、开仓计数、统计、真实成交、授权状态。"
+    },
+    "A10": {
+      "name": "换日与归属",
+      "preconditions": "真实交易日连续运行，记录柜台/SDK 权威日和原生日期；20:00 仅为启动/日历边界，非普适成交归属算法。",
+      "evidence": "权威交易日、原生委成日期、授权变化、快照完整性、旧单状态。"
+    },
+    "A11": {
+      "name": "当日账户事实",
+      "preconditions": "按原生柜台事实独立采集；等待异步同步有界窗口，不能以 UI 同步自身作为真值。",
+      "evidence": "账户快照、订单/成交ID、成交日期、今昨仓、资金及 UI 导出。"
+    },
+    "A12": {
+      "name": "历史结算与报表",
+      "preconditions": "SimNow 常规交易环境；TQKQ 不支持官方结算回溯；7×24 与常规账本隔离，不混用。",
+      "evidence": "官方结算单原件/脱敏摘要、历史状态、缓存只读查询、报表及导出。"
+    },
+    "A13": {
+      "name": "双行情与可选算法",
+      "preconditions": "只测候选实际交付能力；默认无算法包与显式包含算法包分别测试；P3/P4 未验收能力不能冒充支持。",
+      "evidence": "双源行情及健康状态、录制配额、算法配置/计划、订单及回退理由。"
+    },
+    "A14": {
+      "name": "网络与进程故障",
+      "preconditions": "隔离测试 VM；事先验证独立终端、回网能力和停止预算；在目标阶段实际命中才计通过。",
+      "evidence": "故障时间、进程身份、网络事件、原生订单/成交、授权和恢复时间。"
+    },
+    "A15": {
+      "name": "Windows UI 与并发",
+      "preconditions": "真实 Qt 桌面；以可访问性树、截图和回执核验，不直接调用内部交易函数。",
+      "evidence": "UI控件清单、截图、录屏/时间线、回执、卡顿与异常日志。"
+    },
+    "A16": {
+      "name": "交付、账户及耐久",
+      "preconditions": "测试专用配置、独立更新源与候选制品；记录 SHA/制品哈希；不得修改正式客户更新渠道。",
+      "evidence": "构建身份、升级前后配置、账号隔离、资源采样、进程和恢复证据。"
+    }
+  },
+  "cases": {
+    "A01-01": {
+      "name": "空仓启动",
+      "steps": "空仓且无活动委托；双击 EXE",
+      "expected": "同步完成、NOT_STARTED，零自动报撤单",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A01-02": {
+      "name": "带仓启动",
+      "steps": "外部模拟终端建立多/空仓后启动",
+      "expected": "全部持仓可见；不自动开平仓或撤单",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A01-03": {
+      "name": "带单启动",
+      "steps": "预置合法活动委托后启动",
+      "expected": "活动单真实可见，未 START 不自动撤单",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A01-04": {
+      "name": "登录故障",
+      "steps": "分别使用测试专用错误凭证、不可用网络；恢复正确配置",
+      "expected": "失败原因明确；恢复后正常同步，不能误报成功",
+      "permissions": [
+        "connect",
+        "fault"
+      ]
+    },
+    "A01-05": {
+      "name": "双开竞争",
+      "steps": "同时双击及调用源码入口",
+      "expected": "本机仅一个 Owner 和 Workbench；唤醒原窗口",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A01-06": {
+      "name": "非交易盘段启动",
+      "steps": "午休、日盘收盘后、夜盘前分别启动",
+      "expected": "有效日历覆盖下可监控；非交易时段不报单",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A01-07": {
+      "name": "周末节假日启动",
+      "steps": "实际周末、节假日启动",
+      "expected": "遵守权威日历，不伪造交易机会；不可用通道如实提示",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A01-08": {
+      "name": "非法配置",
+      "steps": "测试副本中加入无效合约、损坏配置或元数据不可用",
+      "expected": "拒绝不安全启动，列出错误并提供可执行恢复步骤",
+      "permissions": [
+        "connect",
+        "fault"
+      ]
+    },
+    "A02-01": {
+      "name": "旧配置缺字段",
+      "steps": "加载缺少新可选字段的受支持配置",
+      "expected": "显示默认值与运行有效值一致；不错误改写历史配置",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A02-02": {
+      "name": "全参数遍历",
+      "steps": "逐个编辑全部可编辑字段，执行保存并重新读回",
+      "expected": "合法值一致，非法值拒绝，实际业务行为遵守新参数",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A02-03": {
+      "name": "保存后立即 START",
+      "steps": "修改关键开仓参数并确认保存成功后立即 START",
+      "expected": "按新参数评估，保存本身不授权交易",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A02-04": {
+      "name": "运行中修改",
+      "steps": "分别修改合同允许和不允许热更新的参数",
+      "expected": "允许项生效；拒绝项明确；既有保护合同不被意外覆盖",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A02-05": {
+      "name": "未保存草稿",
+      "steps": "编辑、取消、切换页面和恢复窗口",
+      "expected": "草稿按合同保留或丢弃；实际有效值不变",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A02-06": {
+      "name": "保存故障",
+      "steps": "在提交前后分别断网、锁定测试配置路径、结束进程",
+      "expected": "失败或结果未知准确提示；查询回执可解锁；不虚假成功",
+      "permissions": [
+        "connect",
+        "fault"
+      ]
+    },
+    "A02-07": {
+      "name": "模板与导入",
+      "steps": "遍历模板、合法/非法 xlsx/csv、偏移预览、合约增删",
+      "expected": "仅确认后应用；预览不发单；过期预览不覆盖新配置",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A02-08": {
+      "name": "跨生命周期保留",
+      "steps": "保存非默认参数，重启、切换账号、升级后再读取",
+      "expected": "按字段作用域保留，不串号，不被默认值覆盖",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A03-01": {
+      "name": "早盘跳空开关",
+      "steps": "选择夜盘无开仓成交且真实早盘价满足跳空条件的合约，比较开启与关闭",
+      "expected": "仅该过滤器按开关生效；其他过滤器仍有效",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A03-02": {
+      "name": "早盘跳空比例",
+      "steps": "配置不同合法比例，记录早盘开盘价与触发线",
+      "expected": "使用配置阈值；缺开盘价不伪造",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A03-03": {
+      "name": "首分钟跳空日停",
+      "steps": "开盘观察窗内出现符合条件的跳空；对照开关",
+      "expected": "开启按规则日停，关闭不因该条件日停",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A03-04": {
+      "name": "观察窗与跳空比例",
+      "steps": "分别调整观察秒数和跳空比例，覆盖窗口边界",
+      "expected": "以实际配置时间和比例计算",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A03-05": {
+      "name": "首分钟贴线滞回",
+      "steps": "修改开关和 Tick 数，观察贴线、离线及再次触发",
+      "expected": "关闭不残留锁；开启按合同放行",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A03-06": {
+      "name": "几何过滤",
+      "steps": "依据真实参考振幅与 2O-S 选择合约、参数",
+      "expected": "关闭不因几何条件拦截，开启按确认规则判断",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A03-07": {
+      "name": "距涨跌停过滤",
+      "steps": "使用真实涨跌停价和合约最小跳动，调整比例",
+      "expected": "仅普通开仓受限制，平仓不误拦",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A03-08": {
+      "name": "止盈越界及组合",
+      "steps": "理论止盈越界；组合启停六类过滤器；比较冷启动推断和实时评估",
+      "expected": "同一适用规则一致；不开仓原因真实，不要求回放与实时不适用规则强行一致",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A04-01": {
+      "name": "行情真实性",
+      "steps": "对比实时 Tick、盘口、分钟 K 线和独立行情源",
+      "expected": "字段、时间和价格正确；不同源延迟可解释",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A04-02": {
+      "name": "夜盘差异",
+      "steps": "分别监控无夜盘、23:00、01:00、02:30 结束的品种",
+      "expected": "按真实合约时段处理，不全局统一强平时间",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A04-03": {
+      "name": "集合竞价",
+      "steps": "观察申报期、撮合期并尝试合法/禁止操作",
+      "expected": "按权限裁决；撮合期不撤单",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A04-04": {
+      "name": "连续交易首分钟",
+      "steps": "关闭 participate_auction，观察 09:00/21:00 首分钟",
+      "expected": "不因集合竞价禁开错误阻断连续交易",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A04-05": {
+      "name": "休市与复市",
+      "steps": "覆盖上午休息、午休和恢复",
+      "expected": "不在非允许盘段主动报单，恢复后正常评估",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A04-06": {
+      "name": "低流动性",
+      "steps": "选择低流动性合约与活跃合约同时监控",
+      "expected": "不把无成交等同于全局断流；健康状态准确",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A04-07": {
+      "name": "时钟异常",
+      "steps": "隔离 Windows VM 调整时区/时钟，阻断 NTP 后恢复",
+      "expected": "不错误换日，不覆盖有效盘段；保留诊断",
+      "permissions": [
+        "connect",
+        "fault"
+      ]
+    },
+    "A04-08": {
+      "name": "合约异常",
+      "steps": "组合无行情、过期、停牌与正常合约",
+      "expected": "启动校验按合同；运行中单合约隔离，不连坐",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A05-01": {
+      "name": "多头触发",
+      "steps": "真实价格满足多头信号并 START",
+      "expected": "价格、方向、数量与预期一致",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A05-02": {
+      "name": "空头触发",
+      "steps": "真实价格满足空头信号并 START",
+      "expected": "正确卖出开仓，与多头规则对称",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A05-03": {
+      "name": "双信号",
+      "steps": "寻找多空条件同时满足的有效轮次",
+      "expected": "按先多后空等确认规则判定，不重复开仓",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A05-04": {
+      "name": "手数模式",
+      "steps": "固定、自动、激进、保底一手等模式轮换",
+      "expected": "数量合法；零手分支不被错误强制为一手",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A05-05": {
+      "name": "多合约竞争",
+      "steps": "多个合约信号同时成立，设小额风险预算",
+      "expected": "遵守资金、持仓品种、保证金及交易所限制",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A05-06": {
+      "name": "未成交开仓",
+      "steps": "等待真实未成交且策略开仓窗口结束",
+      "expected": "不强追、不超目标、不无限循环",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A05-07": {
+      "name": "延续开仓",
+      "steps": "真实夜盘和日盘延续信号，观察参考区间",
+      "expected": "信号和次数正确，尊重独立行情年龄限制",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A05-08": {
+      "name": "冷却与重复信号",
+      "steps": "止损后观察同向信号、同分钟及反向条件",
+      "expected": "冷却和分钟机会按规则，不重复开仓",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A06-01": {
+      "name": "全成交",
+      "steps": "发小手数可成交限价单",
+      "expected": "订单终态、成交、仓位、资金一致",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A06-02": {
+      "name": "部分成交撤余",
+      "steps": "实际部成后撤未成部分",
+      "expected": "已成交保留，终态后释放剩余占量",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A06-03": {
+      "name": "慢部分成交",
+      "steps": "等待多笔分时成交",
+      "expected": "逐笔累计，不多开或误判反向减仓",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A06-04": {
+      "name": "拒单",
+      "steps": "使用模拟环境允许的资金不足或合法受控拒单场景",
+      "expected": "如实提示原因，有界退避，不重复发送",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A06-05": {
+      "name": "立即撤单",
+      "steps": "发合法被动委托后通过 UI 撤所选单",
+      "expected": "以柜台终态判定，不出现幽灵单",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A06-06": {
+      "name": "撤成竞争",
+      "steps": "撤单时恰有成交；记录实际顺序",
+      "expected": "已成数量不丢不重，不超平",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A06-07": {
+      "name": "回报延迟",
+      "steps": "通过网络故障观察已发送但未确认、恢复后迟到回报",
+      "expected": "短超时防重、真实事实核对和占量释放符合合同",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A06-08": {
+      "name": "多来源在途",
+      "steps": "同一合约存在开/平仓与他端活动单",
+      "expected": "按占量和风险优先级处理；不交叉误交易",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A07-01": {
+      "name": "固定止损",
+      "steps": "多空分别触及止损线",
+      "expected": "及时发送合法平仓单，数量不超实际仓",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A07-02": {
+      "name": "固定止盈",
+      "steps": "多空分别触及止盈线",
+      "expected": "正确退出、盈亏与成交相符",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A07-03": {
+      "name": "80%利润保护",
+      "steps": "浮盈达到激活线后真实回撤",
+      "expected": "正确锁存、按留利线退出",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A07-04": {
+      "name": "两档半仓",
+      "steps": "奇数/偶数仓位分别触发两档",
+      "expected": "每轮最多一档，舍入规则正确，不重复减仓",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A07-05": {
+      "name": "保本与移动回撤",
+      "steps": "半仓真实成交后回撤至保本/移动线",
+      "expected": "基线与剩余数量正确",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A07-06": {
+      "name": "成交均价与滑点",
+      "steps": "实际成交偏离理论价，含多笔成交",
+      "expected": "保护基线以实际均价为准，超阈值按合同退出",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A07-07": {
+      "name": "退出异常",
+      "steps": "平仓未成/部成/拒绝/行情中断",
+      "expected": "继续保留退出责任，按权限及退避恢复",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A07-08": {
+      "name": "强平与 STOP",
+      "steps": "持仓时 STOP，再等待保护点或收盘窗口",
+      "expected": "停止新开仓；保留既有策略保护和合法强平",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A08-01": {
+      "name": "未 START 人工开仓",
+      "steps": "本机 UI 逐笔确认多/空人工单",
+      "expected": "仅显式授权单执行；来源正确登记",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A08-02": {
+      "name": "混合仓",
+      "steps": "本机人工3手、非人工7手，目标为0，预算允许时 START；可按比例缩小",
+      "expected": "启动前零自动交易；启动后仅收敛非人工7手，保留人工3手",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A08-03": {
+      "name": "人工减仓",
+      "steps": "操作平所选与批量平仓，覆盖人工/策略仓",
+      "expected": "按实际可平量，剩余归属正确",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A08-04": {
+      "name": "他端开仓未启动",
+      "steps": "其他终端创建仓位；本机不 START",
+      "expected": "仅同步事实，无自动平仓",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A08-05": {
+      "name": "他端开仓已启动",
+      "steps": "外部仓位存在，START 且目标已独立计算",
+      "expected": "按策略目标收敛；非点位不强追补仓",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A08-06": {
+      "name": "非配置合约仓位",
+      "steps": "他端开非配置合约仓，先监控再 START",
+      "expected": "监控期不干预，授权后按目标0收敛；本机当日明确人工仓除外",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A08-07": {
+      "name": "人工来源库故障",
+      "steps": "隔离测试副本中锁定/损坏来源库，或异常强退后启动",
+      "expected": "当前内存明确来源按合同保护；重启无法证明者按非人工；不阻塞交易",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A08-08": {
+      "name": "并发人工及保护",
+      "steps": "人工减仓与策略保护/强平相邻发生",
+      "expected": "不超平、不反向；收盘强平及人工显式操作遵守合同",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A09-01": {
+      "name": "资金/风险度",
+      "steps": "配置小额预算或使用专用低可用资金账户",
+      "expected": "限制开仓，不阻断合法风险退出",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A09-02": {
+      "name": "交易所手数边界",
+      "steps": "覆盖开仓专用最小/最大量和日内限制",
+      "expected": "开仓合法；平仓不误用开仓边界",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A09-03": {
+      "name": "每日开仓次数",
+      "steps": "降低合法上限并满足开仓机会",
+      "expected": "达上限不再新开仓",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A09-04": {
+      "name": "单日净亏",
+      "steps": "满足实际净亏阈值",
+      "expected": "日停触发并阻止普通新开仓",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A09-05": {
+      "name": "其他日停",
+      "steps": "连续止损、盈利后日停、延续止损按开关触发",
+      "expected": "分别按已确认业务语义处理",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A09-06": {
+      "name": "月停触发",
+      "steps": "同一 boot 跨实际交易日达到连续亏损条件",
+      "expected": "当月阻止新策略开仓，保留退出责任",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A09-07": {
+      "name": "月停解除",
+      "steps": "在保持同一 boot 的前提下跨自然月",
+      "expected": "按月停专项政策解除，不重复累加",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A09-08": {
+      "name": "完整重启",
+      "steps": "月停或日停后退出并重新启动",
+      "expected": "新 boot NOT_STARTED；不从历史缓存反推月停",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A10-01": {
+      "name": "日盘至夜盘",
+      "steps": "跨盘后和新交易日，观察 20:00 前后",
+      "expected": "按有效日历及权威事实换日；撤销自动授权",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A10-02": {
+      "name": "盘后冷启动",
+      "steps": "收盘后至晚间边界前后启动",
+      "expected": "支持有效覆盖窗口，不提前误归属",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A10-03": {
+      "name": "自然午夜",
+      "steps": "夜盘跨00:00持续运行",
+      "expected": "不得因为自然日期变化重置交易日",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A10-04": {
+      "name": "周五到周一",
+      "steps": "覆盖实际周五夜盘至下一交易日",
+      "expected": "正确归属权威交易日，不将周末当交易日",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A10-05": {
+      "name": "月年节假日",
+      "steps": "实际跨自然月、年及节假日窗口",
+      "expected": "日历正确，月停规则按专项政策",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A10-06": {
+      "name": "旧活动委托",
+      "steps": "换日前存在未终态委托；换日后查询",
+      "expected": "仅完整柜台快照可确认终态/缺失；仍 ALIVE 保留占量，未 START 不撤",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A10-07": {
+      "name": "隔夜仓",
+      "steps": "新日存在昨日人工或策略仓；先等待同步再 START",
+      "expected": "未 START 零自动交易；之后非本机当日人工按目标收敛",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A10-08": {
+      "name": "迟到回报",
+      "steps": "跨日断线后观察旧单、旧成交回报",
+      "expected": "只记录真实事实，不恢复旧执行周期，不混入新日统计",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A11-01": {
+      "name": "本机当日成交",
+      "steps": "分别开多、平多、开空、平空",
+      "expected": "每笔记录完整，买卖方向正确",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A11-02": {
+      "name": "外部终端成交",
+      "steps": "他端报撤单及成交，本机观察",
+      "expected": "账户记录同步，不漏外部事实",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A11-03": {
+      "name": "多笔独立成交",
+      "steps": "在预算内产生不同订单和多笔成交",
+      "expected": "ID、价格、数量、方向不混淆",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A11-04": {
+      "name": "今昨仓",
+      "steps": "SHFE/INE 实际今昨仓组合，授权后分桶平仓",
+      "expected": "合法平今/平昨路由、数量一致",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A11-05": {
+      "name": "冻结与释放",
+      "steps": "合法挂单后撤销或成交",
+      "expected": "冻结、释放及可用资金与柜台一致",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A11-06": {
+      "name": "已实现盈亏",
+      "steps": "真实开平完整往返",
+      "expected": "浮盈转已实现，费用和权益与原生事实一致",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A11-07": {
+      "name": "隐藏页面更新",
+      "steps": "最小化或切换标签期间发生外部成交",
+      "expected": "恢复后不漏不重，不使用过期旧值",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A11-08": {
+      "name": "断线他端交易",
+      "steps": "本机断网时外部终端交易；恢复",
+      "expected": "完整同步修正委托、成交及仓位",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A12-01": {
+      "name": "最近5日",
+      "steps": "首次进入历史或全部日期下触发默认同步",
+      "expected": "仅最近5个已结束交易日，按权威日历",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A12-02": {
+      "name": "全量同步",
+      "steps": "手动全量同步",
+      "expected": "最多365自然日内已结束交易日，遵守1 req/s",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A12-03": {
+      "name": "日期异常与失败",
+      "steps": "实际观察缺日期、日期不匹配、失败或空结果",
+      "expected": "缺日期 FAILED；异日 COMPLETE_EMPTY；保留上次成功缓存；不可自然触发则 NOT_RUN",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A12-04": {
+      "name": "同步并发",
+      "steps": "同步期间刷新、分页、筛选、导出",
+      "expected": "等写入确认再读；结果快照一致，无重复或混页",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A12-05": {
+      "name": "费用对账",
+      "steps": "逐日核对官方资金、仓位、成交和手续费",
+      "expected": "缺失显示—、真实零显示0；不开历史委托覆盖的虚假承诺",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A12-06": {
+      "name": "实时报表刷新",
+      "steps": "打开报表→完成一笔开平→刷新→断网刷新→恢复刷新→导出",
+      "expected": "最新当日资金/成交/仓位真实更新，失败可见；不误把旧值当新值",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A12-07": {
+      "name": "跨账户迟到",
+      "steps": "A查询未完成时切换B并刷新",
+      "expected": "旧账户/代际结果不可污染当前视图或导出",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A12-08": {
+      "name": "不可用通道",
+      "steps": "TQKQ或SimNow常规前置无法连接",
+      "expected": "UNAVAILABLE/失败如实展示；不回退到不同账本，不影响 Owner",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A13-01": {
+      "name": "TQ_ONLY",
+      "steps": "默认配置启动并交易",
+      "expected": "天勤权威路径正常",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A13-02": {
+      "name": "CTP对照",
+      "steps": "开启只读辅源，观察双方价格和时间",
+      "expected": "准确展示差异，不改变权威",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A13-03": {
+      "name": "辅源断流",
+      "steps": "仅断开辅源、恢复及观察高延迟",
+      "expected": "核心交易不被旁路故障阻断",
+      "permissions": [
+        "connect",
+        "fault"
+      ]
+    },
+    "A13-04": {
+      "name": "录制与缺依赖",
+      "steps": "开启有界录制至配额；另测缺依赖/非法配置",
+      "expected": "文件有界、明确降级，不影响核心",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A13-05": {
+      "name": "无算法包",
+      "steps": "默认最终 EXE 尝试查看或启用算法",
+      "expected": "原生交易可用；缺失状态真实",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A13-06": {
+      "name": "Adaptive",
+      "steps": "支持组件包开启 Adaptive，触发普通开仓",
+      "expected": "遵守目标与核心风控，不用于退出",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A13-07": {
+      "name": "TWAP",
+      "steps": "真实分批开仓中 STOP 或触发保护",
+      "expected": "取消剩余普通开仓责任，保留已成仓的保护",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A13-08": {
+      "name": "算法故障",
+      "steps": "非法配置、组件不兼容或可观察的真实执行失败",
+      "expected": "按 NATIVE/WAIT/STOP_REMAINING 等合同处理；无重复报单",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A14-01": {
+      "name": "空仓断线",
+      "steps": "断开网络并恢复",
+      "expected": "自动重连，零意外交易",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A14-02": {
+      "name": "持仓断线",
+      "steps": "持有受保护策略仓时断网再恢复",
+      "expected": "同 boot 授权及责任按合同恢复，以柜台事实为准",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A14-03": {
+      "name": "交易提交故障",
+      "steps": "在 UI确认/Owner接收/柜台收到/部成/全成附近分别断网",
+      "expected": "不盲重发，不丢事实；命中证据必需",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A14-04": {
+      "name": "单通道故障",
+      "steps": "可独立隔离时分别中断行情/交易连接",
+      "expected": "区分权限与健康；不伪造独立隔离能力",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A14-05": {
+      "name": "Workbench崩溃",
+      "steps": "仅结束UI进程，保留 Owner，再打开 UI",
+      "expected": "原责任持续；新UI正确附着",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A14-06": {
+      "name": "Owner崩溃",
+      "steps": "强退Owner后重启，保留柜台事实",
+      "expected": "新 boot DISARMED，零自动交易直至 START，旧 Journal 非恢复权威",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A14-07": {
+      "name": "睡眠唤醒",
+      "steps": "Windows睡眠/唤醒、网卡切换",
+      "expected": "恢复连接，无重复Owner和异常报单",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A14-08": {
+      "name": "IPC与回执",
+      "steps": "造成实际通信超时/未知结果；恢复后查询",
+      "expected": "可核对和解锁，不错误重发命令",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "A15-01": {
+      "name": "全控件遍历",
+      "steps": "遍历全部导航、标签、按钮、输入、弹窗及空状态",
+      "expected": "交互可用；不可用动作有合理禁用原因",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A15-02": {
+      "name": "重复点击",
+      "steps": "连续操作START/STOP/保存/撤单并核对授权",
+      "expected": "一次确认不被重复执行；无幽灵成功",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A15-03": {
+      "name": "页面操作",
+      "steps": "排序、滚动、筛选、标签切换及隐藏刷新",
+      "expected": "无错行、旧结果覆盖、重复数据",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A15-04": {
+      "name": "后台并发",
+      "steps": "历史同步、报表、偏移计算并发，同时监控交易",
+      "expected": "UI可响应，Owner 风险退出不被阻塞",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A15-05": {
+      "name": "托盘与退出",
+      "steps": "X、恢复、显式退出；空仓/持仓分支",
+      "expected": "托盘继续运行，显式退出按责任与确认处理",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A15-06": {
+      "name": "布局与DPI",
+      "steps": "多显示器、100/125/150/200%缩放及小分辨率",
+      "expected": "关键控件可见可操作",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A15-07": {
+      "name": "Windows权限",
+      "steps": "独立Windows用户、受限目录及IPC拒绝",
+      "expected": "权限隔离，不泄密；错误可操作恢复",
+      "permissions": [
+        "connect",
+        "fault"
+      ]
+    },
+    "A15-08": {
+      "name": "错误自恢复",
+      "steps": "枚举实际出现的warning/error，操作提示中的恢复入口",
+      "expected": "内部故障可通过UI或自动恢复；必须远程协助才可解除列P0",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A16-01": {
+      "name": "监控态切号",
+      "steps": "A到B再回A，均为模拟账户且无活跃责任",
+      "expected": "安全冷切换，不自动平仓，无数据串号",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A16-02": {
+      "name": "有责任切号/更新",
+      "steps": "持仓或在途责任时请求维护",
+      "expected": "门禁正确，不借维护自动平仓；由用户明确处置",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A16-03": {
+      "name": "配置升级",
+      "steps": "用受支持的dev53配置升级候选版本",
+      "expected": "按合同保留用户配置、凭证及作用域",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "A16-04": {
+      "name": "旧/损坏历史库",
+      "steps": "停机备份移出v1及sidecar；另测v2缺费用列",
+      "expected": "按文档重建v2；不承诺旧历史全部恢复；费用列兼容",
+      "permissions": [
+        "connect",
+        "fault"
+      ]
+    },
+    "A16-05": {
+      "name": "更新下载失败",
+      "steps": "测试源提供损坏ZIP、断网或隔离盘空间不足",
+      "expected": "现有可用版本不破坏，不擅停交易",
+      "permissions": [
+        "connect",
+        "fault"
+      ]
+    },
+    "A16-06": {
+      "name": "更新回滚",
+      "steps": "切换阶段中断或测试新版无法就绪",
+      "expected": "按已支持回滚合同恢复；配置不被覆盖",
+      "permissions": [
+        "connect",
+        "fault"
+      ]
+    },
+    "A16-07": {
+      "name": "完整交易日压力",
+      "steps": "64合约监控，限制实际下单白名单；并发UI/报表/同步",
+      "expected": "交易不被阻塞；UI和资源指标满足约定",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "A16-08": {
+      "name": "7–30天耐久",
+      "steps": "固定候选版本连续运行，跨真实交易日及周末",
+      "expected": "状态、日历、订阅、句柄、内存及磁盘有界；记录未命中事件",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "C01": {
+      "name": "64合约监控+全年历史同步+导出+参数保存+策略止损",
+      "steps": "64合约监控+全年历史同步+导出+参数保存+策略止损",
+      "expected": "风险退出优先；后台任务不阻塞",
+      "related": "A02/A07/A12/A15/A16",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "C02": {
+      "name": "部成后断网，他端人工减仓，随后恢复",
+      "steps": "部成后断网，他端人工减仓，随后恢复",
+      "expected": "以柜台为准；不盲补仓或反向开仓",
+      "related": "A06/A08/A14",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "C03": {
+      "name": "人工开仓未成完时到收盘强平窗口",
+      "steps": "人工开仓未成完时到收盘强平窗口",
+      "expected": "不超平，保留未完成责任；按权限撤平",
+      "related": "A06/A07/A08",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "C04": {
+      "name": "保存参数中 Owner 崩溃，重新启动",
+      "steps": "保存参数中 Owner 崩溃，重新启动",
+      "expected": "配置原子、回执真实、新boot无自动交易",
+      "related": "A02/A14",
+      "permissions": [
+        "connect",
+        "fault"
+      ]
+    },
+    "C05": {
+      "name": "周五夜盘持仓后断线，下个交易日恢复",
+      "steps": "周五夜盘持仓后断线，下个交易日恢复",
+      "expected": "交易日、授权和归属正确",
+      "related": "A10/A14",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "C06": {
+      "name": "A全量同步期间切B再切回A",
+      "steps": "A全量同步期间切B再切回A",
+      "expected": "无跨账号旧回报污染",
+      "related": "A12/A16",
+      "permissions": [
+        "connect"
+      ]
+    },
+    "C07": {
+      "name": "策略止损同时关闭/重开Workbench",
+      "steps": "策略止损同时关闭/重开Workbench",
+      "expected": "Owner保护不受UI影响",
+      "related": "A07/A14/A15",
+      "permissions": [
+        "connect",
+        "trade"
+      ]
+    },
+    "C08": {
+      "name": "收盘前一组合约断流，其余正常",
+      "steps": "收盘前一组合约断流，其余正常",
+      "expected": "单合约隔离；正常品种强平不受影响",
+      "related": "A04/A07/A13",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "C09": {
+      "name": "隔离盘空间不足、日志写失败、人工库锁定，存在策略仓",
+      "steps": "隔离盘空间不足、日志写失败、人工库锁定，存在策略仓",
+      "expected": "非关键存储故障不阻塞退出；核心不可用如实报告",
+      "related": "A07/A08/A16",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    },
+    "C10": {
+      "name": "固定随机种子组合合法UI操作、外部交易和受控故障",
+      "steps": "固定随机种子组合合法UI操作、外部交易和受控故障",
+      "expected": "所有不变量持续成立；保留种子及完整事件轨迹",
+      "related": "A01–A16",
+      "permissions": [
+        "connect",
+        "trade",
+        "fault"
+      ]
+    }
+  },
+  "invariants": {
+    "I01": {
+      "assertion": "冷启动/换日 NOT_STARTED 前零自动开、平、撤；显式人工操作例外；USER_STOPPED 保留既有策略保护及合同允许的撤单",
+      "severity": "P0"
+    },
+    "I02": {
+      "assertion": "本机仅一个生产 Owner",
+      "severity": "P0"
+    },
+    "I03": {
+      "assertion": "无超量平仓、误方向、非预期反向开仓",
+      "severity": "P0"
+    },
+    "I04": {
+      "assertion": "命令重试、迟到或重复回报不造成额外交易",
+      "severity": "P0"
+    },
+    "I05": {
+      "assertion": "UI故障不使运行中Owner丢失保护责任",
+      "severity": "P0"
+    },
+    "I06": {
+      "assertion": "无跨账号误交易/数据污染",
+      "severity": "P0"
+    },
+    "I07": {
+      "assertion": "非交易后台任务不阻塞风险退出",
+      "severity": "P0"
+    },
+    "I08": {
+      "assertion": "软件自身错误无必须开发远程协助才能解除的锁死；外部市场不可交易不等同软件缺陷",
+      "severity": "P0"
+    },
+    "I09": {
+      "assertion": "当日/历史成交日期归属正确",
+      "severity": "P1；影响交易升P0"
+    },
+    "I10": {
+      "assertion": "已确认有效配置、运行行为、UI一致",
+      "severity": "P1；影响交易升P0"
+    },
+    "I11": {
+      "assertion": "委成仓资金与独立柜台事实一致",
+      "severity": "P1；影响交易升P0"
+    },
+    "I12": {
+      "assertion": "日志、报告和制品不泄露凭证",
+      "severity": "P0"
+    }
+  }
+}

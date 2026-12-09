@@ -8,7 +8,10 @@ from unittest.mock import Mock
 from online_trader.gateway.native_days import classify_trading_day_attribution
 from online_trader.gateway import tqkq_dsv as tqkq_dsv_module
 from online_trader.gateway.tqkq_dsv import TqKqDsvPort
+from online_trader.contracts.codec import canonical_bytes, strict_loads
+from online_trader.runtime.account_publication import AccountPublication
 from online_trader.runtime.export import build_standalone_report
+from online_trader.transport.runtime_account import PROTOCOL, AccountObservation, validate_wire
 from online_trader.scheduling.calendar import TradingCalendar
 
 
@@ -151,9 +154,28 @@ class TqKqSnapshotTradingDayTests(unittest.TestCase):
         }, permits_day=lambda day: day == target)
         port.complete = lambda: True
 
-        snapshot = port.snapshot(now=datetime.fromisoformat('2026-12-08T02:00:00+00:00'))
+        native = port.snapshot(now=datetime.fromisoformat('2026-12-08T02:00:00+00:00'))
+        # Production path: AccountPublication projection -> wire frames -> observation restored by the Workbench.
+        publication = object.__new__(AccountPublication)
+        publication._value = AccountObservation.waiting('offline', 'E_ACCOUNT_SYNC')
+        publication._material = None
+        publication._apply((None, (native, {
+            'observed_ns': '1', 'observed_at_utc': '2026-12-08T02:00:00Z',
+            'kernel_boot_id': 'boot', 'checkpoint_event_seq': '1',
+        })))
+        published = publication._value
+        self.assertEqual(published.state['status'], 'READY')
+        frames = [{'protocol': PROTOCOL, 'kind': 'observation', 'state': published.state, 'reused': False},
+                  *published.pages]
+        restored = []
+        for frame in frames:
+            validate_wire(frame)
+            restored.append(strict_loads(canonical_bytes(frame)))
+        live_snapshot = AccountObservation(restored[0]['state'], tuple(restored[1:])).record()
+
+        self.assertIn('old-day', {item['order_id'] for item in live_snapshot['orders']})
         report = build_standalone_report(
-            account_key='offline', live_snapshot=snapshot, from_day=target, to_day=target,
+            account_key='offline', live_snapshot=live_snapshot, from_day=target, to_day=target,
         )
         report_order_ids = {item['order_id'] for item in report['orders']}
         self.assertNotIn('old-day', report_order_ids)

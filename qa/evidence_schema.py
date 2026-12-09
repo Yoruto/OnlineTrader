@@ -14,11 +14,16 @@ EVIDENCE_SOURCES = frozenset({
     "REAL_RUNTIME_IPC",
     "SIMNOW_BROKER",
     "WINDOWS_PACKAGED_EXE",
+    "OPERATOR_ONLINE_ACCEPTANCE",
 })
 
 
 def file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def build_unified_evidence_bundle(

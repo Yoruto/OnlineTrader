@@ -1,0 +1,429 @@
+{
+  "version": 1,
+  "defects": [
+    {
+      "id": "DATE-01",
+      "contract": "docs/runtime.md",
+      "defect": "历史推断出的活动委托被标记为今日",
+      "path": "src/online_trader/gateway/tqkq_dsv.py",
+      "before": "fact['trading_day'] = resolved_day",
+      "after": "fact['trading_day'] = target_day or resolved_day"
+    },
+    {
+      "id": "DATE-02",
+      "contract": "docs/runtime.md",
+      "defect": "柜台明确的旧日成交被纳入当日快照",
+      "path": "src/online_trader/gateway/tqkq_dsv.py",
+      "before": "if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY:\n                    continue",
+      "after": "if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY and id_field != 'trade_id':\n                    continue"
+    },
+    {
+      "id": "DATE-03",
+      "contract": "docs/runtime.md",
+      "defect": "日历不完整时丢掉活动委托的原生时间证据",
+      "path": "src/online_trader/gateway/tqkq_dsv.py",
+      "before": "fact['source_time_ns'] = str(stamp)",
+      "after": "fact.pop('source_time_ns', None)"
+    },
+    {
+      "id": "DATE-04",
+      "contract": "docs/runtime.md",
+      "defect": "明确日期的活动委托仍被当前日覆盖",
+      "path": "src/online_trader/gateway/tqkq_dsv.py",
+      "before": "resolved_day = TqKqDsvPort._valid_iso_day(item_day)",
+      "after": "resolved_day = target_day or TqKqDsvPort._valid_iso_day(item_day)"
+    },
+    {
+      "id": "DATE-05",
+      "contract": "docs/runtime.md",
+      "defect": "结束的旧日委托出现在今日快照",
+      "path": "src/online_trader/gateway/tqkq_dsv.py",
+      "before": "if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY:\n                    continue",
+      "after": "if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY and id_field == 'trade_id':\n                    continue"
+    },
+    {
+      "id": "FILL-01",
+      "contract": "docs/ownership.md",
+      "defect": "漏掉一手的独立成交",
+      "path": "src/online_trader/dsv_runtime/controller_reconciliation.py",
+      "before": "trade_id = _native_id(fact['native_trade_id'])\n        qty = quantity(fact['quantity'], positive=True)",
+      "after": "trade_id = _native_id(fact['native_trade_id'])\n        qty = quantity(fact['quantity'], positive=True)\n        if qty == 1:\n            return"
+    },
+    {
+      "id": "FILL-02",
+      "contract": "docs/ownership.md",
+      "defect": "重复原生回报被再次分配",
+      "path": "src/online_trader/dsv_runtime/controller_reconciliation.py",
+      "before": "if not self.journal.record_trade(order_day, native_id, trade_id, normalized):\n            return",
+      "after": "self.journal.record_trade(order_day, native_id, trade_id, normalized)"
+    },
+    {
+      "id": "FILL-03",
+      "contract": "docs/ownership.md",
+      "defect": "迟到的旧日成交被归到观察日",
+      "path": "src/online_trader/dsv_runtime/controller_reconciliation.py",
+      "before": "fill_day = fact.get('fill_day', order_day)",
+      "after": "fill_day = state['trading_day']"
+    },
+    {
+      "id": "FILL-04",
+      "contract": "docs/ownership.md",
+      "defect": "策略开仓成交重复增加持仓份额",
+      "path": "src/online_trader/dsv_runtime/controller_reconciliation.py",
+      "before": "position['owned'] += qty\n            position['entry_notional']",
+      "after": "position['owned'] += qty * 2\n            position['entry_notional']"
+    },
+    {
+      "id": "FILL-05",
+      "contract": "docs/ownership.md",
+      "defect": "多笔成交均价忽略每笔成交手数",
+      "path": "src/online_trader/dsv_runtime/controller_reconciliation.py",
+      "before": "Decimal(position['entry_notional']) + Decimal(fact['price']) * qty",
+      "after": "Decimal(position['entry_notional']) + Decimal(fact['price'])"
+    },
+    {
+      "id": "FILL-06",
+      "contract": "docs/ownership.md",
+      "defect": "首笔夜盘开仓未记入早盘过滤前置",
+      "path": "src/online_trader/dsv_runtime/controller_reconciliation.py",
+      "before": "row['night_had_open_fill'] = True",
+      "after": "row['night_had_open_fill'] = False"
+    },
+    {
+      "id": "PARM-01",
+      "contract": "docs/workbench.md",
+      "defect": "保存成功后重启读取旧参数",
+      "path": "src/online_trader/dsv_runtime/standalone_owner.py",
+      "before": "restore_token = self.on_parameters_saved(candidate)",
+      "after": "restore_token = self.on_parameters_saved(self.profile)"
+    },
+    {
+      "id": "PARM-02",
+      "contract": "docs/workbench.md",
+      "defect": "成功回执之后错误回滚已保存的文件",
+      "path": "src/online_trader/dsv_runtime/standalone_owner.py",
+      "before": "self._clear_parameters_marker(strict=True)\n        return receipt",
+      "after": "self._restore_parameters(restore_token)\n        self._clear_parameters_marker(strict=True)\n        return receipt"
+    },
+    {
+      "id": "PARM-03",
+      "contract": "docs/workbench.md",
+      "defect": "应用失败后留下未生效的新配置",
+      "path": "src/online_trader/dsv_runtime/standalone_owner.py",
+      "before": "self._restore_parameters(restore_token)\n            self._clear_parameters_marker(strict=False)\n            raise",
+      "after": "self._clear_parameters_marker(strict=False)\n            raise"
+    },
+    {
+      "id": "PARM-04",
+      "contract": "docs/workbench.md",
+      "defect": "无变化回执仍使候选配置覆盖旧文件",
+      "path": "src/online_trader/dsv_runtime/standalone_owner.py",
+      "before": "if not _parameters_saved(receipt):\n            self._restore_parameters(restore_token)",
+      "after": "if not _parameters_saved(receipt):\n            pass"
+    },
+    {
+      "id": "APPLY-01",
+      "contract": "docs/strategy.md",
+      "defect": "有效参数版本改变后策略继续使用旧交易参数",
+      "path": "src/online_trader/dsv_runtime/runner_commands.py",
+      "before": "self._trade = settings['trade']",
+      "after": "self._trade = dict(self._trade)"
+    },
+    {
+      "id": "CLOSE-01",
+      "contract": "docs/ownership.md",
+      "defect": "策略收敛可消费人工保护份额",
+      "path": "src/online_trader/dsv_runtime/controller_convergence.py",
+      "before": "exclude_manual = inventory_source not in {'MANUAL', 'ALL'}",
+      "after": "exclude_manual = False"
+    },
+    {
+      "id": "CLOSE-02",
+      "contract": "docs/ownership.md",
+      "defect": "平仓数量总比已分配预算多一手",
+      "path": "src/online_trader/dsv_runtime/controller_convergence.py",
+      "before": "send_qty = min(needed, free_hist or free_today, max_qty)",
+      "after": "send_qty = min(needed, free_hist or free_today, max_qty) + 1"
+    },
+    {
+      "id": "CLOSE-03",
+      "contract": "docs/ownership.md",
+      "defect": "平昨被错误路由成平今",
+      "path": "src/online_trader/dsv_runtime/controller_convergence.py",
+      "before": "offset = 'CLOSE' if free_hist else 'CLOSETODAY'",
+      "after": "offset = 'CLOSETODAY' if free_hist else 'CLOSE'"
+    },
+    {
+      "id": "CLOSE-04",
+      "contract": "docs/ownership.md",
+      "defect": "未启动策略时却进入自动撤单分支",
+      "path": "src/online_trader/dsv_runtime/controller_convergence.py",
+      "before": "if auth_mode != 'NOT_STARTED' or state.get('running'):",
+      "after": "if auth_mode == 'NOT_STARTED' or state.get('running'):"
+    },
+    {
+      "id": "CLOSE-05",
+      "contract": "docs/ownership.md",
+      "defect": "交易所单笔最大量被忽略",
+      "path": "src/online_trader/dsv_runtime/controller_convergence.py",
+      "before": "send_qty = min(needed, free_hist or free_today, max_qty)",
+      "after": "send_qty = min(needed, free_hist or free_today)"
+    },
+    {
+      "id": "CLOSE-06",
+      "contract": "docs/ownership.md",
+      "defect": "人工平仓取用非人工仓位",
+      "path": "src/online_trader/dsv_runtime/controller_convergence.py",
+      "before": "available = manual if source == 'MANUAL' else max(0, market[side.lower() + '_qty'] - manual - owned)",
+      "after": "available = market[side.lower() + '_qty'] if source == 'MANUAL' else max(0, market[side.lower() + '_qty'] - manual - owned)"
+    },
+    {
+      "id": "CLOSE-07",
+      "contract": "docs/ownership.md",
+      "defect": "同步缺失的平仓需求被误报为已完成",
+      "path": "src/online_trader/dsv_runtime/controller_convergence.py",
+      "before": "return 'DEFERRED_FACTS_INCOMPLETE', wait_reason, 0, False",
+      "after": "return 'DONE', wait_reason, 0, False"
+    },
+    {
+      "id": "ROLL-01",
+      "contract": "docs/day-rollover.md",
+      "defect": "换日后保留上一日的日停",
+      "path": "src/online_trader/dsv_runtime/runner_protection.py",
+      "before": "row.clear()\n            row.update(_initial_symbol(), position=position, last_stop=last_stop, month_stop=month, stop_days=history, **reviews)",
+      "after": "prior_stop = row.get('day_stop', False)\n            row.clear()\n            row.update(_initial_symbol(), position=position, last_stop=last_stop, month_stop=month, stop_days=history, **reviews)\n            row['day_stop'] = prior_stop"
+    },
+    {
+      "id": "ROLL-02",
+      "contract": "docs/day-rollover.md",
+      "defect": "换日继承上一交易日的自动交易授权",
+      "path": "src/online_trader/dsv_runtime/runner_protection.py",
+      "before": "state['auth_mode'] = 'NOT_STARTED'\n        state['running'] = False",
+      "after": "state['auth_mode'] = 'TRADING'\n        state['running'] = True"
+    },
+    {
+      "id": "ROLL-03",
+      "contract": "docs/day-rollover.md",
+      "defect": "旧日未完成委托跳过换日清理",
+      "path": "src/online_trader/dsv_runtime/runner_protection.py",
+      "before": "if is_standalone and expire_prior_orders:\n            self._expire_prior_day_local_orders(state, day)",
+      "after": "if is_standalone and not expire_prior_orders:\n            self._expire_prior_day_local_orders(state, day)"
+    },
+    {
+      "id": "ROLL-04",
+      "contract": "docs/day-rollover.md",
+      "defect": "完整换日错误清除本 boot 的月停",
+      "path": "src/online_trader/dsv_runtime/runner_protection.py",
+      "before": "month = row.get('month_stop')",
+      "after": "month = None"
+    },
+    {
+      "id": "ROLL-05",
+      "contract": "docs/day-rollover.md",
+      "defect": "保留旧交易周期而非仅保留柜台残仓",
+      "path": "src/online_trader/dsv_runtime/runner_protection.py",
+      "before": "position = None\n            row.clear()",
+      "after": "row.clear()"
+    },
+    {
+      "id": "SYNC-01",
+      "contract": "docs/runtime.md",
+      "defect": "不完整的同步回报也被当成完成",
+      "path": "src/online_trader/dsv_runtime/runner.py",
+      "before": "if needs_sync and frame.get('synchronized') is True:\n            self._synchronize(state, frame, pending)",
+      "after": "if needs_sync and frame.get('synchronized') is not None:\n            self._synchronize(state, frame, pending)"
+    },
+    {
+      "id": "SYNC-02",
+      "contract": "docs/runtime.md",
+      "defect": "重连拿不到原挂单时释放未知占量",
+      "path": "src/online_trader/dsv_runtime/runner.py",
+      "before": "if missing:\n            unknown_missing",
+      "after": "if missing:\n            for child in missing:\n                state['orders'][child]['filled_qty'] = state['orders'][child]['original_qty']\n            unknown_missing"
+    },
+    {
+      "id": "SYNC-03",
+      "contract": "docs/runtime.md",
+      "defect": "断线只更新事实却保留就绪标志",
+      "path": "src/online_trader/dsv_runtime/runner.py",
+      "before": "if frame.get('synchronized') is False:\n            self._mark_unsynchronized(state)",
+      "after": "if frame.get('synchronized') is True:\n            self._mark_unsynchronized(state)"
+    },
+    {
+      "id": "SYNC-04",
+      "contract": "docs/runtime.md",
+      "defect": "重连报告可认领未出现在原生快照中的委托",
+      "path": "src/online_trader/dsv_runtime/runner.py",
+      "before": "if not claimed <= seen:",
+      "after": "if not claimed <= seen | set(pending):"
+    },
+    {
+      "id": "SYNC-05",
+      "contract": "docs/runtime.md",
+      "defect": "重连将仓位不足误认成已证明退出仓",
+      "path": "src/online_trader/dsv_runtime/runner.py",
+      "before": "if position is not None and not self._controller.proves_position(\n                    state, position, market, for_effect='REDUCE'):",
+      "after": "if position is not None and self._controller.proves_position(\n                    state, position, market, for_effect='REDUCE'):"
+    },
+    {
+      "id": "REPORT-01",
+      "contract": "docs/storage.md",
+      "defect": "历史费率按笔重复计算",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "bucket['_fee_sum'] += fee",
+      "after": "bucket['_fee_sum'] += fee * 2"
+    },
+    {
+      "id": "REPORT-02",
+      "contract": "docs/storage.md",
+      "defect": "缺手续费被解释成已确认零值",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "bucket['_fee_complete'] = False",
+      "after": "bucket['_fee_complete'] = True"
+    },
+    {
+      "id": "REPORT-03",
+      "contract": "docs/storage.md",
+      "defect": "多笔导出同日丢失首笔实时成交",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "for item in live_snapshot.get('trades') or ():",
+      "after": "for item in (live_snapshot.get('trades') or ())[1:]:"
+    },
+    {
+      "id": "REPORT-04",
+      "contract": "docs/storage.md",
+      "defect": "报表出现重复成交行",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "normalized_trades.sort(",
+      "after": "normalized_trades.extend(normalized_trades[-1:])\n    normalized_trades.sort("
+    },
+    {
+      "id": "REPORT-05",
+      "contract": "docs/storage.md",
+      "defect": "同一营业日柜台快照与 Runtime 投影重复计入",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "or day in historical_trade_days or day in live_trade_days:",
+      "after": "or day in historical_trade_days:"
+    },
+    {
+      "id": "REPORT-06",
+      "contract": "docs/storage.md",
+      "defect": "同一营业日历史与实时成交重复计入",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "or day in historical_trade_days:\n                continue\n            live_trade_days.add(day)",
+      "after": ":\n                continue\n            live_trade_days.add(day)"
+    },
+    {
+      "id": "REPORT-07",
+      "contract": "docs/storage.md",
+      "defect": "历史和实时委托同日重复计入",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "or day in historical_order_days:\n                continue\n            live_order_days.add(day)",
+      "after": ":\n                continue\n            live_order_days.add(day)"
+    },
+    {
+      "id": "REPORT-08",
+      "contract": "docs/storage.md",
+      "defect": "导出旧日未结束委托时绕过日期证据",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "if snap_day and _confirmed_other_day(live_snapshot, item, snap_day):",
+      "after": "if False:"
+    },
+    {
+      "id": "REPORT-09",
+      "contract": "docs/storage.md",
+      "defect": "忽略原生委托日优先级",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "day = item.get('native_trading_day') or item.get('trading_day') or view_day",
+      "after": "day = view_day or item.get('trading_day') or item.get('native_trading_day')"
+    },
+    {
+      "id": "REPORT-10",
+      "contract": "docs/storage.md",
+      "defect": "策略方向与实际做买卖方向相反",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "return 'BUY' if (upper == 'LONG') == is_open else 'SELL'",
+      "after": "return 'SELL' if (upper == 'LONG') == is_open else 'BUY'"
+    },
+    {
+      "id": "REPORT-11",
+      "contract": "docs/storage.md",
+      "defect": "实时委托漏掉最后一笔",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "for item in live_snapshot.get('orders') or ():",
+      "after": "for item in (live_snapshot.get('orders') or ())[:-1]:"
+    },
+    {
+      "id": "REPORT-12",
+      "contract": "docs/storage.md",
+      "defect": "CSV 数据缺少末行",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "for row in rows:\n            writer.writerow([_csv_cell(value) for value in row])",
+      "after": "for row in rows[:-1]:\n            writer.writerow([_csv_cell(value) for value in row])"
+    },
+    {
+      "id": "REPORT-13",
+      "contract": "docs/storage.md",
+      "defect": "XLSX 数据缺少首行",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "for row in rows:\n            excel_rows.append(tuple(",
+      "after": "for row in rows[1:]:\n            excel_rows.append(tuple("
+    },
+    {
+      "id": "REPORT-14",
+      "contract": "docs/storage.md",
+      "defect": "历史委托把累计已成数量写成剩余量",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "'filled_qty': _decimal_str(filled),\n            'remaining': _decimal_str(rem),",
+      "after": "'filled_qty': _decimal_str(rem),\n            'remaining': _decimal_str(rem),"
+    },
+    {
+      "id": "REPORT-15",
+      "contract": "docs/storage.md",
+      "defect": "交易日区间过滤漏掉截止日",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "if to_day and day > to_day:",
+      "after": "if to_day and day >= to_day:"
+    },
+    {
+      "id": "REPORT-16",
+      "contract": "docs/storage.md",
+      "defect": "报表忽略历史账户转入的资金记录",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "if isinstance(entry, Mapping) and _inside_range(entry.get('trading_day'), from_day, to_day):",
+      "after": "if isinstance(entry, Mapping) and False:"
+    },
+    {
+      "id": "REPORT-17",
+      "contract": "docs/storage.md",
+      "defect": "已确认其它账户实时数据进入当前账户报告",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "if isinstance(live_snapshot, Mapping) and live_snapshot.get('account_key') in (None, account_key):\n        snap_day = live_snapshot.get('trading_day')\n        snap_observed = live_snapshot.get('observed_at_utc')\n        for item in live_snapshot.get('trades') or ():",
+      "after": "if isinstance(live_snapshot, Mapping):\n        snap_day = live_snapshot.get('trading_day')\n        snap_observed = live_snapshot.get('observed_at_utc')\n        for item in live_snapshot.get('trades') or ():"
+    },
+    {
+      "id": "REPORT-18",
+      "contract": "docs/storage.md",
+      "defect": "委托状态在报表中强制显示未结束",
+      "path": "src/online_trader/runtime/export.py",
+      "before": "'status': _normalize_order_status(fact.get('status')),",
+      "after": "'status': 'ALIVE',"
+    },
+    {
+      "id": "AUTH-01",
+      "contract": "docs/runtime.md",
+      "defect": "未启动策略时允许保护触发自动平仓",
+      "path": "src/online_trader/dsv_runtime/controller.py",
+      "before": "if position.get('target_reason') not in {'USER_REDUCE', 'USER_FLATTEN'}:\n                return []",
+      "after": "if position.get('target_reason') == 'USER_FLATTEN_DISABLED':\n                return []"
+    },
+    {
+      "id": "ORDER-01",
+      "contract": "docs/runtime.md",
+      "defect": "重连前提早释放结果未知的开仓请求，允许重复报单",
+      "path": "src/online_trader/dsv_runtime/order_risk.py",
+      "before": "remaining = 0 if resolved else max(0, original - filled)",
+      "after": "remaining = 0 if resolved or order.get('send_state') == 'UNKNOWN' else max(0, original - filled)"
+    }
+  ]
+}
