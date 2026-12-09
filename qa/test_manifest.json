@@ -533,6 +533,7 @@
       "cases": [
         "CtpSettlementParserTests.test_aggregates_positions_detail_when_summary_absent",
         "CtpSettlementParserTests.test_empty_statement_returns_empty_sections",
+        "CtpSettlementParserTests.test_funds_section_header_with_numeric_account_id_is_parsed",
         "CtpSettlementParserTests.test_parses_bilingual_cfmmc_statement_and_canonical_json_types",
         "CtpSettlementParserTests.test_rejects_mismatched_client_id_fail_closed",
         "CtpSettlementParserTests.test_settlement_date_and_commission_follow_statement_contract",
