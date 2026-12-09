@@ -21,13 +21,12 @@ from PySide6.QtWidgets import (
 
 from online_trader.desktop.workbench_ui.formatting import BEIJING, display_value
 from online_trader.desktop.workbench_ui.market_status import ProjectionRecord, current_trading_day
-from online_trader.desktop.workbench_ui.order_rows import ORDER_HEADERS, TRADE_HEADERS, native_time, time_ns_for_sort
+from online_trader.desktop.workbench_ui.order_rows import TRADE_HEADERS, native_time, time_ns_for_sort
 from online_trader.desktop.workbench_ui.tables import populate, table
 from online_trader.desktop.workbench_ui.widgets import button, row
 from online_trader.errors import TraderError
 
 
-ACCOUNT_ORDER_HEADERS = ('交易日',) + ORDER_HEADERS + ('来源状态',)
 ACCOUNT_TRADE_HEADERS = ('交易日',) + TRADE_HEADERS + ('来源状态',)
 HistoryBinding = tuple[str, str, str | None]
 
@@ -52,41 +51,6 @@ def sorted_account_history(records: Iterable[ProjectionRecord]) -> list[Projecti
         ),
         reverse=True,
     )
-
-
-def account_order_cells(record):
-    fact = record.get('fact')
-    if not isinstance(fact, dict):
-        status = {'CONFLICT': '核对冲突'}.get(record.get('status', 'CONFLICT'), record.get('status', '核对冲突'))
-        return [record.get('trading_day', '—'), record.get('record_id', '—'), *(['—'] * 9), status]
-    offset = {'OPEN': '开仓', 'CLOSE': '平仓', 'CLOSETODAY': '平今', 'CLOSEYESTERDAY': '平昨'}
-    state = {
-        'FINISHED': '已结束',
-        'ALIVE': '挂单',
-        'FILLED': '全部成交',
-        'CANCELLED': '已撤单',
-        'REJECTED': '已拒绝',
-        'WORKING': '挂单中',
-        'PARTIALLY_FILLED': '部分成交',
-    }
-    quantity, remaining = fact.get('quantity'), fact.get('remaining')
-    return [
-        display_value(value)
-        for value in (
-            record.get('trading_day'),
-            fact.get('order_id') or record.get('record_id'),
-            fact.get('contract_id'),
-            {'BUY': '买', 'SELL': '卖'}.get(fact.get('direction'), fact.get('direction')),
-            offset.get(fact.get('offset'), fact.get('offset')),
-            quantity,
-            remaining,
-            fact.get('limit_price'),
-            state.get(fact.get('status'), fact.get('status')),
-            None,
-            f'账本观察 {record.get("observed_at_utc") or "—"}',
-            {'ARCHIVED_OBSERVATION': '旧版柜台快照'}.get(record.get('status'), record.get('status')),
-        )
-    ]
 
 
 def _commission_text(value: object) -> str | None:
@@ -168,7 +132,7 @@ class AccountHistoryPanel:
         self.account_history_binding: HistoryBinding | None = None
         self.account_history_generation = 0
         self.account_history_request_number = 0
-        self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
+        self.account_history_records = {'funds': {}, 'trades': {}}
         self._live_account_snapshot: ProjectionRecord | None = None
         self._staged_history_records: dict[str, dict[tuple, ProjectionRecord]] = {}
         self.account_history_coverage = []
@@ -319,7 +283,7 @@ class AccountHistoryPanel:
         self.account_history_range = (None, None)
         self.account_history_binding = None
         self.account_history_generation += 1
-        self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
+        self.account_history_records = {'funds': {}, 'trades': {}}
         self._live_account_snapshot = None
         self._staged_history_records = {}
         self.account_history_coverage = []
@@ -328,10 +292,9 @@ class AccountHistoryPanel:
         self._refresh_needed = False
         self._set_account_history_status('账号历史尚未读取。')
         self._sync_day_combos(
-            (self.account_order_from, self.account_order_to, self.account_trade_from, self.account_trade_to),
+            (self.account_trade_from, self.account_trade_to),
             (),
         )
-        populate(self.account_history_orders, [])
         populate(self.account_history_trades, [])
 
     def _cancel_deferred(self) -> None:
@@ -366,43 +329,6 @@ class AccountHistoryPanel:
             self._refresh_needed = True
             return False
         return True
-
-    def build_orders(self, layout: QVBoxLayout) -> None:
-        self.account_history_status = QLabel('账号历史尚未读取。')
-        self.account_history_status.setTextFormat(Qt.PlainText)
-        self.account_history_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.account_order_from = QComboBox()
-        self.account_order_to = QComboBox()
-        for box in (self.account_order_from, self.account_order_to):
-            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            box.setMinimumContentsLength(10)
-            box.addItem('全部')
-            box.currentTextChanged.connect(self._render_account_history_tables)
-        layout.addLayout(
-            row(
-                QLabel('起'),
-                self.account_order_from,
-                QLabel('止'),
-                self.account_order_to,
-                button('刷新', lambda: self.request_account_history(force=True)),
-                button(
-                    '导出委托历史',
-                    lambda: self.export_account_history_table(
-                        'orders',
-                        title='导出账号委托历史',
-                        default_name='账号委托历史.xlsx',
-                        sheet_name='账号委托历史',
-                        from_combo=self.account_order_from,
-                        to_combo=self.account_order_to,
-                    ),
-                ),
-            )
-        )
-        layout.addWidget(self.account_history_status)
-        self.account_history_orders = table(ACCOUNT_ORDER_HEADERS)
-        self.account_history_orders.setObjectName('dashboardGrid')
-        self.account_history_orders.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
-        layout.addWidget(self.account_history_orders)
 
     def build_trades(self, layout: QVBoxLayout) -> None:
         self.account_trade_history_status = QLabel('账号历史尚未读取。')
@@ -497,12 +423,12 @@ class AccountHistoryPanel:
         if slot in self._triggered_sync_slots:
             return
         self._triggered_sync_slots.add(slot)
-        self.sync_official_history(full=False)
+        self.sync_official_history(use_selected_range=False)
 
     def sync_account_trades_now(self):
         self.sync_official_history(full=False)
 
-    def sync_official_history(self, *, full: bool = False) -> bool:
+    def sync_official_history(self, *, full: bool = False, use_selected_range: bool = True) -> bool:
         if not self._is_runtime() or self._get_view() is None:
             self._set_account_history_status('尚未连接到 Runtime，无法同步官方历史结算单。')
             return False
@@ -523,8 +449,12 @@ class AccountHistoryPanel:
             )
             label = '最近一年历史结算单'
         else:
-            start = self.account_trade_from.currentText() if getattr(self, 'account_trade_from', None) else '全部'
-            end = self.account_trade_to.currentText() if getattr(self, 'account_trade_to', None) else '全部'
+            start = end = '全部'
+            if use_selected_range:
+                if getattr(self, 'account_trade_from', None) is not None:
+                    start = self.account_trade_from.currentText()
+                if getattr(self, 'account_trade_to', None) is not None:
+                    end = self.account_trade_to.currentText()
             if start != '全部' or end != '全部':
                 from_day = start if start != '全部' else (self.account_history_range[0] or end)
                 to_day = end if end != '全部' else current_day
@@ -596,11 +526,11 @@ class AccountHistoryPanel:
         self.account_history_binding = binding
         self.account_history_generation += 1
         self.account_history_pending.clear()
-        self._staged_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
+        self._staged_history_records = {'funds': {}, 'trades': {}}
         self.account_history_error = None
         self._refresh_needed = False
         if old_account not in (None, binding[0]):
-            self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
+            self.account_history_records = {'funds': {}, 'trades': {}}
             self._live_account_snapshot = None
             self.account_history_coverage = []
             self.account_history_sync_status = {}
@@ -617,7 +547,7 @@ class AccountHistoryPanel:
             worker, ctx, _err = self._ensure_sync_worker(day)
             if worker is not None and ctx is not None:
                 worker.request_startup_sync(day, tuple(ctx.get('trading_days') or ()), count=5)
-        for section in ('coverage', 'funds', 'orders', 'trades'):
+        for section in ('coverage', 'funds', 'trades'):
             self._enqueue_account_history(section, None)
         self._enqueue_live_account_snapshot()
 
@@ -744,11 +674,11 @@ class AccountHistoryPanel:
         self.account_history_error = response.get('code') or 'E_RUNTIME_QUERY'
         self._render_account_history()
 
-    def _set_account_history_status(self, text, *, details=None, order_status=None):
-        for name in ('account_history_status', 'account_trade_history_status', 'equity_history_status'):
+    def _set_account_history_status(self, text, *, details=None):
+        for name in ('account_trade_history_status', 'equity_history_status'):
             label = getattr(self, name, None)
             if label is not None:
-                label.setText(order_status if name == 'account_history_status' and order_status is not None else text)
+                label.setText(text)
                 label.setToolTip(details if details is not None else text)
 
     def _render_account_history(self):
@@ -769,22 +699,12 @@ class AccountHistoryPanel:
         status = f"已读取成交 {len(self.account_history_records['trades'])} 笔"
         if partial or failed:
             status += f' · {partial + failed} 日同步不完整'
-        order_status = f"旧版柜台快照 · 委托 {len(self.account_history_records['orders'])} 笔"
         if self.account_history_pending:
             status = '正在读取历史…'
-            order_status = status
         if self.account_history_error:
             status = '历史更新失败 · 已保留上次结果'
-            order_status = status
             details = f'{self.account_history_error}\n{details}'
-        self._set_account_history_status(status, details=details, order_status=order_status)
-        order_days = sorted(
-            {
-                item.get('trading_day')
-                for item in self.account_history_records['orders'].values()
-                if item.get('trading_day')
-            }
-        )
+        self._set_account_history_status(status, details=details)
         trade_days = sorted(
             {
                 item.get('trading_day')
@@ -792,7 +712,6 @@ class AccountHistoryPanel:
                 if item.get('trading_day')
             }
         )
-        self._sync_day_combos((self.account_order_from, self.account_order_to), order_days)
         self._sync_day_combos((self.account_trade_from, self.account_trade_to), trade_days)
         self._render_account_history_tables()
         self._on_updated()
@@ -861,13 +780,9 @@ class AccountHistoryPanel:
         return sorted_account_history(filter(inside, self.account_history_records[section].values()))
 
     def _render_account_history_tables(self, *_args):
-        orders = self._filtered_account_history_records(
-            'orders', getattr(self, 'account_order_from', None), getattr(self, 'account_order_to', None)
-        )
         trades = self._filtered_account_history_records(
             'trades', getattr(self, 'account_trade_from', None), getattr(self, 'account_trade_to', None)
         )
-        populate(self.account_history_orders, (account_order_cells(item) for item in orders))
         populate(self.account_history_trades, (account_trade_cells(item) for item in trades))
 
     def standalone_report_data(self, from_day: str | None = None, to_day: str | None = None) -> ProjectionRecord:
@@ -882,7 +797,6 @@ class AccountHistoryPanel:
         return build_standalone_report(
             account_key,
             funds_records=list(self.account_history_records['funds'].values()),
-            order_records=list(self.account_history_records['orders'].values()),
             trade_records=list(self.account_history_records['trades'].values()),
             coverage=self.account_history_coverage,
             view=self._get_view(),

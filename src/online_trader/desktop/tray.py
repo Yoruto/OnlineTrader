@@ -1,5 +1,5 @@
 """Window hiding and restoration through the Windows tray."""
-from PySide6.QtCore import QByteArray, QObject, Qt, QTimer
+from PySide6.QtCore import QByteArray, QObject, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtWidgets import QCheckBox, QMenu, QStyle, QSystemTrayIcon
 
@@ -14,12 +14,10 @@ class WorkbenchTray(QObject):
         self.exit_requested = False
         self.status = 'idle'
         self.base_icon = None
-        self.minimize_timer = QTimer(self)
-        self.minimize_timer.setSingleShot(True)
-        self.minimize_timer.timeout.connect(self._hide_if_minimized)
+        self._close_hint_shown = False
 
     def preference_checkbox(self):
-        control = QCheckBox('最小化或关闭窗口时收起到系统托盘')
+        control = QCheckBox('关闭窗口时收起到系统托盘（后台继续运行）')
         control.setChecked(self.settings.value('minimize_to_tray', True, bool))
         control.toggled.connect(self.set_enabled)
         return control
@@ -41,17 +39,15 @@ class WorkbenchTray(QObject):
         if not self.sync_icon():
             return False
         self.window.hide()
+        if not self._close_hint_shown and self.icon is not None and self.icon.supportsMessages():
+            self._close_hint_shown = True
+            self.icon.showMessage(
+                'OnlineTrader 已收起到系统托盘',
+                '后台仍在运行并维持持仓保护，点击右下角系统托盘图标可重新打开窗口。',
+                QSystemTrayIcon.MessageIcon.Information,
+                4000,
+            )
         return True
-
-    def on_minimized(self):
-        # Let Windows finish its native minimize transition before hiding the taskbar window.
-        self.minimize_timer.start(0)
-
-    def _hide_if_minimized(self):
-        if self.window.isVisible() and self.window.isMinimized():
-            if self.sync_icon():
-                self.save_geometry()
-                self.window.hide()
 
     def sync_icon(self):
         if self.exit_requested:
@@ -111,7 +107,6 @@ class WorkbenchTray(QObject):
 
     def close_window(self):
         self.exit_requested = True
-        self.minimize_timer.stop()
         if self.icon is not None:
             self.icon.hide()
         self.window.close()

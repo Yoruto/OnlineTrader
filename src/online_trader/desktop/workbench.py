@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 import sys
 import uuid
-from PySide6.QtCore import QEvent, QItemSelectionModel, QSettings, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QItemSelectionModel, QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QLabel, QLineEdit, QMainWindow, QPushButton, QTableWidget,
     QTableWidgetItem, QInputDialog, QFileDialog, QMessageBox,
@@ -1069,12 +1069,6 @@ class WorkbenchWindow(QMainWindow):
 
     def _result(self, result):
         self._apply_status_snapshot_result(result)
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if (event.type() == QEvent.Type.WindowStateChange and hasattr(self, '_tray')
-                and self.isMinimized() and not event.oldState() & Qt.WindowState.WindowMinimized):
-            self._tray.on_minimized()
 
     def _confirm_and_stop_runtime(self):
         return self._maintenance.confirm_and_stop_runtime()

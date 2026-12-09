@@ -6,10 +6,19 @@ import re
 STYLE = """
 QWidget { color: #162236; }
 QWidget#tradingWorkspace { background: #f4f7fb; }
+QWidget#tradingWorkspace[strategyRunning="true"] { background: #e3f5eb; }
 QWidget#workspacePage, QScrollArea#workbenchScroll, QTabWidget::pane {
     background: #fafcff; border: 0;
 }
+QWidget#tradingWorkspace[strategyRunning="true"] QWidget#workspacePage,
+QWidget#tradingWorkspace[strategyRunning="true"] QScrollArea#workbenchScroll,
+QWidget#tradingWorkspace[strategyRunning="true"] QTabWidget::pane {
+    background: #eef9f2;
+}
 QFrame#workspaceTop { background: #fafdff; border-bottom: 1px solid #d7e1ef; }
+QWidget#tradingWorkspace[strategyRunning="true"] QFrame#workspaceTop {
+    background: #d4f0e1; border-bottom: 1px solid #9bd8b7;
+}
 QLabel#brand { color: #111d30; font-size: 22px; font-weight: 700; padding-right: 10px; }
 QLabel#brandVersion { color: #66778d; font-size: 12px; padding-right: 8px; }
 QLabel#topStatus { font-size: 13px; color: #314057; padding-right: 7px; }
@@ -31,6 +40,9 @@ QGroupBox#workspaceCard::title {
 QFrame#workspaceFunds {
     background: #f7faff; border: 1px solid #d8e3f2; border-radius: 8px;
 }
+QWidget#tradingWorkspace[strategyRunning="true"] QFrame#workspaceFunds {
+    background: #e6f7ee; border: 1px solid #a9dfc0;
+}
 QLabel#fundMetric { color: #172438; font-size: 14px; font-weight: 600; padding: 5px 8px; }
 QLabel#fundMetric[gain="true"] { color: #bd263e; }
 QLabel#fundMetric[loss="true"] { color: #08764d; }
@@ -44,6 +56,9 @@ QTabBar::tab {
 QTabBar::tab:selected { background: #e4efff; color: #075de5; font-weight: 600; }
 QTabWidget#workspaceNavigation::pane {
     background: #fafcff; border: 1px solid #e3eaf4; border-radius: 9px;
+}
+QWidget#tradingWorkspace[strategyRunning="true"] QTabWidget#workspaceNavigation::pane {
+    background: #eef9f2; border: 1px solid #b7e4cb;
 }
 QTabWidget#workspaceSection::pane { border-top: 1px solid #e4ebf4; }
 QTabWidget#workspaceSection > QTabBar::tab {

@@ -142,8 +142,10 @@ class WorkbenchLayout:
             original.deleteLater()
         panel = QWidget()
         panel.setObjectName('tradingWorkspace')
+        panel.setProperty('strategyRunning', False)
         window.setCentralWidget(panel)
         self.panel = panel
+        self._strategy_running_theme: bool | None = False
         shell = QVBoxLayout(panel)
         shell.setContentsMargins(8, 0, 10, 6)
         shell.setSpacing(7)
@@ -199,7 +201,6 @@ class WorkbenchLayout:
             run_export=self.export_manager.submit,
             get_sync_context=window.resolve_history_sync_context,
         )
-        self.add_page(self.order_sections, '账号委托历史', self.account_history.build_orders)
         self.add_page(self.order_sections, '账号成交历史', self.account_history.build_trades)
         self.equity_display = EquityPanel(
             window, get_view=lambda: self.rendered_view, daily_rows=self.account_history.equity_daily,
@@ -667,6 +668,13 @@ class WorkbenchLayout:
         self.panel.setStyleSheet(style_for_font_size(size))
         self.settings.setValue('font_size', size)
 
+    def _set_strategy_running_theme(self, running: bool) -> None:
+        if self._strategy_running_theme is running:
+            return
+        self._strategy_running_theme = running
+        self.panel.setProperty('strategyRunning', running)
+        self.panel.setStyleSheet(style_for_font_size(self.accounts.font_size.value()))
+
     def shortcuts(self):
         QMessageBox.information(self.window, '快捷键', 'F5 启动策略或打开模拟连接\nF6 停止策略')
 
@@ -963,6 +971,7 @@ class WorkbenchLayout:
         available = conn_display.available
         armed = conn_display.armed
         state, description = conn_display.state, conn_display.description
+        self._set_strategy_running_theme(conn_display.strategy_good)
         account = w.selected_account
         view_key = view['account_key'] if view else w.paired_account_key
         if account and view_key in (None, account['account_key']):
