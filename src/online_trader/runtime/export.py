@@ -24,8 +24,12 @@ from online_trader.contracts.codec import strict_loads
 from online_trader.domain.values import decimal_text, decimal_value, identifier
 from online_trader.errors import TraderError
 from online_trader.runtime.xlsx import tabular_workbook
-from online_trader.runtime.account_cache import SCHEMA as HISTORY_SCHEMA
-from online_trader.runtime.account_cache import _historical_trade_payload, _trade_commission_column
+from online_trader.runtime.account_cache import (
+    LIVE_TRADE_SYNC_SOURCE,
+    SCHEMA as HISTORY_SCHEMA,
+    _historical_trade_payload,
+    _trade_commission_column,
+)
 
 
 MAX_EXPORT_BYTES = 64 * 1024 * 1024
@@ -41,6 +45,7 @@ _ORDER_STATUS_LABELS = {
 _SOURCE_STATUS_LABELS = {
     'OBSERVED': '柜台快照',
     'SYNCED': '官方结算单',
+    'LIVE_SYNC': '今日成交同步',
     'CURRENT_SESSION': '当前会话',
     'CONFLICT': '核对冲突',
 }
@@ -648,6 +653,8 @@ def build_standalone_report(
     daily_rows = _apply_daily_pnl_and_returns([funds_by_day[day] for day in sorted_days])
 
     normalized_trades: list[dict] = []
+    official_trade_days: set[str] = set()
+    seen_trade_keys: set[tuple[str, str, str, str, str]] = set()
     for record in trade_records:
         if not isinstance(record, Mapping):
             continue
@@ -656,13 +663,22 @@ def build_standalone_report(
             continue
         fact = record.get('fact') if isinstance(record.get('fact'), Mapping) else record
         source_ns = fact.get('source_time_ns')
+        status = record.get('status') or 'OBSERVED'
+        trade_id = str(fact.get('trade_id') or record.get('record_id') or '')
+        contract_id = str(fact.get('contract_id') or '')
+        side = _normalize_side(fact.get('direction'))
+        offset = _normalize_offset(fact.get('offset'))
+        if status == 'SYNCED' and day:
+            official_trade_days.add(day)
+        if trade_id:
+            seen_trade_keys.add((day, contract_id, side, offset, trade_id))
         normalized_trades.append({
             'trading_day': day,
-            'trade_id': str(fact.get('trade_id') or record.get('record_id') or ''),
+            'trade_id': trade_id,
             'order_id': str(fact.get('order_id') or ''),
-            'contract_id': str(fact.get('contract_id') or ''),
-            'side': _normalize_side(fact.get('direction')),
-            'offset': _normalize_offset(fact.get('offset')),
+            'contract_id': contract_id,
+            'side': side,
+            'offset': offset,
             'quantity': _decimal_str(_safe_decimal(fact.get('quantity'))),
             'price': _decimal_str(_safe_decimal(fact.get('price'))),
             'commission': _decimal_str(_safe_decimal(fact.get('commission'))),
@@ -670,31 +686,36 @@ def build_standalone_report(
             'trade_time_bj': _format_beijing_ns(source_ns),
             'observed_at_utc': record.get('observed_at_utc'),
             'observed_at_bj': _format_beijing_iso(record.get('observed_at_utc')),
-            'status': record.get('status') or 'OBSERVED',
-            'source_label': _source_label(record.get('status')),
+            'status': status,
+            'source_label': _source_label(status),
         })
 
-    historical_trade_days = {row['trading_day'] for row in normalized_trades if row.get('trading_day')}
-    live_trade_days: set[str] = set()
     if isinstance(live_snapshot, Mapping) and live_snapshot.get('account_key') in (None, account_key):
-        snap_day = live_snapshot.get('trading_day')
         snap_observed = live_snapshot.get('observed_at_utc')
         for item in live_snapshot.get('trades') or ():
             if not isinstance(item, Mapping):
                 continue
-            day = item.get('trading_day') or snap_day
-            if not _inside_range(day, from_day, to_day) or day in historical_trade_days:
+            day = item.get('trading_day')
+            if not _inside_range(day, from_day, to_day) or day in official_trade_days:
                 continue
-            live_trade_days.add(day)
             source_ns = item.get('source_time_ns')
             raw_dir = _resolve_native_direction(item.get('direction'), item.get('effect'))
+            trade_id = str(item.get('trade_id') or item.get('native_trade_id') or '')
+            contract_id = str(item.get('contract_id') or '')
+            side = _normalize_side(raw_dir)
+            offset = _normalize_offset(item.get('offset') or item.get('offset_kind') or item.get('effect'))
+            dedup_key = (day, contract_id, side, offset, trade_id)
+            if trade_id and dedup_key in seen_trade_keys:
+                continue
+            if trade_id:
+                seen_trade_keys.add(dedup_key)
             normalized_trades.append({
                 'trading_day': day,
-                'trade_id': str(item.get('trade_id') or item.get('native_trade_id') or ''),
+                'trade_id': trade_id,
                 'order_id': str(item.get('order_id') or item.get('native_order_id') or ''),
-                'contract_id': str(item.get('contract_id') or ''),
-                'side': _normalize_side(raw_dir),
-                'offset': _normalize_offset(item.get('offset') or item.get('offset_kind') or item.get('effect')),
+                'contract_id': contract_id,
+                'side': side,
+                'offset': offset,
                 'quantity': _decimal_str(_safe_decimal(item.get('quantity'))),
                 'price': _decimal_str(_safe_decimal(item.get('price'))),
                 'commission': _decimal_str(_safe_decimal(item.get('commission'))),
@@ -706,26 +727,33 @@ def build_standalone_report(
                 'source_label': _source_label('CURRENT_SESSION'),
             })
     if isinstance(view, Mapping):
-        view_day = (view.get('account_metrics') or {}).get('trading_day') if isinstance(view.get('account_metrics'), Mapping) else None
         for item in view.get('trades') or ():
             if not isinstance(item, Mapping):
                 continue
-            day = item.get('trading_day') or view_day
-            if not _inside_range(day, from_day, to_day) or day in historical_trade_days or day in live_trade_days:
+            day = item.get('trading_day')
+            if not _inside_range(day, from_day, to_day) or day in official_trade_days:
                 continue
             source_ns = item.get('source_time_ns')
             raw_dir = _resolve_native_direction(item.get('direction'), item.get('effect'))
             trade_id = str(item.get('native_trade_id') or item.get('trade_id') or '')
             if not trade_id and isinstance(item.get('trade_key'), (list, tuple)) and len(item['trade_key']) >= 3:
                 trade_id = str(item['trade_key'][2] or '')
+            contract_id = str(item.get('contract_id') or '')
+            side = _normalize_side(raw_dir)
+            offset = _normalize_offset(item.get('offset') or item.get('offset_kind') or item.get('effect'))
+            dedup_key = (day, contract_id, side, offset, trade_id)
+            if trade_id and dedup_key in seen_trade_keys:
+                continue
+            if trade_id:
+                seen_trade_keys.add(dedup_key)
             order_id = str(item.get('native_order_id') or item.get('order_id') or item.get('child_order_id') or '')
             normalized_trades.append({
                 'trading_day': day,
                 'trade_id': trade_id,
                 'order_id': order_id,
-                'contract_id': str(item.get('contract_id') or ''),
-                'side': _normalize_side(raw_dir),
-                'offset': _normalize_offset(item.get('offset') or item.get('offset_kind') or item.get('effect')),
+                'contract_id': contract_id,
+                'side': side,
+                'offset': offset,
                 'quantity': _decimal_str(_safe_decimal(item.get('quantity'))),
                 'price': _decimal_str(_safe_decimal(item.get('price'))),
                 'commission': _decimal_str(_safe_decimal(item.get('commission'))),
@@ -785,11 +813,7 @@ def build_standalone_report(
         for item in live_snapshot.get('orders') or ():
             if not isinstance(item, Mapping):
                 continue
-            day = item.get('trading_day')
-            if not day:
-                if item.get('other_trading_day') is True:
-                    continue
-                day = snap_day
+            day = item.get('trading_day') or snap_day
             if not _inside_range(day, from_day, to_day) or day in historical_order_days:
                 continue
             live_order_days.add(day)
@@ -1143,7 +1167,7 @@ def load_standalone_report_from_cache(
                         'gateway_identity': row['source_name'],
                         'record_id': f"{row['contract_id']}:{row['direction']}:{row['offset']}:{row['trade_id']}",
                         'observed_at_utc': row['observed_at_utc'],
-                        'status': 'SYNCED',
+                        'status': 'LIVE_SYNC' if row['source_name'] == LIVE_TRADE_SYNC_SOURCE else 'SYNCED',
                         'fact': trade_val,
                     }
                     day_stats.setdefault(day, {'observations': 1, 'complete': 1})

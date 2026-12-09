@@ -1,6 +1,6 @@
 """Finite DSV TqKq adapter; inherits native binding/callbacks, never a matcher."""
 import asyncio
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 import logging
 import time
@@ -9,6 +9,7 @@ from online_trader.configuration.rollover import CHINA_TIME, expiry_date, future
 from online_trader.errors import TraderError
 from online_trader.gateway.native_days import (
     ATTRIBUTION_CONFIRMED_OTHER_DAY,
+    ATTRIBUTION_CONFIRMED_TODAY,
     ATTRIBUTION_UNCONFIRMED,
     classify_trading_day_attribution,
 )
@@ -252,18 +253,17 @@ class TqKqDsvPort(TqKqPort):
         if getattr(self, '_attribution_warning_day', None) != target_day:
             self._attribution_warning_day = target_day
             self._attribution_warnings = set()
-        for section, id_field in (('trades', 'trade_id'), ('orders', 'order_id')):
-            value[section], warnings = self._filter_snapshot_for_trading_day(
-                value[section], self.calendar, target_day, id_field,
-            )
-            for record_id, code, reason, missing in warnings:
-                key = (section, record_id)
-                if key not in self._attribution_warnings:
-                    self._attribution_warnings.add(key)
-                    logger.warning(
-                        'UNCONFIRMED trading day: target=%s section=%s contract=%s record_id=%s reason=%s missing=%s',
-                        target_day, section, code, record_id, reason, missing,
-                    )
+        value['trades'], warnings = self._resolve_snapshot_trades(
+            value['trades'], self.calendar, target_day,
+        )
+        for record_id, code, reason, missing in warnings:
+            key = ('trades', record_id)
+            if key not in self._attribution_warnings:
+                self._attribution_warnings.add(key)
+                logger.warning(
+                    'UNCONFIRMED trading day: target=%s section=trades contract=%s record_id=%s reason=%s missing=%s',
+                    target_day, code, record_id, reason, missing,
+                )
         return value
 
     @staticmethod
@@ -288,65 +288,81 @@ class TqKqDsvPort(TqKqPort):
         return raw_day if parsed.isoformat() == raw_day else None
 
     @staticmethod
-    def _infer_order_trading_day(calendar, contract_id: str, stamp: object) -> str | None:
-        if calendar is None or not contract_id or stamp is None or type(stamp) is bool:
-            return None
-        raw = str(stamp).strip() if isinstance(stamp, (int, str)) else ''
-        if not raw.isdigit():
-            return None
-        ns_val = int(raw)
-        if not 0 < ns_val <= 9_223_372_036_854_775_807:
-            return None
-        seconds, nanos = divmod(ns_val, 1_000_000_000)
-        at_utc = (
-            datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=seconds, microseconds=nanos // 1000)
-        ).isoformat().replace('+00:00', 'Z')
+    def _calendar_fallback_sessions(calendar) -> list[dict]:
+        """Collect explicit session windows across configured contracts for unconfigured account contracts."""
+        if calendar is None or not hasattr(calendar, 'to_record'):
+            return []
         try:
-            window = calendar.query(contract_id, at_utc)
-        except TraderError:
-            return None
-        if not window.get('complete') or not window.get('is_trading'):
-            return None
-        return TqKqDsvPort._valid_iso_day(window.get('trading_day'))
+            record = calendar.to_record()
+        except Exception:
+            return []
+        if not isinstance(record, dict) or record.get('complete') is False:
+            return []
+        seen: set[tuple[object, ...]] = set()
+        windows: list[dict] = []
+        for row in record.get('contracts') or ():
+            if not isinstance(row, dict):
+                continue
+            for session in row.get('sessions') or ():
+                if not isinstance(session, dict):
+                    continue
+                key = (
+                    session.get('trading_day'),
+                    session.get('open_utc'),
+                    session.get('close_utc'),
+                    bool(session.get('is_opening_session', False)),
+                )
+                if key not in seen:
+                    seen.add(key)
+                    windows.append(session)
+        return windows
 
     @staticmethod
-    def _filter_snapshot_for_trading_day(
-        rows: list[dict], calendar, target_day: str | None, id_field: str,
+    def _resolve_snapshot_trades(
+        rows: list[dict], calendar, target_day: str | None,
     ) -> tuple[list[dict], list[tuple[str, str, str, str]]]:
+        """Resolve trade trading_day once at ingestion: prefer native day, never fabricate."""
         retained = []
         warnings = []
+        fallback_sessions: list[dict] | None = None
         for row in rows:
             fact = row.copy()
             item_day = TqKqDsvPort._normalize_broker_day(fact.pop('item_trading_day', None))
-            stamp = fact.pop('insert_date_time', None)
-            if id_field == 'trade_id':
-                stamp = fact.get('source_time_ns')
+            explicit_day = TqKqDsvPort._valid_iso_day(item_day)
+            stamp = fact.get('source_time_ns')
             code = str(fact.get('contract_id') or '')
-            if target_day and (id_field == 'trade_id' or fact.get('status') == 'FINISHED'):
+            if explicit_day is not None:
+                if target_day and explicit_day != target_day:
+                    continue
+                fact['trading_day'] = explicit_day
+                retained.append(fact)
+                continue
+            if target_day:
                 attribution, reason = classify_trading_day_attribution(
                     calendar, code, target_trading_day=target_day, source_time_ns=stamp, item_trading_day=item_day,
                 )
+                if attribution == ATTRIBUTION_UNCONFIRMED and reason == 'CALENDAR_INCOMPLETE':
+                    if fallback_sessions is None:
+                        fallback_sessions = TqKqDsvPort._calendar_fallback_sessions(calendar)
+                    if fallback_sessions:
+                        attribution, reason = classify_trading_day_attribution(
+                            None,
+                            code,
+                            target_trading_day=target_day,
+                            source_time_ns=stamp,
+                            item_trading_day=item_day,
+                            session_windows=fallback_sessions,
+                        )
                 if attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY:
                     continue
-                if attribution == ATTRIBUTION_UNCONFIRMED:
-                    missing = ','.join(field for field, field_value in (
-                        ('item_trading_day', item_day), ('source_time_ns' if id_field == 'trade_id'
-                                                        else 'insert_date_time', stamp),
-                    ) if not field_value or field_value in {'0', 'None'}) or '-'
-                    warnings.append((str(fact.get(id_field)), code, reason, missing))
-            if id_field == 'order_id':
-                resolved_day = TqKqDsvPort._valid_iso_day(item_day)
-                if resolved_day is None and fact.get('status') != 'FINISHED':
-                    resolved_day = TqKqDsvPort._infer_order_trading_day(calendar, code, stamp)
-                if resolved_day is not None and (fact.get('status') != 'FINISHED' or not target_day or resolved_day == target_day):
-                    fact['trading_day'] = resolved_day
-                elif resolved_day is None and fact.get('status') != 'FINISHED' and target_day:
-                    # Gateway owns the calendar: publish the verdict so reports need no second day judgement.
-                    verdict, _reason = classify_trading_day_attribution(
-                        calendar, code, target_trading_day=target_day, source_time_ns=stamp,
-                    )
-                    if verdict == ATTRIBUTION_CONFIRMED_OTHER_DAY:
-                        fact['other_trading_day'] = True
+                if attribution == ATTRIBUTION_CONFIRMED_TODAY:
+                    fact['trading_day'] = target_day
+                elif attribution == ATTRIBUTION_UNCONFIRMED:
+                    missing = ','.join(
+                        field for field, field_value in (('item_trading_day', item_day), ('source_time_ns', stamp))
+                        if not field_value or field_value in {'0', 'None'}
+                    ) or '-'
+                    warnings.append((str(fact.get('trade_id')), code, reason, missing))
             retained.append(fact)
         return retained, warnings
 

@@ -50,9 +50,7 @@ def broker_account_facts(api, account, *, positions_mapping=None, include_day_ev
     orders = [
         {'order_id': order_id, 'contract_id': order.exchange_id + '.' + order.instrument_id,
          'direction': order.direction, 'offset': order.offset, 'quantity': order.volume_orign,
-         'remaining': order.volume_left, 'status': order.status, 'limit_price': number(order.limit_price),
-         **({'item_trading_day': getattr(order, 'trading_day', None),
-             'insert_date_time': getattr(order, 'insert_date_time', None)} if include_day_evidence else {})}
+         'remaining': order.volume_left, 'status': order.status, 'limit_price': number(order.limit_price)}
         for order_id, order in api.get_order(account=account).items()
     ]
     trades = [

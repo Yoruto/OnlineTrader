@@ -1,11 +1,13 @@
 """Rebuildable broker-account history cache; never an execution authority."""
 
 from collections import deque
+from collections.abc import Sequence
 from concurrent.futures import Future
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 import json
 import logging
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -21,6 +23,7 @@ _LOG = logging.getLogger(__name__)
 
 SCHEMA = 'ONLINE_TRADER_BROKER_HISTORY/2'
 DAY_SCHEMA = 'ONLINE_TRADER_ACCOUNT_DAY_HISTORY/1'
+LIVE_TRADE_SYNC_SOURCE = 'LIVE_TRADE_SYNC'
 SECTIONS = ('coverage', 'funds', 'positions', 'orders', 'trades', 'owned-trades')
 HISTORY_SYNC_CATEGORIES = ('TRADES', 'POSITIONS', 'FUNDS')
 HISTORY_SYNC_STATES = frozenset({'RUNNING', 'COMPLETE', 'COMPLETE_EMPTY', 'FAILED', 'UNAVAILABLE'})
@@ -342,6 +345,90 @@ class BrokerHistoryWriter:
                 )
             db.commit()
 
+    def submit_live_trades(
+        self,
+        trading_day: str,
+        trades: Sequence[dict],
+        *,
+        source_name: str = LIVE_TRADE_SYNC_SOURCE,
+        result_future: Future[int] | None = None,
+    ) -> bool:
+        """Enqueue confirmed intraday trades for local cache persistence without overwriting official settlement."""
+        try:
+            _day(trading_day)
+        except TraderError:
+            raise TraderError('E_SCHEMA', 'Invalid live trade sync trading day') from None
+        if self._closed.is_set():
+            if result_future is not None and not result_future.done():
+                result_future.set_exception(TraderError('E_STORAGE', '历史缓存写线程已关闭，写入请求未提交。'))
+            return False
+        batch = {
+            'kind': 'LIVE_TRADES',
+            'trading_day': trading_day,
+            'source_name': str(source_name or LIVE_TRADE_SYNC_SOURCE),
+            'trades': [dict(row) for row in (trades or ()) if isinstance(row, dict)],
+            'observed': _utc_now(),
+            'future': result_future,
+        }
+        with self._cond:
+            if self._closed.is_set() or self._stop_requested:
+                if result_future is not None and not result_future.done():
+                    result_future.set_exception(TraderError('E_STORAGE', '历史缓存写线程已关闭，写入请求未提交。'))
+                return False
+            if self._history_batches.maxlen is not None and len(self._history_batches) >= self._history_batches.maxlen:
+                evicted = self._history_batches.popleft()
+                evicted_future = evicted.get('future')
+                if evicted_future is not None and not evicted_future.done():
+                    evicted_future.set_exception(TraderError('E_STORAGE', '历史缓存写队列已满，旧批次被丢弃。'))
+            self._history_batches.append(batch)
+            self._cond.notify_all()
+        return True
+
+    def _write_live_trades_batch(self, batch: dict) -> int:
+        day = batch['trading_day']
+        source_name = batch['source_name']
+        observed = batch['observed']
+        rows = [row for row in batch['trades'] if type(row) is dict and row.get('trading_day') == day]
+        keyed = [(key, row) for row in rows if (key := _trade_key(row)) is not None]
+        if not keyed:
+            return 0
+        with closing(_open(self.path)) as db:
+            db.execute('PRAGMA synchronous=NORMAL')
+            settled = db.execute(
+                'SELECT status, source_name FROM history_sync_status WHERE trading_day=? AND category=?',
+                (day, 'TRADES'),
+            ).fetchone()
+            if (
+                settled is not None
+                and settled['status'] == 'COMPLETE'
+                and settled['source_name'] != LIVE_TRADE_SYNC_SOURCE
+            ):
+                return 0
+            written = 0
+            for key, row in keyed:
+                raw_fee = row.get('commission')
+                fee_val: float | None = None
+                if raw_fee is not None and type(raw_fee) is not bool:
+                    try:
+                        parsed_fee = float(raw_fee)
+                        if math.isfinite(parsed_fee):
+                            fee_val = parsed_fee
+                    except (TypeError, ValueError):
+                        fee_val = None
+                payload = (
+                    {field: value for field, value in row.items() if field != 'commission'}
+                    if fee_val is not None else row
+                )
+                db.execute(
+                    'INSERT OR REPLACE INTO historical_trades '
+                    '(trading_day, contract_id, direction, offset, trade_id, source_name, payload_json, '
+                    'observed_at_utc, commission) VALUES(?,?,?,?,?,?,?,?,?)',
+                    (*key, source_name, canonical_bytes(payload).decode('utf-8'), observed, fee_val),
+                )
+                written += 1
+            db.commit()
+            return written
+
     def _run(self):
         while True:
             with self._cond:
@@ -353,7 +440,11 @@ class BrokerHistoryWriter:
                     return
             future = history_batch.get('future')
             try:
-                self._write_history_batch(history_batch)
+                if history_batch.get('kind') == 'LIVE_TRADES':
+                    result_value: object = self._write_live_trades_batch(history_batch)
+                else:
+                    self._write_history_batch(history_batch)
+                    result_value = True
             except Exception as error:
                 if future is not None and not future.done():
                     future.set_exception(error)
@@ -371,7 +462,7 @@ class BrokerHistoryWriter:
                         log_suppressed(_LOG, 'account_cache.history_batch_error_callback', callback_error)
             else:
                 if future is not None and not future.done():
-                    future.set_result(True)
+                    future.set_result(result_value)
 
     def close(self, timeout=3.0):
         self._closed.set()
@@ -409,8 +500,8 @@ def read_settlement_trades(path, account_key, *, from_day: str, to_day: str) -> 
             if 'historical_trades' in tables:
                 for row in db.execute(
                     'SELECT trading_day, contract_id, direction, payload_json FROM historical_trades '
-                    'WHERE trading_day BETWEEN ? AND ? ORDER BY trading_day, contract_id, trade_id',
-                    (from_day, to_day),
+                    'WHERE trading_day BETWEEN ? AND ? AND source_name != ? ORDER BY trading_day, contract_id, trade_id',
+                    (from_day, to_day, LIVE_TRADE_SYNC_SOURCE),
                 ):
                     material = _loads_cached_section(row['payload_json'], dict)
                     trades.append({
@@ -652,12 +743,15 @@ def read_account_days(path, account_key, *, from_day, to_day, section='coverage'
                     material = _historical_trade_payload(row)
                     key = (row['trading_day'], row['contract_id'], row['direction'], row['offset'], row['trade_id'])
                     record_id = f"{row['contract_id']}:{row['direction']}:{row['offset']}:{row['trade_id']}"
+                    is_live_sync = row['source_name'] == LIVE_TRADE_SYNC_SOURCE
                     selected[key] = {
                         'trading_day': row['trading_day'], 'gateway_identity': row['source_name'],
-                        'source_epoch': 0, 'trading_day_basis': 'OFFICIAL_SETTLEMENT',
+                        'source_epoch': 0,
+                        'trading_day_basis': 'LIVE_TRADE_SYNC' if is_live_sync else 'OFFICIAL_SETTLEMENT',
                         'record_id': record_id, 'event_type': 'BROKER_HISTORY_SYNC',
                         'event_seq': '0', 'first_event_seq': '0',
-                        'observed_at_utc': row['observed_at_utc'], 'status': 'SYNCED',
+                        'observed_at_utc': row['observed_at_utc'],
+                        'status': 'LIVE_SYNC' if is_live_sync else 'SYNCED',
                         'fact': {f: material.get(f) for f in _FIELDS['trades']},
                     }
             elif section == 'positions' and 'historical_positions' in tables:
