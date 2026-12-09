@@ -1,0 +1,9 @@
+{
+  "basis": "客户流程验收计划，修改固定开仓手数后生效，保存不授权交易，同一目录重启后保留",
+  "contract": "DCE.p2701",
+  "initial_volume": 5,
+  "saved_volume": 2,
+  "save_feedback": "参数已保存并立即生效。",
+  "cold_start": "DISARMED",
+  "orders_during_save": 0
+}

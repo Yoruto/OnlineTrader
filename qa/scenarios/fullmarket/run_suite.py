@@ -30,6 +30,7 @@ DOMAIN_MODULES: tuple[str, ...] = (
     "qa.scenarios.fullmarket.domain_08_persistence_recovery",
     "qa.scenarios.fullmarket.domain_09_ui_operations",
     "qa.scenarios.fullmarket.domain_10_stats_performance",
+    "qa.scenarios.fullmarket.continuous_replay",
 )
 
 

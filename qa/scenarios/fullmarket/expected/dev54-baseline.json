@@ -1,0 +1,10 @@
+{
+  "candidate": "088a0d29a9d40b32ba5dcf2b419b89514deb98f0",
+  "profiles": ["ReleaseGate", "FullMarket10D"],
+  "test_manifest_git_blob": "0a61122fdbd16890bb9bd8c530f6d072b1f2e163",
+  "fixture_sha256": {
+    "qa/fixtures/market/recorded/2026-11-25/market_fixture.sqlite3": "7ad218c3bd8eea12df7ded0fbb695c78ce1c8c451c2d1fd4436cb39cfa9a4914",
+    "qa/fixtures/multiday/2026-12-rollover-v1/rollover_events.json": "ce76bbba0221e6f674f5375c77a6edc11341ef0c7c6366e2ea49ca846f8d7f75"
+  },
+  "baseline_audit": "NOT_RUN"
+}

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from concurrent.futures import Future
-from copy import deepcopy
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -11,18 +10,16 @@ import time
 from typing import Any
 from uuid import uuid4
 
-from online_trader.configuration.dsv import DsvProfile
-from online_trader.errors import TraderError
 from online_trader.runtime.account_cache import BrokerHistoryWriter, broker_report, read_account_days
-from online_trader.runtime.operator_api import RuntimeWorkbenchClient
+from online_trader.runtime.instance import runtime_owner_exists
 from online_trader.transport.status_client import StatusClient
 from qa.e2e.assertions import assert_entry_authority, assert_positions
 from qa.e2e.assembler import FrameAssembler
 from qa.e2e.clock import VirtualClock
+from qa.e2e.desktop_driver import DesktopWorkbenchDriver
 from qa.e2e.desktop_host import QADesktopHost
 from qa.e2e.market import FakeMarket
-from qa.e2e.oracle import ReferenceOracle
-from qa.e2e.scenario import TradingScenario
+from qa.e2e.scenario import build_multi_contract_profile_record
 from qa.scenarios.fullmarket.common import (
     MULTIDAY_ROLLOVER_JSON,
     build_profile,
@@ -39,51 +36,112 @@ DAY = "2026-11-25"
 
 
 def _case_config_save_and_restart_persistence(work_dir: Path) -> dict[str, Any]:
-    """D8-01..D8-03: Save/modify parameters persists on disk, survives restart, and blocks unsafe save during position."""
+    """Save 5 → 2 through Workbench, observe both trades and the disk-backed restart."""
+    if runtime_owner_exists():
+        raise RuntimeError("Parameter restart verification requires an isolated Windows session without an existing Owner")
+    expected = json.loads((Path(__file__).with_name("expected") / "parameter-restart.json").read_text(encoding="utf-8"))
     host_dir = work_dir / "host"
-    evidence_dir = work_dir / "evidence"
-    base_profile = build_profile(("DCE.p2701",), order_volume=5)
-    param_file = host_dir / "OnlineTrader-parameters.json"
+    contract = expected["contract"]
+    account = "DEV:desktop-qa-" + uuid4().hex
+    broker = FakeBroker(account_key=account, contract=contract, trading_day=DAY,
+                        trace_path=work_dir / "broker-events.jsonl", run_id="D8-01")
+    profile = build_multi_contract_profile_record((contract,), order_volume=expected["initial_volume"])
+    saved_volume = expected["saved_volume"]
+    boot_ids = []
 
-    with QADesktopHost(host_dir, profile_record=base_profile, trading_day=DAY) as host1:
-        broker = FakeBroker(account_key=host1.account_key, contract="DCE.p2701", trading_day=DAY, trace_path=evidence_dir / "broker-1.jsonl", run_id="d8-01-a")
-        clock = VirtualClock(f"{DAY}T01:09:50Z")
-        market = FakeMarket(contract_id="DCE.p2701", trading_day=DAY, session_open=f"{DAY}T01:00:00Z", session_close=f"{DAY}T07:00:00Z")
-        asm = FrameAssembler(market=market, broker=broker, clock=clock, trading_day=DAY)
-        clock.advance_to(f"{DAY}T01:10:00Z")
-        market.apply_tick(wall_time=clock.now_utc, last="1054", candle_id="bar-0110")
-        f1 = asm.build()
-        host1.send_fact_frame(f1)
-        host1.wait_for_frame_applied(str(f1["id"]), after=0)
-        broker.acknowledge_frame(str(f1["id"]))
+    for boot in range(2):
+        with QADesktopHost(host_dir, profile_record=profile if boot == 0 else None, trading_day=DAY,
+                           persistent_account=account) as host:
+            boot_ids.append(host.boot_id)
+            clock = VirtualClock(f"{DAY}T01:{10 + boot * 10:02d}:00Z")
+            market = FakeMarket(contract_id=contract, trading_day=DAY,
+                                session_open=f"{DAY}T01:00:00Z", session_close=f"{DAY}T02:15:00Z")
+            asm = FrameAssembler(market=market, broker=broker, clock=clock, trading_day=DAY)
 
-        wb_client = RuntimeWorkbenchClient(host1.pipe)
-        modified = deepcopy(base_profile)
-        modified["settings"]["symbols"][0]["stop_offset"] = "12"
-        rec = wb_client.request("submit", {
-            "command_id": f"save-{uuid4().hex[:8]}",
-            "operation": "SAVE_DSV_PARAMETERS",
-            "scope": {"scope_type": "ACCOUNT", "scope_ids": []},
-            "parameters": {"profile": modified},
-            "binding": {"account_key": host1.account_key, "kernel_boot_id": host1.boot_id, "config_revision": "1"},
-        })
-        if rec.get("status") != "SUCCEEDED":
-            raise AssertionError(f"Expected SAVE_DSV_PARAMETERS to succeed when flat, got {rec}")
+            def drive(second: int, price: str) -> list[dict]:
+                wall = f"{DAY}T01:{10 + boot * 10:02d}:{second:02d}Z"
+                clock.advance_to(wall)
+                market.apply_tick(wall_time=clock.now_utc, last=price, candle_id=wall[:16])
+                cursor = host.event_cursor
+                frame = asm.build()
+                host.send_fact_frame(frame)
+                host.wait_for_frame_applied(str(frame["id"]), after=cursor)
+                broker.acknowledge_frame(str(frame["id"]))
+                outbound = [event for event in host.events[cursor:]
+                            if event.get("event_type") in {"OUTBOUND_SEND", "OUTBOUND_CANCEL"}]
+                for event in outbound:
+                    broker.observe_adapter_event(event)
+                return outbound
 
-    saved_disk = json.loads(param_file.read_text(encoding="utf-8"))
-    if str(saved_disk["settings"]["symbols"][0]["stop_offset"]) != "12":
-        raise AssertionError(f"Saved parameter not persisted on disk: {saved_disk}")
+            def matches_volume(state, volume):
+                return any(row[1] == contract and row[8] == str(volume) for row in state["symbol_parameters"])
 
-    # Restart host reading the persisted profile from disk
-    expected_hash = DsvProfile.from_record(saved_disk).content_hash
-    with QADesktopHost(host_dir, profile_record=saved_disk, trading_day=DAY) as host2:
-        wb2 = host2.read_workbench_view()
-        if wb2["entry_authority"] != "DISARMED":
-            raise AssertionError(f"Expected DISARMED on restart, got {wb2['entry_authority']}")
-        cfg = wb2["configuration"]
-        if cfg.get("strategy_profile_hash") != expected_hash:
-            raise AssertionError(f"Runtime strategy_profile_hash after restart mismatch: {cfg} vs {expected_hash}")
-    return {"persisted_stop_offset": "12", "restarted_disarmed": True}
+            if drive(1, "1054"):
+                raise AssertionError("Cold start sent orders before the user armed entries")
+            with DesktopWorkbenchDriver(host.pipe, runtime_root=host_dir) as gui:
+                shown_volume = expected["initial_volume"] if boot == 0 else saved_volume
+                gui.wait_until(lambda state: matches_volume(state, shown_volume)
+                               and state.get("view_entry_authority") == expected["cold_start"])
+                if boot == 0:
+                    old_revision = host.read_workbench_view()["configuration"]["config_revision"]
+                    cursor = host.event_cursor
+                    submitted = gui.edit_symbol_volume(contract, saved_volume)
+                    gui.wait_until(lambda state: matches_volume(state, saved_volume))
+                    if not submitted:
+                        gui.save_symbol_parameters()
+                    gui.wait_until(
+                        lambda state: host.read_workbench_view()["configuration"]["config_revision"] != old_revision
+                        and matches_volume(state, saved_volume)
+                        and state["parameter_feedback"] == expected["save_feedback"],
+                    )
+                    saved = json.loads((host_dir / "OnlineTrader-overrides.json").read_text(encoding="utf-8"))
+                    disk_row = next(row for row in saved["overrides"]["symbols"] if row["code"] == contract)
+                    if str(disk_row["order_volume"]) != str(saved_volume):
+                        raise AssertionError(f"Disk has the wrong configured volume: {disk_row}")
+                    drive(2, "1054")
+                    if sum(event["event_type"] in {"OUTBOUND_SEND", "OUTBOUND_CANCEL"}
+                           for event in host.events[cursor:]) != expected["orders_during_save"]:
+                        raise AssertionError("Saving parameters emitted an unsolicited broker request")
+
+                gui.wait_until(lambda state: state["button_enabled"].get("arm"))
+                gui.click_button("arm")
+                gui.wait_until(lambda state: state.get("view_entry_authority") == "ARMED")
+                opens = drive(3, "1060")
+                requests = [event["request"] for event in opens if event["event_type"] == "OUTBOUND_SEND"]
+                if len(opens) != 1 or len(requests) != 1 or (
+                    requests[0]["direction"], requests[0]["native_offset"], requests[0]["quantity"]
+                ) != ("BUY", "OPEN", saved_volume):
+                    raise AssertionError(f"Expected one BUY OPEN for {saved_volume} lots, got {opens}")
+                child = str(requests[0]["child_order_id"])
+                broker.accept_order(child)
+                broker.fill(child, saved_volume, "1060")
+                drive(4, "1060")
+                gui.wait_until(lambda state: bool(state["cycles_rows"]))
+                gui.select_row("cycles")
+                current = host.read_workbench_view()
+                gui.click_button("close", dialog_int=saved_volume)
+                host.read_workbench_view(min_seq=int(current["checkpoint_event_seq"]) + 1)
+                exits = drive(5, "1061")
+                requests = [event["request"] for event in exits if event["event_type"] == "OUTBOUND_SEND"]
+                if len(exits) != 1 or len(requests) != 1 or (
+                    requests[0]["direction"], requests[0]["native_offset"], requests[0]["quantity"]
+                ) != ("SELL", "CLOSE", saved_volume):
+                    raise AssertionError(f"Expected one SELL CLOSE for {saved_volume} lots, got {exits}")
+                child = str(requests[0]["child_order_id"])
+                broker.accept_order(child)
+                broker.fill(child, saved_volume, "1061")
+                drive(6, "1061")
+                gui.wait_until(lambda state: not state["cycles_rows"])
+                if broker.snapshot()["positions"]["long_qty"] != 0:
+                    raise AssertionError("Independent broker still has an open position")
+                exit_code = gui.exit_workbench()
+                if exit_code != 0 or host.wait_for_exit() != 0:
+                    raise AssertionError("Controlled Workbench and QA Owner exit did not complete successfully")
+
+    if len(set(boot_ids)) != 2:
+        raise AssertionError(f"Restart did not create a new owner boot: {boot_ids}")
+    return {"initial_volume": expected["initial_volume"], "effective_volume_after_both_boots": saved_volume,
+            "owner_boots": boot_ids}
 
 
 def _case_crash_kill_and_broker_snapshot_recovery(work_dir: Path) -> dict[str, Any]:

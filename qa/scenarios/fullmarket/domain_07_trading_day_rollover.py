@@ -17,6 +17,7 @@ from qa.scenarios.fullmarket.common import (
     run_case,
 )
 from qa.scenario_engine.replay_source import RecordedReplaySource
+from qa.scenarios.fullmarket.weekend_report import run_weekend_report
 
 DOMAIN = "07_TRADING_DAY_ROLLOVER"
 
@@ -176,6 +177,7 @@ def _case_prior_day_late_trade_and_alive_overnight(work_dir: Path) -> dict[str, 
 
 def run(work_dir: Path) -> dict[str, object]:
     cases = [
+        ("D7-REPORT", "周末后活动委托与实际日报文件逐笔对照", "P0", run_weekend_report),
         ("D7-01", "12-07夜盘归属12-08且12-04历史不串日", "P0", _case_multiday_attribution_dec4_dec7_night_dec8),
         ("D7-03", "跨自然日00:00不触发错误换日", "P0", _case_natural_midnight_not_rollover),
         ("D7-04", "真正换日强制NOT_STARTED并清空昨日人工保护", "P0", _case_rollover_forces_not_started_and_clears_manual_protection),
