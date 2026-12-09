@@ -439,6 +439,12 @@ class WorkbenchRuntimeBridge:
                         host._persist_next_boot_profile(store, fallback)
                 elif invalid_contract_rejection or host.dashboard.is_parameter_tab_active():
                     message_box.warning(host, '保存参数未生效', f'后台拒绝了本次参数保存：\n{reason}')
+        elif is_param_cmd and pending.status.value in {'SUBMISSION_UNKNOWN', 'OUTCOME_UNKNOWN'}:
+            reason = pending.reason or '结果未知'
+            host.dashboard.set_parameter_feedback(
+                f'参数提交结果未知（{reason}），请查询回执或核对后解除锁定。',
+                error=True,
+            )
         host._sync_runtime_pending()
         host._enable_commands(
             not host._closing and not host._stale and host.view is not None and not host.view['truncated'],

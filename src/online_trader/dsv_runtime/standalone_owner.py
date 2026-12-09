@@ -615,7 +615,11 @@ class StandaloneDsvOwner:
                 new_hash=candidate.content_hash,
                 apply_id=command.get('id'),
             )
-        restore_token = self.on_parameters_saved(candidate)
+        try:
+            restore_token = self.on_parameters_saved(candidate)
+        except BaseException:
+            self._clear_parameters_marker(strict=False)
+            raise
         try:
             receipt = self._run_adapter_save(command, prepared)
         except BaseException as error:

@@ -225,7 +225,7 @@ def compile_start_scope(request, store, metadata, *, now=None, ledger_path=None)
             if not sessions or any(session['trading_day'] != day for session in sessions):
                 raise ValueError()
             closes = [_utc(s['close_utc']) for s in sessions if s['force_close_at_end']]
-            if not closes or max(closes) <= instant:
+            if not closes:
                 raise ValueError()
             ends.extend(closes)
         end = max(ends)
@@ -234,6 +234,7 @@ def compile_start_scope(request, store, metadata, *, now=None, ledger_path=None)
 
         coverage_end = _utc(record['coverage_to_utc'])
         rollover_end = day_rollover_cutoff(_date.fromisoformat(day)).astimezone(timezone.utc)
+        # During the post-close break, the verified rollover boundary can still cover startup.
         if rollover_end <= coverage_end:
             end = max(end, rollover_end)
         # A single cabinet day can begin on Friday night and finish on Monday.
