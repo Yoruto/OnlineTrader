@@ -1189,7 +1189,13 @@ class WorkbenchLayout:
             refresh_history=lambda: self.account_history.request_account_history(force=True),
             reports_button=self.window.reports_button,
             open_daily_report=self.open_daily_report,
+            sync_today_trades=lambda: self.account_history.sync_today_trades(trigger='manual'),
         )
+        if self.equity_display.sync_today_trades_button is not None:
+            self.account_history.register_today_sync_button(
+                self.equity_display.sync_today_trades_button,
+                status_label=self.equity_display.today_sync_status,
+            )
 
     # Compatibility access for existing report inspection callers.
     @property
@@ -1707,6 +1713,8 @@ class WorkbenchLayout:
             if mf_panel is not None:
                 mf_panel.reset()
         account = self.window.last_account_record
+        if dirty('trades'):
+            self.account_history.record_session_trades(view)
         if dirty('base', 'account_metrics', 'connection'):
             self.connection_monitor.render_funds(account, view)
         algo_panel = self.parameters.algo_execution_panel
@@ -1743,6 +1751,8 @@ class WorkbenchLayout:
                 connection_text=self.window.connection_detail.text(),
                 account_label=self.toolbar_account.text(),
             )
+        if dirty('trades'):
+            self.account_history.record_session_trades(view)
         if dirty('base', 'account_metrics', 'connection'):
             self.equity_display.record_balance(account, view)
             if defer_hidden and not self._is_page_active(self.reports_tab):

@@ -43,8 +43,18 @@ class EquityPanel:
         refresh_history: Callable[[], None],
         reports_button: QPushButton,
         open_daily_report: Callable[[], None],
+        sync_today_trades: Callable[[], None] | None = None,
     ) -> None:
-        layout.addLayout(row(reports_button, button('导出日报', open_daily_report)))
+        top_buttons: list[QWidget] = [reports_button, button('导出日报', open_daily_report)]
+        self.sync_today_trades_button: QPushButton | None = None
+        self.today_sync_status: QLabel | None = None
+        if sync_today_trades is not None:
+            self.sync_today_trades_button = button('同步今日成交', sync_today_trades)
+            self.today_sync_status = QLabel('')
+            self.today_sync_status.setObjectName('workspaceNote')
+            self.today_sync_status.setTextFormat(Qt.PlainText)
+            top_buttons.extend((self.sync_today_trades_button, self.today_sync_status))
+        layout.addLayout(row(*top_buttons))
         equity = group('权益曲线', layout, stretch=1)
         self.equity_panel = equity.parentWidget()
         history_status.setWordWrap(False)

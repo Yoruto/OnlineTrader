@@ -1,7 +1,8 @@
 """Read-only cached account history, range filters and report export."""
 
-from collections.abc import Callable, Iterable
-from datetime import datetime, timedelta
+from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import Future
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import threading
 
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -29,12 +31,123 @@ from online_trader.errors import TraderError
 
 ACCOUNT_TRADE_HEADERS = ('交易日',) + TRADE_HEADERS + ('来源状态',)
 HistoryBinding = tuple[str, str, str | None]
+LiveTradeKey = tuple[str, str, str, str, str]
+_VALID_OFFSETS = frozenset({'OPEN', 'CLOSE', 'CLOSETODAY', 'CLOSEYESTERDAY'})
+_TRADE_STATUS_LABELS = {
+    'SYNCED': '官方结算单',
+    'LIVE_SYNC': '今日成交同步',
+    'OBSERVED': '柜台快照',
+    'CURRENT_SESSION': '当前会话',
+}
+
+
+def _valid_iso_day(value: object) -> str | None:
+    if type(value) is not str or len(value) != 10:
+        return None
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value if parsed.isoformat() == value else None
+
+
+def _normalize_confirmed_trade(
+    item: Mapping[str, object],
+    *,
+    expected_day: str | None = None,
+) -> tuple[LiveTradeKey, dict[str, object]] | None:
+    """Normalize a broker/session trade that already carries a confirmed trading_day."""
+    if not isinstance(item, Mapping):
+        return None
+    day = _valid_iso_day(item.get('trading_day'))
+    if day is None or (expected_day is not None and day != expected_day):
+        return None
+    contract_id = str(item.get('contract_id') or '').strip()
+    if '.' not in contract_id.strip('.'):
+        return None
+    raw_dir = str(item.get('direction') or '').strip().upper()
+    effect = str(item.get('effect') or '').strip().upper()
+    if raw_dir in {'BUY', 'SELL'}:
+        direction = raw_dir
+    elif raw_dir in {'LONG', 'SHORT'}:
+        is_open = effect == 'OPEN'
+        direction = 'BUY' if (raw_dir == 'LONG') == is_open else 'SELL'
+    else:
+        return None
+    raw_offset = str(item.get('offset') or item.get('offset_kind') or effect).strip().upper()
+    if raw_offset == 'REDUCE':
+        raw_offset = 'CLOSE'
+    if raw_offset not in _VALID_OFFSETS:
+        return None
+    trade_id = str(item.get('trade_id') or item.get('native_trade_id') or '').strip()
+    trade_key = item.get('trade_key')
+    if not trade_id and isinstance(trade_key, (list, tuple)) and len(trade_key) >= 3:
+        trade_id = str(trade_key[2] or '').strip()
+    if not trade_id:
+        return None
+    order_id = str(item.get('order_id') or item.get('native_order_id') or '').strip()
+    if not order_id and isinstance(trade_key, (list, tuple)) and len(trade_key) >= 2:
+        order_id = str(trade_key[1] or '').strip()
+    if not order_id:
+        order_id = str(item.get('child_order_id') or '').strip()
+    raw_qty = item.get('quantity')
+    if type(raw_qty) is bool or raw_qty is None:
+        return None
+    try:
+        qty = int(raw_qty)
+    except (TypeError, ValueError):
+        return None
+    if qty <= 0:
+        return None
+    raw_price = item.get('price')
+    price = str(raw_price).strip() if raw_price is not None else ''
+    if not price:
+        return None
+    source_ns = item.get('source_time_ns')
+    source_time_ns = str(source_ns).strip() if source_ns not in (None, '', 0, '0') else None
+    key: LiveTradeKey = (day, contract_id, direction, raw_offset, trade_id)
+    record: dict[str, object] = {
+        'trading_day': day,
+        'trade_id': trade_id,
+        'order_id': order_id or None,
+        'contract_id': contract_id,
+        'direction': direction,
+        'offset': raw_offset,
+        'quantity': qty,
+        'price': price,
+        'commission': item.get('commission'),
+        'source_time_ns': source_time_ns,
+    }
+    return key, record
+
+
+def _collect_confirmed_today_trades(
+    trading_day: str,
+    *,
+    live_snapshot: Mapping[str, object] | None = None,
+    view: Mapping[str, object] | None = None,
+) -> tuple[list[LiveTradeKey], list[dict[str, object]]]:
+    """Collect deduplicated trades whose trading_day is already confirmed as ``trading_day``."""
+    merged: dict[LiveTradeKey, dict[str, object]] = {}
+    if isinstance(live_snapshot, Mapping):
+        for item in live_snapshot.get('trades') or ():
+            normalized = _normalize_confirmed_trade(item, expected_day=trading_day)
+            if normalized is not None:
+                merged[normalized[0]] = normalized[1]
+    if isinstance(view, Mapping):
+        for item in view.get('trades') or ():
+            normalized = _normalize_confirmed_trade(item, expected_day=trading_day)
+            if normalized is not None:
+                merged.setdefault(normalized[0], normalized[1])
+    keys = sorted(merged)
+    return keys, [merged[key] for key in keys]
 
 
 class _HistorySyncSignals(QObject):
     """Thread-safe signal bridge from background history sync worker to GUI thread."""
 
     completed = Signal(object)
+    today_trades_written = Signal(object)
 
 
 def sorted_account_history(records: Iterable[ProjectionRecord]) -> list[ProjectionRecord]:
@@ -86,7 +199,7 @@ def account_trade_cells(record):
             fact.get('price'),
             _commission_text(fact.get('commission')),
             native_time(fact.get('source_time_ns')),
-            record.get('status'),
+            _TRADE_STATUS_LABELS.get(record.get('status'), record.get('status')),
         )
     ]
 
@@ -122,8 +235,14 @@ class AccountHistoryPanel:
         self._get_sync_context = get_sync_context
         self._sync_signals = _HistorySyncSignals(parent)
         self._sync_signals.completed.connect(self._on_official_sync_complete, Qt.QueuedConnection)
+        self._sync_signals.today_trades_written.connect(self._on_today_trades_written, Qt.QueuedConnection)
         self._sync_writer = None
         self._sync_buttons = ()
+        self._today_sync_buttons: list[QPushButton] = []
+        self._today_sync_status_labels: list[QLabel] = []
+        self._today_sync_pending: dict[str, object] | None = None
+        self._persisted_live_trade_keys: set[LiveTradeKey] = set()
+        self._persisted_live_trade_account: str | None = None
         self._sync_worker = None
         self._sync_worker_key: tuple[str, HistoryBinding | None, str] | None = None
         self._startup_sync_triggered: set[HistoryBinding] = set()
@@ -169,7 +288,9 @@ class AccountHistoryPanel:
         worker, self._sync_worker = self._sync_worker, None
         writer, self._sync_writer = self._sync_writer, None
         self._sync_worker_key = None
+        self._today_sync_pending = None
         self._update_sync_buttons()
+        self._update_today_sync_buttons()
         if worker is None and writer is None:
             return
 
@@ -280,6 +401,8 @@ class AccountHistoryPanel:
         self._cancel_deferred()
         self._close_sync_worker(background=True)
         self._startup_sync_triggered.clear()
+        self._persisted_live_trade_keys.clear()
+        self._persisted_live_trade_account = None
         self.account_history_range = (None, None)
         self.account_history_binding = None
         self.account_history_generation += 1
@@ -291,6 +414,7 @@ class AccountHistoryPanel:
         self.account_history_error = None
         self._refresh_needed = False
         self._set_account_history_status('账号历史尚未读取。')
+        self._set_today_sync_status('')
         self._sync_day_combos(
             (self.account_trade_from, self.account_trade_to),
             (),
@@ -390,11 +514,236 @@ class AccountHistoryPanel:
         self.account_history_trades.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         layout.addWidget(self.account_history_trades)
 
+    def register_today_sync_button(
+        self,
+        sync_button: QPushButton,
+        *,
+        status_label: QLabel | None = None,
+    ) -> None:
+        if sync_button not in self._today_sync_buttons:
+            self._today_sync_buttons.append(sync_button)
+        if status_label is not None and status_label not in self._today_sync_status_labels:
+            self._today_sync_status_labels.append(status_label)
+        self._update_today_sync_buttons()
+
+    def _set_today_sync_status(self, text: str) -> None:
+        for label in self._today_sync_status_labels:
+            label.setText(text)
+            label.setToolTip(text)
+
     def _update_sync_buttons(self) -> None:
         busy = self._sync_worker is not None and self._sync_worker.running
         for button in self._sync_buttons:
             button.setDisabled(busy)
             button.setToolTip('历史结算单同步中…' if busy else '')
+
+    def _update_today_sync_buttons(self) -> None:
+        busy = self._today_sync_pending is not None
+        for sync_button in self._today_sync_buttons:
+            sync_button.setDisabled(busy)
+            sync_button.setToolTip('正在查询并保存今日成交…' if busy else '查询当前账户今日成交并写入本地记录')
+
+    def sync_today_trades(self, *, trigger: str = 'manual') -> bool:
+        """Unified entry for manual and scheduled day-close today-trade sync."""
+        manual = trigger == 'manual'
+        now_text = datetime.now(BEIJING).strftime('%H:%M:%S')
+        if not self._is_runtime() or self._is_closing() or self._get_view() is None:
+            message = f'尚未连接到 Runtime，无法同步今日成交（{now_text}）'
+            self._set_today_sync_status(message)
+            if manual:
+                self._notify(message)
+            return False
+        binding = self._view_binding()
+        current_day = binding[2] if binding is not None else None
+        if binding is None or current_day is None:
+            message = f'等待 Runtime 确认柜台交易日后再同步（{now_text}）'
+            self._set_today_sync_status(message)
+            if manual:
+                self._notify(message)
+            return False
+        if self._today_sync_pending is not None:
+            if manual:
+                self._set_today_sync_status('正在同步今日成交，请稍候…')
+                self._notify('正在同步今日成交，请稍候。')
+            return False
+        worker, ctx, err = self._ensure_sync_worker(current_day)
+        if worker is None or ctx is None or self._sync_writer is None:
+            message = f'{err or "当前运行模式未提供本地成交存储路径，无法同步今日成交"}（{now_text}）'
+            self._set_today_sync_status(message)
+            if manual:
+                self._notify(message)
+            return False
+        if self.account_history_binding != binding:
+            self.account_history_binding = binding
+            self.account_history_generation += 1
+        request_id = self._enqueue_live_account_snapshot()
+        if request_id is None:
+            message = f'同步今日成交失败：无法连接 Runtime 查询账户成交，已保留本地记录（{now_text}）'
+            self._set_today_sync_status(message)
+            if manual:
+                self._notify(message)
+            return False
+        self._today_sync_pending = {
+            'request_id': request_id,
+            'trading_day': current_day,
+            'trigger': trigger,
+            'binding': binding,
+            'worker_key': self._sync_worker_key,
+        }
+        self._update_today_sync_buttons()
+        self._set_today_sync_status(f'正在同步 {current_day} 今日成交…')
+        return True
+
+    def record_session_trades(self, view: ProjectionRecord | None) -> None:
+        """Persist confirmed local open/close fills into account-history.db asynchronously."""
+        if not self._is_runtime() or self._is_closing() or not isinstance(view, Mapping):
+            return
+        account_key = view.get('account_key')
+        if account_key != self._persisted_live_trade_account:
+            self._persisted_live_trade_keys.clear()
+            self._persisted_live_trade_account = account_key if isinstance(account_key, str) else None
+        by_day: dict[str, tuple[list[LiveTradeKey], list[dict[str, object]]]] = {}
+        for item in view.get('trades') or ():
+            normalized = _normalize_confirmed_trade(item)
+            if normalized is None:
+                continue
+            key, record = normalized
+            if key in self._persisted_live_trade_keys:
+                continue
+            slot = by_day.setdefault(key[0], ([], []))
+            slot[0].append(key)
+            slot[1].append(record)
+        if not by_day:
+            return
+        binding = self._view_binding()
+        for day, (keys, rows) in by_day.items():
+            worker, _ctx, _err = self._ensure_sync_worker(day)
+            if worker is None or self._sync_writer is None:
+                return
+            self._persisted_live_trade_keys.update(keys)
+            self._persist_live_trades(
+                day,
+                rows,
+                keys=keys,
+                trigger='execution',
+                binding=binding,
+                worker_key=self._sync_worker_key,
+            )
+
+    def _persist_live_trades(
+        self,
+        trading_day: str,
+        trades: list[dict[str, object]],
+        *,
+        keys: list[LiveTradeKey],
+        trigger: str,
+        binding: HistoryBinding | None,
+        worker_key: tuple[str, HistoryBinding | None, str] | None,
+        unconfirmed_count: int = 0,
+    ) -> None:
+        writer = self._sync_writer
+        if writer is None:
+            self._emit_today_trades_written({
+                'trading_day': trading_day,
+                'trigger': trigger,
+                'binding': binding,
+                'worker_key': worker_key,
+                'keys': keys,
+                'total': len(trades),
+                'written': 0,
+                'unconfirmed_count': unconfirmed_count,
+                'error': '历史缓存写线程不可用。',
+            })
+            return
+        if not trades:
+            self._emit_today_trades_written({
+                'trading_day': trading_day,
+                'trigger': trigger,
+                'binding': binding,
+                'worker_key': worker_key,
+                'keys': keys,
+                'total': 0,
+                'written': 0,
+                'unconfirmed_count': unconfirmed_count,
+                'error': None,
+            })
+            return
+        commit_future: Future[int] = Future()
+
+        def _done(done_future: Future[int]) -> None:
+            err_text: str | None = None
+            written = 0
+            try:
+                written = int(done_future.result() or 0)
+            except Exception as error:
+                err_text = f'{getattr(error, "code", type(error).__name__)}: {error}'
+            self._emit_today_trades_written({
+                'trading_day': trading_day,
+                'trigger': trigger,
+                'binding': binding,
+                'worker_key': worker_key,
+                'keys': keys,
+                'total': len(trades),
+                'written': written,
+                'unconfirmed_count': unconfirmed_count,
+                'error': err_text,
+            })
+
+        commit_future.add_done_callback(_done)
+        submitted = writer.submit_live_trades(trading_day, trades, result_future=commit_future)
+        if not submitted and not commit_future.done():
+            commit_future.set_exception(TraderError('E_STORAGE', '历史缓存写线程已关闭，写入请求未提交。'))
+
+    def _emit_today_trades_written(self, result: dict[str, object]) -> None:
+        if not self._is_closing():
+            self._sync_signals.today_trades_written.emit(result)
+
+    def _on_today_trades_written(self, result: object) -> None:
+        if self._is_closing() or not isinstance(result, dict):
+            return
+        trigger = str(result.get('trigger') or '')
+        keys = result.get('keys') or ()
+        error = result.get('error')
+        written = int(result.get('written') or 0)
+        total = int(result.get('total') or 0)
+        unconfirmed = int(result.get('unconfirmed_count') or 0)
+        trading_day = str(result.get('trading_day') or '')
+        if trigger == 'execution':
+            if error:
+                for key in keys:
+                    self._persisted_live_trade_keys.discard(key)
+                return
+            if written > 0 and self._view_binding() == result.get('binding') and not self.account_history_pending:
+                self.request_account_history(force=True)
+            return
+        self._today_sync_pending = None
+        self._update_today_sync_buttons()
+        if result.get('binding') != self._view_binding():
+            return
+        manual = trigger == 'manual'
+        now_text = datetime.now(BEIJING).strftime('%H:%M:%S')
+        if error:
+            message = f'同步今日成交失败：{error}，已保留本地记录（{now_text}）'
+            self._set_today_sync_status(message)
+            if manual:
+                self._notify(message)
+            return
+        self._persisted_live_trade_keys.update(keys)
+        if total == 0:
+            if unconfirmed > 0:
+                message = f'{trading_day} 暂无已确认日期成交（另有 {unconfirmed} 笔缺交易日未写入，{now_text}）'
+            else:
+                message = f'{trading_day} 柜台当前无成交记录（{now_text}）'
+        elif written == 0:
+            message = f'{trading_day} 已存在官方结算单，保留官方记录（{now_text}）'
+        else:
+            extra = f'，另有 {unconfirmed} 笔缺交易日未写入' if unconfirmed > 0 else ''
+            message = f'已同步 {trading_day} 今日成交 {written} 笔{extra}（{now_text}）'
+        self._set_today_sync_status(message)
+        if manual:
+            self._notify(message)
+        if written > 0:
+            self.request_account_history(force=True)
 
     def _save_sync_schedule(self):
         self.settings.setValue('account_history/scheduled_sync_enabled', self.sync_schedule_enabled.isChecked())
@@ -423,6 +772,7 @@ class AccountHistoryPanel:
         if slot in self._triggered_sync_slots:
             return
         self._triggered_sync_slots.add(slot)
+        self.sync_today_trades(trigger='scheduled')
         self.sync_official_history(use_selected_range=False)
 
     def sync_account_trades_now(self):
@@ -549,10 +899,15 @@ class AccountHistoryPanel:
                 worker.request_startup_sync(day, tuple(ctx.get('trading_days') or ()), count=5)
         for section in ('coverage', 'funds', 'trades'):
             self._enqueue_account_history(section, None)
-        self._enqueue_live_account_snapshot()
+        live_request_id = self._enqueue_live_account_snapshot()
+        if self._today_sync_pending is not None and not self._today_sync_pending.get('writing'):
+            if self._today_sync_pending.get('binding') == binding and live_request_id is not None:
+                self._today_sync_pending['request_id'] = live_request_id
+            else:
+                self._today_sync_pending = None
+                self._update_today_sync_buttons()
 
-    def _enqueue_live_account_snapshot(self) -> None:
-        self._live_account_snapshot = None
+    def _enqueue_live_account_snapshot(self) -> str | None:
         self.account_history_request_number += 1
         request_id = f'{self.account_history_generation}:{self.account_history_request_number}'
         request = {
@@ -564,7 +919,8 @@ class AccountHistoryPanel:
         try:
             self._enqueue(request)
         except TraderError:
-            pass
+            return None
+        return request_id
 
     def apply_live_account_snapshot(self, response: ProjectionRecord) -> None:
         binding = self.account_history_binding
@@ -575,18 +931,56 @@ class AccountHistoryPanel:
             or binding != self._view_binding()
         ):
             return
+        pending = self._today_sync_pending
+        matches_today_sync = (
+            pending is not None
+            and not pending.get('writing')
+            and pending.get('binding') == binding
+            and pending.get('request_id') in (None, response.get('request_id'))
+        )
         value = response.get('value')
         if (
             not isinstance(value, dict)
             or value.get('account_key') != binding[0]
             or value.get('status') != 'READY'
         ):
+            if matches_today_sync:
+                self._today_sync_pending = None
+                self._update_today_sync_buttons()
+                now_text = datetime.now(BEIJING).strftime('%H:%M:%S')
+                reason = value.get('reason_code') if isinstance(value, dict) else None
+                detail = f'（{reason}）' if reason else ''
+                message = f'同步今日成交未完成：柜台账户快照尚未就绪{detail}，请稍后重试（{now_text}）'
+                self._set_today_sync_status(message)
+                if pending.get('trigger') == 'manual':
+                    self._notify(message)
             if self._live_account_snapshot is not None:
                 self._live_account_snapshot = None
-                self._on_reports_changed()
+                self._on_updated()
             return
         self._live_account_snapshot = value
-        self._on_reports_changed()
+        if matches_today_sync:
+            pending['writing'] = True
+            sync_day = str(pending['trading_day'])
+            keys, trades = _collect_confirmed_today_trades(
+                sync_day,
+                live_snapshot=value,
+                view=self._get_view(),
+            )
+            unconfirmed_count = sum(
+                1 for item in (value.get('trades') or ())
+                if isinstance(item, Mapping) and _valid_iso_day(item.get('trading_day')) is None
+            )
+            self._persist_live_trades(
+                sync_day,
+                trades,
+                keys=keys,
+                trigger=str(pending['trigger']),
+                binding=binding,
+                worker_key=pending.get('worker_key'),
+                unconfirmed_count=unconfirmed_count,
+            )
+        self._on_updated()
 
     def fail_live_account_snapshot(self, response: ProjectionRecord) -> None:
         binding = self.account_history_binding
@@ -597,9 +991,24 @@ class AccountHistoryPanel:
             or binding != self._view_binding()
         ):
             return
+        pending = self._today_sync_pending
+        if (
+            pending is not None
+            and not pending.get('writing')
+            and pending.get('binding') == binding
+            and pending.get('request_id') in (None, response.get('request_id'))
+        ):
+            self._today_sync_pending = None
+            self._update_today_sync_buttons()
+            code = response.get('code') or 'E_RUNTIME_QUERY'
+            now_text = datetime.now(BEIJING).strftime('%H:%M:%S')
+            message = f'同步今日成交失败（{code}），已保留本地记录，请恢复网络后重试（{now_text}）'
+            self._set_today_sync_status(message)
+            if pending.get('trigger') == 'manual':
+                self._notify(message)
         if self._live_account_snapshot is not None:
             self._live_account_snapshot = None
-            self._on_reports_changed()
+            self._on_updated()
 
     def _enqueue_account_history(self, section, cursor):
         self.account_history_request_number += 1

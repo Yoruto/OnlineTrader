@@ -365,9 +365,6 @@ class HomeAttentionPanel:
         self.home_detail_button.setObjectName('homeAttentionAction')
         self.home_detail_button.clicked.connect(self._open_detail)
         attention.addWidget(self.home_detail_button)
-        policy = self.home_attention.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.home_attention.setSizePolicy(policy)
         self._home_detail_target = None
         layout.addWidget(self.home_attention)
 
@@ -399,7 +396,6 @@ class HomeAttentionPanel:
                     value.style().unpolish(value)
                     value.style().polish(value)
 
-        self.home_attention.setVisible(attention is not None)
         if attention is not None:
             items = attention['items']
             text = attention['title']
@@ -433,6 +429,7 @@ class HomeAttentionPanel:
             self._home_detail_target = attention['detail_target']
             self.home_detail_button.setText(attention['detail_text'])
             self.home_detail_button.setVisible(attention['detail_target'] is not None)
+            self.home_attention.show()
         else:
             self._last_reconcile_eligible = False
             self.home_pending.clear()
@@ -440,3 +437,4 @@ class HomeAttentionPanel:
             self.home_reconcile_button.hide()
             self.home_detail_button.hide()
             self._home_detail_target = None
+            self.home_attention.hide()
