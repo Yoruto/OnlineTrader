@@ -83,7 +83,7 @@ ENTRY_MESSAGES = {
     'QUOTE_UNAVAILABLE': '缺少有效行情',
     'MINUTE_BAR_UNAVAILABLE': '缺少分钟 K 线',
     'MORNING_OPEN_PRICE_UNAVAILABLE': '缺少早盘开盘价，等待有效开盘行情',
-    'MORNING_OPEN_GAP_BLOCK': '早盘开盘跳空超过开仓偏移 3%，本次跳过开仓',
+    'MORNING_OPEN_GAP_BLOCK': '早盘开盘跳空超过配置阈值，本次跳过开仓',
     'OFFSETS_UNAVAILABLE': '开仓、止损或止盈偏移无效',
     'TAKE_PROFIT_OUTSIDE_PRICE_LIMIT': '理论止盈超过涨跌停',
     'TAKE_PROFIT_OUTSIDE_LIMIT': '理论止盈价超出涨跌停范围',

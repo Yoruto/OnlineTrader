@@ -9,6 +9,7 @@ import unittest
 from PySide6.QtWidgets import QApplication
 
 from online_trader.configuration.dsv import DsvProfile, OPTIONAL_TRADE_DEFAULTS
+from online_trader.configuration.repository import merge_settings, settings_diff
 from online_trader.desktop.trade_parameters_panel import TradeParametersPanel
 from online_trader.dsv_core.transition import continuation_entry, ordinary_entry
 from online_trader.dsv_runtime.startup_inference import _evaluate_side_plan_b
@@ -508,6 +509,44 @@ class TradeParametersPanelOpeningFiltersUiTests(unittest.TestCase):
         finally:
             panel.deleteLater()
             self.app.processEvents()
+
+    def test_settings_diff_and_merge_roundtrip_optional_trade_keys(self) -> None:
+        legacy = DsvProfile.from_dsv_json('{}')
+        legacy_settings = legacy.to_record()['settings']
+        for key in OPTIONAL_TRADE_DEFAULTS:
+            self.assertNotIn(key, legacy_settings['trade'])
+
+        desired_settings = copy.deepcopy(legacy_settings)
+        desired_settings['trade']['morning_open_gap_block_enabled'] = False
+        desired_settings['trade']['morning_open_gap_ratio'] = '0.05'
+        desired_settings['trade']['geometry_filter_enabled'] = False
+        desired_settings['trade']['take_profit_limit_block_enabled'] = False
+        desired = DsvProfile.from_record({'schema_version': 'DSV_SETTINGS/1', 'settings': desired_settings})
+
+        overrides = settings_diff(legacy_settings, desired.to_record()['settings'])
+        self.assertEqual(
+            overrides,
+            {
+                'trade': {
+                    'geometry_filter_enabled': False,
+                    'morning_open_gap_block_enabled': False,
+                    'morning_open_gap_ratio': '0.05',
+                    'take_profit_limit_block_enabled': False,
+                },
+            },
+        )
+        merged = merge_settings(legacy_settings, overrides)
+        reloaded = DsvProfile.from_record({'schema_version': 'DSV_SETTINGS/1', 'settings': merged})
+        self.assertEqual(reloaded.content_hash, desired.content_hash)
+
+        # Unknown keys in trade must still be rejected by both diff and merge
+        bad_desired = copy.deepcopy(legacy_settings)
+        bad_desired['trade']['unknown_bogus_flag'] = True
+        with self.assertRaises(TraderError) as ctx:
+            settings_diff(legacy_settings, bad_desired)
+        self.assertEqual(ctx.exception.code, 'E_RUNTIME_CONFIG')
+        with self.assertRaises(ValueError):
+            merge_settings(legacy_settings, {'trade': {'unknown_bogus_flag': True}})
 
 
 if __name__ == '__main__':

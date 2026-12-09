@@ -311,6 +311,7 @@ class WorkbenchLayout:
         self.parameter_sections.currentChanged.connect(self._parameter_section_changed)
         self.parameter_sections.currentChanged.connect(self._flush_dirty_visible_pages)
         self.diagnostic_sections.currentChanged.connect(self.diagnostics.schedule_update)
+        self.diagnostic_sections.currentChanged.connect(self._flush_dirty_visible_pages)
         self.account_sections.currentChanged.connect(self._flush_dirty_visible_pages)
         self.render_home()
         self.workspace_clock = QLabel()

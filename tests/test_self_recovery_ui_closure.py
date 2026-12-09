@@ -105,7 +105,7 @@ class SelfRecoveryUiClosureTests(unittest.TestCase):
         )
         assert summary is not None
         self.assertEqual(summary['title'], '柜台连接中断，正在自动重连')
-        self.assertEqual(summary['detail_target'], 'blocks')
+        self.assertIsNone(summary['detail_target'])
         self.assertFalse(summary['reconcile'])
 
     def test_standalone_clock_fault_banner_uses_standalone_copy_and_enables_reconcile(self) -> None:

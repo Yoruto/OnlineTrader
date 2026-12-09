@@ -578,6 +578,7 @@ class AccountHistoryPanel:
             and same_binding
             and (self.account_history_coverage or self.account_history_error)
         ):
+            self._enqueue_live_account_snapshot()
             return
         old_account = self.account_history_binding[0] if self.account_history_binding else None
         self.account_history_binding = binding

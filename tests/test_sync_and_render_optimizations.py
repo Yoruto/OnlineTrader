@@ -534,7 +534,7 @@ class ViewSemanticsAndDeferredRenderTests(unittest.TestCase):
                 expected_price = str(s1['view']['markets'][0]['last'])
                 self.assertEqual(dashboard.instrument_grid.item(0, 3).text(), expected_price)
 
-                dashboard.show_details(dashboard.monitor_tab)
+                dashboard.show_details(dashboard.market_feed_tab)
                 self.assertEqual(calls['mf'], 1)
                 self.assertNotIn('market_feed', dashboard._dirty_pages)
 

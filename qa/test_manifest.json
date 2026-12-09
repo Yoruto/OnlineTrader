@@ -1912,6 +1912,47 @@
       ],
       "case_overrides": {}
     },
+    "test_opening_filters_config": {
+      "tier": "T2",
+      "domains": [
+        "opening-filters-config"
+      ],
+      "risk": "UNTRIAGED",
+      "profiles": [
+        "FullOffline"
+      ],
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "broker_mode": "OFFLINE",
+      "legacy": null,
+      "requirements": [
+        "PySide6"
+      ],
+      "timeout_seconds": 120,
+      "cases": [
+        "OpeningFiltersConfigTests.test_1a_morning_open_gap_block_enabled_blocks_entry",
+        "OpeningFiltersConfigTests.test_1b_morning_open_gap_block_disabled_allows_entry",
+        "OpeningFiltersConfigTests.test_1c_morning_open_gap_ratio_custom_threshold",
+        "OpeningFiltersConfigTests.test_2a_first_minute_jump_block_enabled_sets_day_stop",
+        "OpeningFiltersConfigTests.test_2b_first_minute_jump_block_disabled_does_not_day_stop",
+        "OpeningFiltersConfigTests.test_2c_first_minute_observation_seconds_custom_window",
+        "OpeningFiltersConfigTests.test_3a_first_minute_hysteresis_enabled_blocks_when_near_line",
+        "OpeningFiltersConfigTests.test_3b_first_minute_hysteresis_disabled_allows_entry_and_clears_lock",
+        "OpeningFiltersConfigTests.test_3c_first_minute_hysteresis_ticks_custom_threshold",
+        "OpeningFiltersConfigTests.test_4a_geometry_filter_enabled_blocks_ordinary_continuation_and_startup_inference",
+        "OpeningFiltersConfigTests.test_4b_geometry_filter_disabled_allows_ordinary_continuation_and_startup_inference",
+        "OpeningFiltersConfigTests.test_5a_near_limit_block_enabled_blocks_when_within_ratio",
+        "OpeningFiltersConfigTests.test_5b_near_limit_block_disabled_and_custom_ratio_allow_entry",
+        "OpeningFiltersConfigTests.test_6a_take_profit_limit_block_enabled_blocks_entry",
+        "OpeningFiltersConfigTests.test_6b_take_profit_limit_block_disabled_allows_entry",
+        "OpeningFiltersConfigTests.test_7_profile_preserves_legacy_hash_and_validates_new_optional_fields",
+        "TradeParametersPanelOpeningFiltersUiTests.test_8_panel_loads_defaults_toggles_each_switch_and_persists_profile",
+        "TradeParametersPanelOpeningFiltersUiTests.test_settings_diff_and_merge_roundtrip_optional_trade_keys"
+      ],
+      "case_overrides": {}
+    },
     "test_order_execution_invariants": {
       "tier": "T1",
       "domains": [
@@ -2552,6 +2593,7 @@
       "timeout_seconds": 120,
       "cases": [
         "StandaloneReportMathAndCoverageTests.test_cashflow_adjusted_pnl_and_return_rate_handling",
+        "StandaloneReportMathAndCoverageTests.test_daily_excel_export_merges_live_session_trades_and_orders_before_settlement",
         "StandaloneReportMathAndCoverageTests.test_load_standalone_report_from_cache_populates_missing_days",
         "StandaloneReportMathAndCoverageTests.test_period_return_pct_uses_first_day_pre_balance_anchor",
         "StandaloneReportsWindowCacheTests.test_window_caches_full_report_across_filter_changes"

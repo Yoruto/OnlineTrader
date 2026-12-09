@@ -459,6 +459,8 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
             def _drain_requests(*, limit: int = 200) -> None:
                 while queued:
                     req = queued.pop(0)
+                    if req.get('kind') == 'account':
+                        continue
                     params = req['parameters']
                     value = read_account_days(
                         path,
@@ -540,7 +542,7 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
                 )
                 commit_future.result(timeout=5.0)
                 panel.request_account_history(force=True)
-                page1_req = next(req for req in queued if req['section'] == 'trades')
+                page1_req = next(req for req in queued if req.get('section') == 'trades')
                 queued.clear()
                 page1_val = read_account_days(
                     path,

@@ -42,7 +42,6 @@ TABLES={
              'source_time_raw','source_age_raw_ns','quote_time_reason','entry_reasons']),
  'protection':(['合约','周期','模式','质量','第一档','第二档','保本','最高有利变动','剩量','目标','管理权','今昨仓路由核对'],
                ['contract_id','position_cycle_id','mode','quality','phase1_status','phase2_status','break_even_status','max_favorable_move','remaining_quantity','target_remaining_quantity','management_state','close_route_review']),
- 'blocks':(['原因','生效','合约'],['reason_code','active','contract_id']),
  'commands':(['命令','状态','错误','说明','回执版本'],['command_id','status','error_code','reason','receipt_revision'])}
 
 DISPLAY={'LONG':'多','SHORT':'空','OPEN':'开仓','REDUCE':'减仓','NORMAL':'普通','PROTECTED':'利润保护',
@@ -639,7 +638,6 @@ class WorkbenchWindow(QMainWindow):
             'markets': frozenset({'markets'}),
             'protection': frozenset({'cycles'}),
             'external_positions': frozenset({'external_positions'}),
-            'blocks': frozenset({'blocks'}),
             'commands': frozenset({'commands'}),
         }
         markets_updated = changed_domains is None or 'markets' in changed_domains
