@@ -74,13 +74,16 @@ class ViewLayoutRegressionTests(unittest.TestCase):
             self.assertEqual(_tab_titles(dashboard.home_sections), ['行情监控', '持仓与监控'])
             self.assertEqual(
                 _tab_titles(dashboard.order_sections),
-                ['当前委托', '自有成交', '自有历史订单', '账号委托历史', '账号成交历史', '对账与报表', '手动下单'],
+                ['当前委托', '自有成交', '自有历史订单', '账号成交历史', '对账与报表', '手动下单'],
             )
             self.assertEqual(
                 _tab_titles(dashboard.parameter_sections),
                 ['监控合约', '交易参数与模板', '偏移计算', '算法执行'],
             )
-            self.assertEqual(_tab_titles(dashboard.diagnostic_sections), ['运行事件', '命令回执'])
+            self.assertEqual(
+                _tab_titles(dashboard.diagnostic_sections),
+                ['运行事件', '命令回执', '持仓归属处置', '双行情源对照'],
+            )
             account_tabs = [title for title in _tab_titles(dashboard.account_sections) if title != '软件更新']
             self.assertEqual(account_tabs, ['账户', '系统设置', '品种信息'])
 

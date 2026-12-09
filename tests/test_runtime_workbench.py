@@ -636,7 +636,7 @@ class RuntimeWorkbenchTests(unittest.TestCase):
         self.assertFalse(dashboard.home_attention.isHidden())
         self.assertIn('需要人工核对', dashboard.home_pending.text())
         self.assertFalse(dashboard.home_detail_button.isHidden())
-        self.assertFalse(dashboard.home_reconcile_button.isHidden())
+        self.assertTrue(dashboard.home_reconcile_button.isHidden())
         self.assertFalse(dashboard.home_reconcile_button.isEnabled())
 
     def test_switch_runtime_account_verifies_maintenance_and_boots_monitor_only(self):

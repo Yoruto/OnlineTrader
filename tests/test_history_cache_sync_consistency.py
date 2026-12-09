@@ -453,7 +453,6 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
                 notify=lambda _msg: None,
                 on_updated=lambda: None,
             )
-            panel.build_orders(QVBoxLayout())
             panel.build_trades(QVBoxLayout())
 
             def _drain_requests(*, limit: int = 200) -> None:
