@@ -25,7 +25,7 @@ from online_trader.desktop.workbench_ui.widgets import button, group, row
 
 
 SYMBOL_HEADERS = ('品种名', '合约代码', '开仓', '止损', '止盈', '下单手数', '半仓参数', '滞回点')
-MonitorDetail = Literal['positions', 'execution', 'external', 'blocks']
+MonitorDetail = Literal['positions', 'execution']
 
 
 def market_age_summary(quotes: Iterable[ProjectionRecord]) -> str:
@@ -61,12 +61,9 @@ class ConnectionMonitorPanel:
         positions: QTableWidget,
         markets: QWidget,
         protection: QWidget,
-        external: QWidget,
-        blocks: QWidget,
         close_position_button: QPushButton,
         flatten_button: QPushButton,
         show_related_orders: Callable[[], None] | None = None,
-        market_feed: QWidget | None = None,
     ) -> None:
         account = group('账户与连接详情', layout)
         funds_label.hide()
@@ -132,10 +129,6 @@ class ConnectionMonitorPanel:
             protection_index,
             '区分本地策略保护计划（触发前不在柜台挂单）与实际柜台活动委托；实际挂单请在「当前委托」页查看。',
         )
-        self._details.addTab(external, '柜台持仓差异')
-        self._details.addTab(blocks, '阻挡详情')
-        if market_feed is not None:
-            self._details.addTab(market_feed, '双行情源对照')
         positions_group = group('持仓与运行明细', layout, stretch=4)
         positions_group.addWidget(self._details)
         action_buttons = [close_position_button]
@@ -149,7 +142,7 @@ class ConnectionMonitorPanel:
         positions_layout.addLayout(row(*action_buttons))
         positions_group.addLayout(row(flatten_button))
         self._destinations = {
-            'positions': positions_page, 'execution': execution, 'external': external, 'blocks': blocks,
+            'positions': positions_page, 'execution': execution,
         }
 
     def _update_related_orders_state(self, *_: object) -> None:

@@ -216,8 +216,6 @@ def attention_summary(
         result.update(
             title='需要校准时间并核对',
             reconcile=True,
-            detail_target='blocks',
-            detail_text='查看阻挡详情',
             items=items,
         )
     elif owner_faults:
@@ -235,16 +233,17 @@ def attention_summary(
                 msg += f'：{detail_map[code]}'
             items.append(msg)
         result.update(
-            title='需要人工核对', reconcile=True, detail_target='blocks', detail_text='查看阻挡详情', items=items
+            title='需要人工核对', reconcile=True, items=items
         )
     elif connection.get('recovery_required') and (fallback_faults or (connected and synchronized)):
         if fallback_faults:
             suffix = '、'.join(str(code) for code in fallback_faults)
             item = f'Runtime 已停开并等待当前柜台事实复核（{suffix}）'
         else:
-            item = 'Runtime 存在未归类的持久核对异常，请查看阻挡详情或命令回执'
+            item = 'Runtime 存在未归类的持久核对异常，请查看命令回执'
         result.update(
-            title='需要人工核对', reconcile=True, detail_target='blocks', detail_text='查看阻挡详情', items=[item]
+            title='需要人工核对', reconcile=True, detail_target='receipts', detail_text='查看命令回执',
+            items=[item],
         )
     elif not connected:
         if issue:
@@ -252,8 +251,6 @@ def attention_summary(
         else:
             result.update(
                 title='柜台连接中断，正在自动重连',
-                detail_target='blocks',
-                detail_text='查看连接状态',
                 items=['与期货柜台连接已断开，Runtime 正在后台自动重连（已暂停自动开仓）；恢复连接后将自动同步账户事实'],
             )
     elif not synchronized and unknown_orders:
@@ -323,7 +320,9 @@ class HomeAttentionPanel:
         self._last_reconcile_eligible = False
 
     def sync_reconcile_enabled(self, *, can_reconcile: bool) -> None:
-        self.home_reconcile_button.setEnabled(self._last_reconcile_eligible and can_reconcile)
+        available = self._last_reconcile_eligible and can_reconcile
+        self.home_reconcile_button.setVisible(available)
+        self.home_reconcile_button.setEnabled(available)
 
     def build(self, layout: QVBoxLayout) -> None:
         frame = QFrame(objectName='workspaceFunds')
@@ -411,7 +410,6 @@ class HomeAttentionPanel:
             self.home_pending.setText(text)
             self.home_pending.setToolTip('\n'.join([attention['title'], *items]))
             self.home_pending.show()
-            self.home_reconcile_button.setVisible(attention['reconcile'])
             conn = (view or {}).get('connection', {}) if isinstance(view, Mapping) else {}
             owner_fault_present = bool(
                 conn.get('owner_fault_code')
@@ -431,7 +429,7 @@ class HomeAttentionPanel:
                 and connected
                 and (synced or owner_fault_present or has_clock_fault or has_unknown_orders)
             )
-            self.home_reconcile_button.setEnabled(self._last_reconcile_eligible and can_reconcile)
+            self.sync_reconcile_enabled(can_reconcile=can_reconcile)
             self._home_detail_target = attention['detail_target']
             self.home_detail_button.setText(attention['detail_text'])
             self.home_detail_button.setVisible(attention['detail_target'] is not None)

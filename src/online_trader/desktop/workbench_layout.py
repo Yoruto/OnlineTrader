@@ -278,6 +278,13 @@ class WorkbenchLayout:
         )
         self.log_tab = self.add_page(self.diagnostic_sections, '运行事件', self.diagnostics.build)
         self.receipts_tab = self.add_page(self.diagnostic_sections, '命令回执', self.receipts_page)
+        self.external_tab = self.add_page(
+            self.diagnostic_sections, '持仓归属处置', lambda layout: layout.addWidget(self.external_panel()),
+        )
+        self.market_feed_panel = MarketFeedMonitorPanel(parent=self.window)
+        self.market_feed_tab = self.add_page(
+            self.diagnostic_sections, '双行情源对照', lambda layout: layout.addWidget(self.market_feed_panel),
+        )
 
         _, self.account_sections = self.section('账户与设置')
         self.accounts = AccountSettingsPanel(settings=self.settings, get_picker_state=window.account_picker_state)
@@ -540,7 +547,7 @@ class WorkbenchLayout:
         codes = view['configuration'].get('scoped_contracts') or list(self.names)
         markets = {item['contract_id']: item for item in view['markets']}
         monitor = view['configuration'].get('strategy_monitor')
-        if 'market_feed' in self._dirty_pages and self._is_page_active(self.monitor_tab):
+        if 'market_feed' in self._dirty_pages and self._is_page_active(self.market_feed_tab):
             mf_panel = getattr(self, 'market_feed_panel', None)
             if mf_panel is not None:
                 mf_panel.apply_view(view, stale=bool(self.window.projection_stale))
@@ -666,13 +673,10 @@ class WorkbenchLayout:
         if target == 'reattach':
             self.window.reattach_runtime()
             return
-        if target in {'external', 'blocks'}:
-            self.show_details(self.monitor_tab)
-            self.connection_monitor.show_detail(target)
-            return
         pages = {
             'orders': self.order_tab,
             'receipts': self.receipts_tab,
+            'external': self.external_tab,
             'markets': self.market_tab,
             'logs': self.log_tab,
             'parameters': self.parameter_tab,
@@ -1136,19 +1140,15 @@ class WorkbenchLayout:
         self.market_coordinator.reference_quotes_failed(kind, code)
 
     def monitor_page(self, layout: QVBoxLayout) -> None:
-        self.market_feed_panel = MarketFeedMonitorPanel(parent=self.window)
         self.connection_monitor.build(
             layout,
             funds_label=self.window.funds_label,
             positions=self.window.cycles,
             markets=self.market_panel(),
             protection=self.tables['protection'],
-            external=self.external_panel(),
-            blocks=self.tables['blocks'],
             close_position_button=self.buttons['close'],
             flatten_button=self.buttons['flatten'],
             show_related_orders=self.open_selected_position_orders,
-            market_feed=self.market_feed_panel,
         )
 
     # Compatibility access for desktop inspection callers.
@@ -1215,7 +1215,7 @@ class WorkbenchLayout:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.addWidget(self.tables['external_positions'])
-        layout.addLayout(row(self.buttons['adopt'],self.buttons['lot_review'],self.buttons['reconcile']))
+        layout.addLayout(row(self.buttons['adopt'], self.buttons['lot_review']))
         return page
 
     def _history_updated(self) -> None:
@@ -1711,7 +1711,7 @@ class WorkbenchLayout:
             dirty('market_feed', 'config_market_health', 'config_profile', 'markets', 'connection')
             or self.window.projection_stale
         ):
-            if defer_hidden and not self._is_page_active(self.monitor_tab):
+            if defer_hidden and not self._is_page_active(self.market_feed_tab):
                 self._dirty_pages.add('market_feed')
             else:
                 mf_panel.apply_view(view, stale=bool(self.window.projection_stale))
