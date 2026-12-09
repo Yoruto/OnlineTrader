@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -32,12 +33,16 @@ _DISPLAY_LIMIT = 5000
 class EquityChart(QWidget):
     """Small native chart: unknown observations break lines rather than become zero."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, show_dates: bool = False):
         super().__init__(parent)
         self.rows = []
+        self._show_dates = show_dates
+        self._points = []
+        self.setMouseTracking(show_dates)
         self.heading = "账户权益记录（缺失点留空；非本地成交收益曲线）"
         self.setMinimumHeight(125)
-        self.setMaximumHeight(170)
+        if not show_dates:
+            self.setMaximumHeight(170)
 
     def set_rows(self, rows):
         value = copy.deepcopy(rows)
@@ -55,7 +60,19 @@ class EquityChart(QWidget):
                 values.append(None)
         return values
 
+    def mouseMoveEvent(self, event):
+        if self._show_dates:
+            cursor = event.position()
+            for point, index, value in reversed(self._points):
+                if (point - cursor).manhattanLength() <= 9:
+                    day = self.rows[index].get('trading_day', '')
+                    QToolTip.showText(event.globalPosition().toPoint(), f'{day}\n{value:,.2f} 元', self)
+                    return
+            QToolTip.hideText()
+        super().mouseMoveEvent(event)
+
     def paintEvent(self, _event):
+        self._points.clear()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.fillRect(self.rect(), QColor("#f6f8fb"))
@@ -69,8 +86,23 @@ class EquityChart(QWidget):
         low, high = min(known), max(known)
         spread = high-low or Decimal(1)
         left, top, width, height = 92, 33, max(self.width()-112, 1), max(self.height()-53, 1)
-        painter.drawText(8, top+8, str(high))
-        painter.drawText(8, top+height, str(low))
+        high_label, low_label = str(high), str(low)
+        if self._show_dates:
+            high_label, low_label = f'{high:,.2f}', f'{low:,.2f}'
+            metrics = painter.fontMetrics()
+            left = max(metrics.horizontalAdvance(high_label), metrics.horizontalAdvance(low_label)) + 20
+            right = metrics.horizontalAdvance('2000-00-00') // 2 + 12
+            width = max(self.width() - left - right, 1)
+            height = max(self.height() - top - metrics.height() - 14, 1)
+            tick_count = min(len(values), max(2, width // (2 * right + 12)))
+            for tick in range(tick_count):
+                index = round(tick * (len(values) - 1) / max(tick_count - 1, 1))
+                day = self.rows[index].get('trading_day') or ''
+                x = left + width * index / max(len(values) - 1, 1)
+                painter.drawText(QPointF(x - metrics.horizontalAdvance(day) / 2, top + height + metrics.height()), day)
+        if high != low or not self._show_dates:
+            painter.drawText(8, top+8, high_label)
+        painter.drawText(8, top+height, low_label)
         painter.setPen(QPen(QColor("#d8dee8"), 1))
         painter.drawLine(left, top+height, left+width, top+height)
         previous = None
@@ -84,7 +116,12 @@ class EquityChart(QWidget):
             point = QPointF(x, y)
             if previous is not None:
                 painter.drawLine(previous, point)
-            painter.drawEllipse(point, 2.5, 2.5)
+            if self._show_dates:
+                self._points.append((point, index, value))
+                radius = 5 if index == len(values) - 1 else 2
+            else:
+                radius = 2.5
+            painter.drawEllipse(point, radius, radius)
             previous = point
 
 

@@ -62,6 +62,10 @@ def run_full_suite(
         sub_dir = base_dir / mod_name.rsplit(".", 1)[-1]
         sub_dir.mkdir(parents=True, exist_ok=True)
         rep = mod.run(sub_dir)
+        evidence_report = sub_dir / "evidence" / "report.json"
+        if not evidence_report.is_file():
+            evidence_report.parent.mkdir(parents=True, exist_ok=True)
+            evidence_report.write_text(json.dumps(rep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         domain_reports.append(rep)
         counts = rep.get("counts") or {}
         total_pass += int(counts.get("PASS", 0))

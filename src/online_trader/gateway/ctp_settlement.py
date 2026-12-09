@@ -312,8 +312,6 @@ def _detect_section(line: str) -> str | None:
     stripped = line.strip()
     if not stripped or stripped.startswith('|') or set(stripped) <= {'-', '=', ' '}:
         return None
-    if _KV_PAIR_RE.search(stripped):
-        return None
     lower = stripped.casefold()
     if '资金状况' in stripped or 'account summary' in lower:
         return 'FUNDS'
@@ -321,7 +319,11 @@ def _detect_section(line: str) -> str | None:
         return 'TRADES'
     if '持仓明细' in stripped or 'positions detail' in lower:
         return 'POSITIONS_DETAIL'
-    if '持仓汇总' in stripped or re.search(r'\bpositions\b', lower):
+    if '持仓汇总' in stripped:
+        return 'POSITIONS_SUMMARY'
+    if _KV_PAIR_RE.search(stripped):
+        return None
+    if re.search(r'\bpositions\b', lower):
         return 'POSITIONS_SUMMARY'
     if (
         '平仓明细' in stripped

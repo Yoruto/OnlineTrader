@@ -7,7 +7,7 @@ from html import escape
 
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QComboBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QSizePolicy, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from online_trader.configuration.symbol_csv import match_contract_catalog
@@ -75,8 +75,8 @@ class ManualTradingPanel:
         self._price_feedback.hide()
         self.manual_catalog = None
         self.manual_scoped_codes = ()
-        self.manual_catalog_status.clear()
-        self.manual_status.setText('等待所选账号同步')
+        self.set_catalog_status('')
+        self.set_connection_status('等待所选账号同步')
         self._account_label = ''
         self.manual_funds.setText('等待账户同步')
         self.manual_quote.setText('等待行情')
@@ -88,12 +88,14 @@ class ManualTradingPanel:
         return self.manual_close_price_mode.currentText()
 
     def set_connection_status(self, message: str) -> None:
-        self.manual_status.setText(message)
+        self.manual_status.setText(' · '.join(message.split(' · ')[:2]))
+        self._connection_details.setToolTip(message)
+        self._connection_message = message
 
     def apply_context(self, view: ProjectionRecord, *, connection_text: str, account_label: str) -> None:
         self._view = view
         self._account_label = account_label
-        self.manual_status.setText(connection_text)
+        self.set_connection_status(connection_text)
         self.render_funds()
         config = view['configuration']
         mode = config.get('manual_close_price_mode')
@@ -112,6 +114,7 @@ class ManualTradingPanel:
 
     def set_catalog_status(self, message: str) -> None:
         self.manual_catalog_status.setText(message)
+        self.manual_catalog_status.setVisible(bool(message))
 
     def apply_catalog(self, rows: Sequence[str]) -> str:
         self.manual_catalog = tuple(rows)
@@ -131,17 +134,24 @@ class ManualTradingPanel:
         self.manual_status = QLabel('等待账户同步')
         self.manual_close_price_mode = QComboBox()
         self.manual_close_price_mode.addItems(['对手价', '排队价', '最新价'])
-        account.addLayout(
-            row(
-                self.manual_status,
-                button('连接设置', open_session),
-                QLabel('平仓价格'),
-                self.manual_close_price_mode,
-            )
+        self._connection_message = self.manual_status.text()
+        self._connection_details = button(
+            '状态详情',
+            lambda: QMessageBox.information(self.manual_status, '连接状态', self._connection_message),
         )
         self.manual_catalog_button = button('加载合约', load_catalog)
         self.manual_catalog_status = QLabel('')
-        account.addLayout(row(self.manual_catalog_button, self.manual_catalog_status))
+        self.manual_catalog_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        account.addLayout(row(
+            self.manual_status,
+            self._connection_details,
+            button('连接设置', open_session),
+            self.manual_catalog_button,
+            QLabel('平仓价格'),
+            self.manual_close_price_mode,
+        ))
+        self.manual_catalog_status.hide()
+        account.addWidget(self.manual_catalog_status)
         columns = QHBoxLayout()
         order = group('下单', columns, stretch=5)
         self.manual_code = QComboBox()
@@ -176,14 +186,8 @@ class ManualTradingPanel:
                 controls.append(control)
                 self.quick_sizes.append(control)
             order.addLayout(row(*controls))
-        for label, control in (
-            ('合约', self.manual_code),
-            ('方向', self.manual_side),
-            ('手数', self.manual_quantity),
-            ('价格', self.manual_price),
-        ):
-            control.setMinimumWidth(120)
-            order.addLayout(row(QLabel(label), control))
+        order.addLayout(row(QLabel('合约'), self.manual_code, QLabel('方向'), self.manual_side))
+        order.addLayout(row(QLabel('手数'), self.manual_quantity, QLabel('价格'), self.manual_price))
         order.addLayout(row(self.submit_button, self.latest_button))
         order.addWidget(self._price_feedback)
         self.manual_position = QLabel('选中持仓：无')
@@ -206,7 +210,7 @@ class ManualTradingPanel:
         self.manual_funds.setAlignment(Qt.AlignTop)
         self.manual_funds.setTextFormat(Qt.RichText)
         funds.addWidget(self.manual_funds)
-        layout.addLayout(columns, 3)
+        layout.addLayout(columns)
         summary = group('当日委托、成交与持仓', layout, stretch=4)
         self._tabs = QTabWidget()
         self.manual_tables = {}
@@ -222,13 +226,14 @@ class ManualTradingPanel:
             self.manual_tables[key] = grid
             page = QWidget()
             page_layout = QVBoxLayout(page)
+            page_layout.setContentsMargins(4, 4, 4, 4)
+            grid.setMinimumHeight(84)
             page_layout.addWidget(grid, 1)
             if key == 'orders':
                 page_layout.addLayout(row(self.manual_cancel, self.manual_cancel_account))
             elif key == 'cycles':
                 page_layout.addWidget(self.manual_position)
-                page_layout.addLayout(row(*self.manual_close_buttons.values()))
-                page_layout.addLayout(row(self.manual_close_all))
+                page_layout.addLayout(row(*self.manual_close_buttons.values(), self.manual_close_all))
             self._pages[key] = page
             self._tabs.addTab(page, title)
         self.manual_controls_enabled = False
@@ -448,22 +453,25 @@ class ManualTradingPanel:
         time_text = beijing(stamp).strftime('%H:%M:%S') if stamp else '—'
         last = escape(display_value(quote.get('last')))
         book = [
-            '<table width="100%" cellspacing="0" cellpadding="2">'
-            '<tr bgcolor="#edf2f8"><td>档位</td><td align="right">价格</td><td align="right">挂单量</td></tr>'
+            '<table width="100%" cellspacing="0" cellpadding="1">'
+            '<tr bgcolor="#edf2f8"><td>卖档</td><td align="right">价格</td><td align="right">挂单量</td>'
+            '<td>买档</td><td align="right">价格</td><td align="right">挂单量</td></tr>'
         ]
-        for side, label, levels, color, highlight in (
-            ('ask', '卖', range(5, 0, -1), '#17674f', '#edf7f2'),
-            ('bid', '买', range(1, 6), '#a4313c', '#fff1f1'),
-        ):
-            for level in levels:
+        for level in range(1, 6):
+            cells = []
+            for side, label, color, highlight in (
+                ('ask', '卖', '#17674f', '#edf7f2'),
+                ('bid', '买', '#a4313c', '#fff1f1'),
+            ):
                 price = quote.get(f'{side}{level}') if fresh else None
                 size = quote.get(f'{side}_volume{level}') if price is not None else None
                 background = highlight if level == 1 else '#ffffff'
-                book.append(
-                    f'<tr bgcolor="{background}"><td style="color:{color}">{label}{level}</td>'
-                    f'<td align="right">{escape(display_value(price))}</td>'
-                    f'<td align="right">{escape(display_value(size))}</td></tr>'
+                cells.append(
+                    f'<td bgcolor="{background}" style="color:{color}">{label}{level}</td>'
+                    f'<td bgcolor="{background}" align="right">{escape(display_value(price))}</td>'
+                    f'<td bgcolor="{background}" align="right">{escape(display_value(size))}</td>'
                 )
+            book.append(f'<tr>{"".join(cells)}</tr>')
         book.append('</table>')
         rows = [
             (('开盘', quote.get('open')), ('最高', quote.get('day_high'))),
@@ -484,7 +492,7 @@ class ManualTradingPanel:
         self.manual_quote.setText(
             f'<b>{code}</b> &nbsp; <span style="color:#52647d">{status}</span><br>'
             f'最新价 &nbsp; <span style="font-size:17pt;font-weight:600">{last}</span>'
-            f'{"".join(book)}<table width="100%" cellspacing="0" cellpadding="2">{stats}</table>'
+            f'{"".join(book)}<table width="100%" cellspacing="0" cellpadding="1">{stats}</table>'
         )
 
     def render_funds(self) -> None:
@@ -513,5 +521,5 @@ class ManualTradingPanel:
             )
         heading = escape(self._account_label)
         self.manual_funds.setText(
-            f'<b>{heading}</b><table width="100%" cellspacing="0" cellpadding="5">{"".join(rows)}</table>'
+            f'<b>{heading}</b><table width="100%" cellspacing="0" cellpadding="2">{"".join(rows)}</table>'
         )

@@ -169,6 +169,7 @@ class AccountHistoryPanel:
         self.account_history_generation = 0
         self.account_history_request_number = 0
         self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
+        self._staged_history_records: dict[str, dict[tuple, ProjectionRecord]] = {}
         self.account_history_coverage = []
         self.account_history_sync_status: dict[str, dict[str, object]] = {}
         self.account_history_pending = set()
@@ -318,6 +319,7 @@ class AccountHistoryPanel:
         self.account_history_binding = None
         self.account_history_generation += 1
         self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
+        self._staged_history_records = {}
         self.account_history_coverage = []
         self.account_history_pending.clear()
         self.account_history_error = None
@@ -579,6 +581,7 @@ class AccountHistoryPanel:
         self.account_history_binding = binding
         self.account_history_generation += 1
         self.account_history_pending.clear()
+        self._staged_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
         self.account_history_error = None
         self._refresh_needed = False
         if old_account not in (None, binding[0]):
@@ -623,6 +626,7 @@ class AccountHistoryPanel:
             self._enqueue(request)
         except TraderError as error:
             self.account_history_pending.discard(request_id)
+            self._staged_history_records.pop(section, None)
             self.account_history_error = error.code
             self._render_account_history()
 
@@ -638,18 +642,21 @@ class AccountHistoryPanel:
             or value.get('account_key') != self.account_history_binding[0]
             or value.get('schema_version') != 'ONLINE_TRADER_ACCOUNT_DAY_HISTORY/1'
         ):
+            self._staged_history_records.pop(section, None)
             self.account_history_error = 'E_SCHEMA'
             self._render_account_history()
             return
         self.account_history_coverage = value.get('coverage', [])
         if isinstance(value.get('sync_status'), dict):
             self.account_history_sync_status = dict(value['sync_status'])
+        cursor = value.get('next_cursor')
         if section in self.account_history_records:
-            records = self.account_history_records[section]
+            staged = self._staged_history_records.setdefault(section, {})
             for record in value.get('records', []):
                 key = (record.get('trading_day'), record.get('gateway_identity'), record.get('record_id'))
-                records[key] = record
-        cursor = value.get('next_cursor')
+                staged[key] = record
+            if not cursor:
+                self.account_history_records[section] = self._staged_history_records.pop(section, {})
         if cursor:
             self._enqueue_account_history(section, cursor)
         elif (
@@ -666,6 +673,7 @@ class AccountHistoryPanel:
         if not self._accepts_response(response):
             return
         self.account_history_pending.discard(response.get('request_id'))
+        self._staged_history_records.pop(response.get('section'), None)
         self.account_history_error = response.get('code') or 'E_RUNTIME_QUERY'
         self._render_account_history()
 

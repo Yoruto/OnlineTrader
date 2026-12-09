@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from online_trader.configuration.dsv import DsvProfile
 from online_trader.errors import TraderError
+from online_trader.runtime.account_cache import BrokerHistoryWriter, broker_report, read_account_days
 from online_trader.runtime.operator_api import RuntimeWorkbenchClient
 from online_trader.transport.status_client import StatusClient
 from qa.e2e.assertions import assert_entry_authority, assert_positions
@@ -167,11 +168,57 @@ def _case_disconnect_reconnect_and_historical_dedup(work_dir: Path) -> dict[str,
         r_rec = s.step({"wall_time": f"{DAY}T01:10:08Z", "last": "1055", "bid1": "1054", "ask1": "1055", "candle_id": "bar-0110"}, complete=True, synchronized=True)
         assert_entry_authority(r_rec.workbench, "ARMED")
 
-    # Verify idempotent historical settlement replay from rollover_events.json
-    ledger, _ = load_ledger("standard_intraday_100w")
+    # Verify production account_cache historical settlement idempotency & atomic day revision
     doc = json.loads(MULTIDAY_ROLLOVER_JSON.read_text(encoding="utf-8"))
-    for _pass in range(2):  # Sync twice!
-        for t in doc["days"]["2026-12-04"]["trades"]:
+    day_trades = doc["days"]["2026-12-04"]["trades"]
+    official_trades = [
+        {
+            "trading_day": t["trading_day"],
+            "contract_id": t["contract_id"],
+            "direction": t["direction"],
+            "offset": t["native_offset"],
+            "trade_id": t["native_trade_id"],
+            "quantity": int(t["quantity"]),
+            "price": str(t["price"]),
+            "commission": float(t["commission"]),
+        }
+        for t in day_trades
+    ]
+    cache_path = work_dir / "account-history-dedup.db"
+    account_key = "SIM:SIMNOW:D8-DEDUP"
+    writer = BrokerHistoryWriter(cache_path, account_key, "TQ_SIMNOW")
+    try:
+        for _pass in range(2):  # Duplicate sync must remain idempotent in production cache
+            writer.submit_day_results(
+                "2026-12-04",
+                source_name="SIMNOW_CTP_SETTLEMENT",
+                results={"TRADES": ("COMPLETE", official_trades, None)},
+            )
+        cached_page = read_account_days(
+            cache_path, account_key, from_day="2026-12-04", to_day="2026-12-04", section="trades"
+        )
+        cached_report = broker_report(cache_path, account_key, from_day="2026-12-04", to_day="2026-12-04")
+        if len(cached_page["records"]) != 2 or len(cached_report["trades"]) != 2:
+            raise AssertionError(
+                f"Duplicate production history sync polluted cache: page={len(cached_page['records'])}, "
+                f"report={len(cached_report['trades'])}"
+            )
+        # Revised official statement with fewer trades must replace prior day rows atomically
+        writer.submit_day_results(
+            "2026-12-04",
+            source_name="SIMNOW_CTP_SETTLEMENT",
+            results={"TRADES": ("COMPLETE", official_trades[:1], None)},
+        )
+        revised_report = broker_report(cache_path, account_key, from_day="2026-12-04", to_day="2026-12-04")
+        if [row["trade_id"] for row in revised_report["trades"]] != [official_trades[0]["trade_id"]]:
+            raise AssertionError(f"Revised official settlement did not replace cached day: {revised_report['trades']}")
+    finally:
+        writer.close()
+
+    # Cross-check reference ledger dedup
+    ledger, _ = load_ledger("standard_intraday_100w")
+    for _pass in range(2):
+        for t in day_trades:
             ledger.apply_trade(
                 trade_id=t["native_trade_id"],
                 symbol=t["contract_id"],
@@ -182,8 +229,13 @@ def _case_disconnect_reconnect_and_historical_dedup(work_dir: Path) -> dict[str,
                 trading_day=t["trading_day"],
             )
     if len(ledger.trade_records) != 2 or Decimal(ledger.realized_pnl) != Decimal("900.00"):
-        raise AssertionError(f"Duplicate historical sync polluted ledger: {ledger.trade_records}")
-    return {"reconnected": True, "idempotent_sync_trades": len(ledger.trade_records)}
+        raise AssertionError(f"Duplicate historical sync polluted reference ledger: {ledger.trade_records}")
+    return {
+        "reconnected": True,
+        "production_idempotent_trades": len(cached_report["trades"]),
+        "production_revised_trades": len(revised_report["trades"]),
+        "reference_ledger_trades": len(ledger.trade_records),
+    }
 
 
 def run(work_dir: Path) -> dict[str, object]:

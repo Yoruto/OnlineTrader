@@ -8,7 +8,9 @@ from decimal import Decimal
 from io import StringIO
 
 from PySide6.QtCore import QBuffer, QIODevice, Qt
-from PySide6.QtWidgets import QComboBox, QFileDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget,
+)
 
 from online_trader.desktop.reports import EquityChart
 from online_trader.desktop.workbench_ui.formatting import BEIJING, beijing
@@ -31,6 +33,7 @@ class EquityPanel:
         self._account_key: str | None = None
         self._balance_history: deque[ProjectionRecord] = deque(maxlen=8640)
         self._last_balance_slot: int | None = None
+        self._displayed_balances: list[ProjectionRecord] = []
 
     def build(
         self,
@@ -44,6 +47,7 @@ class EquityPanel:
         layout.addLayout(row(reports_button, button('导出日报', open_daily_report)))
         equity = group('权益曲线', layout, stretch=1)
         self.equity_panel = equity.parentWidget()
+        history_status.setWordWrap(False)
         equity.addLayout(
             row(
                 history_status,
@@ -55,21 +59,18 @@ class EquityPanel:
         self.equity_from = QComboBox()
         self.equity_to = QComboBox()
         self.equity_mode.currentIndexChanged.connect(self.render_equity_chart)
-        equity.addLayout(
-            row(
-                QLabel('曲线'),
-                self.equity_mode,
-                QLabel('起'),
-                self.equity_from,
-                QLabel('止'),
-                self.equity_to,
-                button('应用', self.render_equity_chart),
-            )
-        )
-        equity.addLayout(row(button('导出 PNG', self.export_equity_png), button('导出 CSV', self.export_equity_csv)))
-        self.equity = EquityChart()
-        self.equity.setMinimumHeight(160)
-        equity.addWidget(self.equity)
+        toolbar = QHBoxLayout()
+        toolbar.addLayout(row(
+            QLabel('曲线'), self.equity_mode,
+            QLabel('起'), self.equity_from,
+            QLabel('止'), self.equity_to,
+            button('应用', self.render_equity_chart),
+        ), 1)
+        toolbar.addWidget(button('导出 PNG', self.export_equity_png))
+        toolbar.addWidget(button('导出 CSV', self.export_equity_csv))
+        equity.addLayout(toolbar)
+        self.equity = EquityChart(show_dates=True)
+        equity.addWidget(self.equity, 1)
         self.equity_disabled = QLabel('权益曲线已关闭，可在「账户与设置 → 系统设置」开启。', objectName='workspaceNote')
         self.equity_disabled.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         layout.addWidget(self.equity_disabled, 1)
@@ -79,6 +80,7 @@ class EquityPanel:
         self._account_key = None
         self._last_balance_slot = None
         self._balance_history.clear()
+        self._displayed_balances.clear()
         self.equity.set_rows([])
 
     def set_visible(self, visible: bool) -> None:
@@ -100,8 +102,10 @@ class EquityPanel:
         value = native.get('balance')
         if value is None and account.get('funds_quality') in {'KNOWN', 'ESTIMATED'}:
             value = account.get('equity')
-        if value is not None and Decimal(value) <= 0:
-            value = None
+        if value is not None:
+            balance = Decimal(value)
+            if not balance.is_finite() or balance <= 0:
+                value = None
         self._balance_history.append({'trading_day': day, 'balance': value, 'observed_at_utc': now.isoformat()})
 
     def equity_rows(self) -> tuple[list[ProjectionRecord], set[str]]:
@@ -135,11 +139,19 @@ class EquityPanel:
         daily, days = self.equity_rows()
         view = self._get_view()
         current = current_trading_day(view) if view is not None else None
-        intraday = [item for item in self._balance_history if item['trading_day'] == current] if current in days else []
-        has_current_samples = any(item['balance'] is not None for item in intraday)
-        rows = [item for item in daily if not has_current_samples or item['trading_day'] != current]
-        if has_current_samples:
-            rows.extend(intraday)
+        rows = daily
+        if current in days:
+            latest = next(
+                (row for row in reversed(self._balance_history)
+                 if row['trading_day'] == current and row['balance'] is not None),
+                None,
+            )
+            if latest is not None:
+                settlement = next((row for row in daily if row['trading_day'] == current), {})
+                rows = [row for row in daily if row['trading_day'] != current]
+                rows.append(settlement | latest | {'source': 'LIVE_BALANCE'})
+                rows.sort(key=lambda row: row['trading_day'])
+        self._displayed_balances = rows
         if self.equity_mode.currentText() == '收益曲线':
             anchor = self.equity_anchor()
             if anchor is not None:
@@ -166,7 +178,7 @@ class EquityPanel:
             self._write_export(bytes(buffer.data()), path)
 
     def export_equity_csv(self) -> None:
-        daily, _ = self.equity_rows()
+        daily = self._displayed_balances
         if not daily:
             QMessageBox.information(self._parent, '导出每日权益', '当前筛选区间没有可导出的每日权益记录。')
             return
@@ -201,7 +213,7 @@ class EquityPanel:
                     cumulative,
                     period_ret,
                     observed_bj,
-                    '柜台记录',
+                    '盘中权益' if row.get('source') == 'LIVE_BALANCE' else '柜台记录',
                 )
             )
         self._write_export(stream.getvalue().encode('utf-8-sig'), path)

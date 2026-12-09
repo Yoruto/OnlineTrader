@@ -227,7 +227,6 @@ class WorkbenchLayout:
                 open_session=window.open_session,
                 load_catalog=self.load_manual_catalog,
             ),
-            scroll=True,
         )
 
         self.parameter_tab, self.parameter_sections = self.section('策略参数')

@@ -399,5 +399,211 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
             self.assertEqual(rep['daily'][0]['balance'], '200000')
 
 
+    def test_account_history_refresh_replaces_removed_trades_and_preserves_on_failure(self) -> None:
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+
+        from online_trader.desktop.workbench_ui.account_history import AccountHistoryPanel
+
+        app = QApplication.instance() or QApplication([])
+        day = '2026-12-04'
+        today = '2026-12-08'
+        account = 'SIM:SIMNOW:refresh-replace'
+        trade_a = {
+            'trading_day': day,
+            'contract_id': 'DCE.p2701',
+            'direction': 'BUY',
+            'offset': 'OPEN',
+            'trade_id': 'trade-A',
+            'quantity': 2,
+            'price': '8320',
+            'commission': 5.0,
+        }
+        trade_b = {
+            'trading_day': day,
+            'contract_id': 'DCE.p2701',
+            'direction': 'SELL',
+            'offset': 'CLOSE',
+            'trade_id': 'trade-B',
+            'quantity': 2,
+            'price': '8350',
+            'commission': 5.0,
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'account-history.db'
+            settings = QSettings(str(Path(tmp) / 'ui.ini'), QSettings.Format.IniFormat)
+            parent = QWidget()
+            queued: list[dict] = []
+            view = {
+                'account_key': account,
+                'kernel_boot_id': 'boot-1',
+                'markets': [{'fresh': True, 'trading_day': today}],
+            }
+            panel = AccountHistoryPanel(
+                parent,
+                settings=settings,
+                get_view=lambda: view,
+                get_account_key=lambda: account,
+                is_runtime=lambda: True,
+                is_closing=lambda: False,
+                enqueue=queued.append,
+                reconcile=lambda: None,
+                notify=lambda _msg: None,
+                on_updated=lambda: None,
+            )
+            panel.build_orders(QVBoxLayout())
+            panel.build_trades(QVBoxLayout())
+
+            def _drain_requests(*, limit: int = 200) -> None:
+                while queued:
+                    req = queued.pop(0)
+                    params = req['parameters']
+                    value = read_account_days(
+                        path,
+                        account,
+                        from_day=params['from_day'],
+                        to_day=params['to_day'],
+                        section=params['section'],
+                        cursor=params['cursor'],
+                        limit=limit,
+                    )
+                    panel.apply_account_history(
+                        {
+                            'request_id': req['request_id'],
+                            'section': req['section'],
+                            'history_generation': req['history_generation'],
+                            'history_binding': req['history_binding'],
+                            'value': value,
+                        }
+                    )
+
+            writer = BrokerHistoryWriter(path, account, 'TQ_SIMNOW')
+            try:
+                writer.submit_day_results(
+                    day,
+                    source_name='SIMNOW_CTP_SETTLEMENT',
+                    results={
+                        'TRADES': ('COMPLETE', [trade_a, trade_b], None),
+                        'FUNDS': ('COMPLETE', [{'trading_day': day, 'balance': '100000'}], None),
+                    },
+                )
+                panel.request_account_history(force=True)
+                _drain_requests(limit=1)  # Exercise multi-page staging & commit
+                app.processEvents()
+                self.assertEqual(
+                    {row['trade_id'] for row in panel.standalone_report_data()['trades']},
+                    {'trade-A', 'trade-B'},
+                )
+                self.assertEqual(panel.account_history_trades.rowCount(), 2)
+
+                # Revised settlement removes trade-B; refresh must atomically replace prior view
+                writer.submit_day_results(
+                    day,
+                    source_name='SIMNOW_CTP_SETTLEMENT',
+                    results={
+                        'TRADES': ('COMPLETE', [trade_a], None),
+                        'FUNDS': ('COMPLETE', [{'trading_day': day, 'balance': '100000'}], None),
+                    },
+                )
+                panel.request_account_history(force=True)
+                _drain_requests(limit=1)
+                app.processEvents()
+                panel_ids = [row['trade_id'] for row in panel.standalone_report_data()['trades']]
+                cache_ids = [
+                    row['trade_id']
+                    for row in load_standalone_report_from_cache(path, account, from_day=day, to_day=day)['trades']
+                ]
+                self.assertEqual(panel_ids, ['trade-A'])
+                self.assertEqual(cache_ids, ['trade-A'])
+                self.assertEqual(panel.account_history_trades.rowCount(), 1)
+
+                # Mid-pagination failure (page 1 succeeds, page 2 fails) must drop staged page 1
+                # and preserve the last committed complete view (['trade-A']) without pollution.
+                trade_c = dict(trade_b, trade_id='trade-C')
+                writer.submit_day_results(
+                    day,
+                    source_name='SIMNOW_CTP_SETTLEMENT',
+                    results={
+                        'TRADES': ('COMPLETE', [trade_a, trade_c], None),
+                        'FUNDS': ('COMPLETE', [{'trading_day': day, 'balance': '100000'}], None),
+                    },
+                )
+                panel.request_account_history(force=True)
+                page1_req = next(req for req in queued if req['section'] == 'trades')
+                queued.clear()
+                page1_val = read_account_days(
+                    path,
+                    account,
+                    from_day=page1_req['parameters']['from_day'],
+                    to_day=page1_req['parameters']['to_day'],
+                    section='trades',
+                    cursor=None,
+                    limit=1,
+                )
+                self.assertIsNotNone(page1_val['next_cursor'])
+                panel.apply_account_history(
+                    {
+                        'request_id': page1_req['request_id'],
+                        'section': 'trades',
+                        'history_generation': page1_req['history_generation'],
+                        'history_binding': page1_req['history_binding'],
+                        'value': page1_val,
+                    }
+                )
+                page2_req = next(req for req in queued if req['section'] == 'trades')
+                queued.clear()
+                panel.fail_account_history(
+                    {
+                        'request_id': page2_req['request_id'],
+                        'section': 'trades',
+                        'history_generation': page2_req['history_generation'],
+                        'history_binding': page2_req['history_binding'],
+                        'code': 'E_STORAGE',
+                    }
+                )
+                self.assertEqual(panel.account_history_error, 'E_STORAGE')
+                self.assertNotIn('trades', panel._staged_history_records)
+                self.assertEqual([row['trade_id'] for row in panel.standalone_report_data()['trades']], ['trade-A'])
+            finally:
+                panel.reset()
+                writer.close()
+
+    def test_e2e_runner_persists_missing_evidence_report_json(self) -> None:
+        import json
+        from types import SimpleNamespace
+        from unittest import mock
+        from qa.scenarios.fullmarket.common import make_domain_report
+        from qa.test_runner import _execute_e2e_scenarios
+
+        fake_report = make_domain_report(
+            '00_SYNTHETIC',
+            [
+                {
+                    'case_id': 'S-01',
+                    'domain': '00_SYNTHETIC',
+                    'title': 'ok',
+                    'priority': 'P0',
+                    'status': 'PASS',
+                    'detail': {'v': 1},
+                }
+            ],
+        )
+        fake_module = SimpleNamespace(run=lambda _work_dir: fake_report)
+        with tempfile.TemporaryDirectory() as tmp:
+            e2e_work = Path(tmp) / 'e2e'
+            with (
+                mock.patch('qa.e2e.runner._load_scenario_module', return_value=fake_module),
+                mock.patch('qa.e2e.assert_offline_qa_environment', return_value=None),
+            ):
+                results = _execute_e2e_scenarios(('fullmarket/domain_00_synthetic.py',), e2e_work)
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]['status'], 'PASS')
+            report_file = Path(results[0]['report_path'])
+            self.assertTrue(report_file.is_file())
+            written = json.loads(report_file.read_text(encoding='utf-8'))
+            self.assertEqual(written['scenario'], 'FULLMARKET-00_SYNTHETIC')
+            self.assertEqual(written['cases'][0]['case_id'], 'S-01')
+
 if __name__ == '__main__':
     unittest.main()

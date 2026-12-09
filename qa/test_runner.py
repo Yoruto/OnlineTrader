@@ -344,6 +344,10 @@ def _execute_e2e_scenarios(rel_paths: tuple[str, ...], e2e_work: Path) -> list[d
         try:
             module = _load_scenario_module(path)
             report = module.run(work_dir)
+            evidence_report = work_dir / "evidence" / "report.json"
+            if not evidence_report.is_file():
+                evidence_report.parent.mkdir(parents=True, exist_ok=True)
+                evidence_report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             status = "PASS" if report.get("status") == "PASS" else "FAIL"
             detail = "" if status == "PASS" else json.dumps(report.get("failure"), ensure_ascii=False)
             results.append({
@@ -351,7 +355,7 @@ def _execute_e2e_scenarios(rel_paths: tuple[str, ...], e2e_work: Path) -> list[d
                 "scenario": report.get("scenario"),
                 "status": status,
                 "rounds_recorded": report.get("rounds_recorded", 0),
-                "report_path": str(work_dir / "evidence" / "report.json"),
+                "report_path": str(evidence_report),
                 "detail": detail,
             })
         except Exception:

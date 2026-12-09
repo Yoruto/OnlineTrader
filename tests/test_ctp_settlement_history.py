@@ -142,6 +142,25 @@ class CtpSettlementParserTests(unittest.TestCase):
         for item in positions:
             canonical_bytes(item)
 
+    def test_funds_section_header_with_numeric_account_id_is_parsed(self) -> None:
+        statement = SAMPLE_CFMMC_STATEMENT.replace(
+            '资金状况  币种：人民币  Account Summary  Currency：CNY',
+            '        资金状况   资金账号：219850  币种：人民币  Account Summary AccountID：219850 Currency：CNY',
+        )
+        parsed = parse_ctp_settlement_statement(
+            statement,
+            expected_day='2026-04-01',
+            expected_user_id='219850',
+        )
+        funds = parsed['funds']
+        self.assertIsNotNone(funds)
+        assert funds is not None
+        self.assertEqual(funds['pre_balance'], '1000000')
+        self.assertEqual(funds['balance'], '1050370')
+        self.assertEqual(funds['available'], '1035370')
+        self.assertEqual(funds['close_profit'], '300')
+        self.assertEqual(funds['commission'], '50')
+
     def test_aggregates_positions_detail_when_summary_absent(self) -> None:
         parsed = parse_ctp_settlement_statement(
             SAMPLE_DETAIL_ONLY_STATEMENT,

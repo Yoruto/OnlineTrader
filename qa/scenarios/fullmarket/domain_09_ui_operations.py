@@ -123,17 +123,35 @@ def _case_real_qt_workbench_trade_and_warning_closure(work_dir: Path) -> dict[st
             if int(ui_held.get("view_owned_quantity") or 0) != 5:
                 raise AssertionError(f"Expected UI owned_quantity=5, got {ui_held}")
 
-            # 4. Inject feed stall warning -> verify UI surfaces stall/warning -> fresh quote clears warning -> manual close via UI button
+            # 4. Inject feed stall warning -> verify UI surfaces stall/warning -> fresh quote clears same warning -> manual close via UI button
+            before_blocks = list(ui_held.get("blocks_rows") or [])
+
+            def _stall_signals(state: dict[str, Any]) -> tuple[list[str], list[Any]]:
+                toolbar_hits = [
+                    t for t in (state.get("toolbar_status") or [])
+                    if "滞后" in t or "待核对" in t
+                ]
+                new_blocks = [row for row in (state.get("blocks_rows") or []) if row not in before_blocks]
+                return toolbar_hits, new_blocks
+
             push_round(f"{DAY}T01:10:12Z", None, None, drop_tick=True)
             gui.refresh()
-            gui.wait_until(
-                lambda s: any("滞后" in t or "待核对" in t for t in (s.get("toolbar_status") or [])) or bool(s.get("blocks_rows")),
+            ui_warned = gui.wait_until(
+                lambda s: bool(_stall_signals(s)[0] or _stall_signals(s)[1]),
                 timeout=8.0,
             )
-            # Recover feed & close via real UI 'close' button
+            warned_toolbar, warned_blocks = _stall_signals(ui_warned)
+            # Recover feed & assert the same stall warning clears before manual close via real UI 'close' button
             push_round(f"{DAY}T01:10:14Z", "1061", "1054")
             gui.refresh()
-            gui.wait_until(lambda s: len(s.get("cycles_rows") or []) == 1, timeout=8.0)
+            gui.wait_until(
+                lambda s: (
+                    len(s.get("cycles_rows") or []) == 1
+                    and not _stall_signals(s)[0]
+                    and not _stall_signals(s)[1]
+                ),
+                timeout=8.0,
+            )
             gui.select_row("cycles", 0)
             gui.click_button("close", dialog_int=5)
             oracle.set_target_expectation("DCE.p2701", direction="LONG", quantity=5, exit_target=0)
@@ -155,7 +173,13 @@ def _case_real_qt_workbench_trade_and_warning_closure(work_dir: Path) -> dict[st
             expected_seq += 1
             oracle.set_authority_expectation("DISARMED")
             gui.close(force=True)
-        return {"markets_count": len(ui0.get("markets_rows") or []), "trades_displayed": 3, "warning_closure_verified": True}
+        return {
+            "markets_count": len(ui0.get("markets_rows") or []),
+            "trades_displayed": 3,
+            "warned_toolbar": warned_toolbar,
+            "warned_blocks_count": len(warned_blocks),
+            "warning_closure_verified": True,
+        }
 
 
 def run(work_dir: Path) -> dict[str, object]:
