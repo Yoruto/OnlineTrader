@@ -108,6 +108,57 @@ class TqKqSnapshotTradingDayTests(unittest.TestCase):
         api.get_trade.assert_called_once_with(account=port.account)
         api.get_order.assert_called_once_with(account=port.account)
 
+    def test_restart_calendar_with_only_current_day_does_not_leak_old_active_order_into_report(self):
+        contract = 'SHFE.rb2701'
+        target = '2026-12-08'
+        sessions = [
+            {'session_id': name, 'trading_day': target, 'open_utc': start, 'close_utc': close,
+             'is_opening_session': True, 'force_close_at_end': False}
+            for name, start, close in [
+                ('night', '2026-12-07T13:00:00Z', '2026-12-07T15:00:00Z'),
+                ('day', '2026-12-08T01:00:00Z', '2026-12-08T07:00:00Z'),
+            ]
+        ]
+        calendar = TradingCalendar.from_record({
+            'schema_version': 'TRADING_CALENDAR/1', 'calendar_id': 'restart-current-day-only',
+            'calendar_version': '1', 'complete': True, 'coverage_from_utc': '2026-12-07T12:55:00Z',
+            'coverage_to_utc': '2026-12-08T07:00:01Z',
+            'contracts': [{'contract_id': contract, 'sessions': sessions}],
+        })
+
+        def stamp(local):
+            return int(datetime.fromisoformat(local + '+08:00').timestamp()) * 1_000_000_000
+
+        def order(local):
+            return SimpleNamespace(
+                exchange_id='SHFE', instrument_id='rb2701', direction='BUY', offset='OPEN',
+                volume_orign=1, volume_left=1, limit_price=3500.0, status='ALIVE',
+                trading_day=None, insert_date_time=stamp(local),
+            )
+
+        api = Mock()
+        api.get_position.return_value = {}
+        api.get_account.return_value = SimpleNamespace(balance=100000.0)
+        api.get_trade.return_value = {}
+        api.get_order.return_value = {
+            'old-day': order('2026-12-04T10:00:00'), 'night': order('2026-12-07T21:01:00'),
+        }
+        port = object.__new__(TqKqDsvPort)
+        port.api, port.account, port.calendar = api, object(), calendar
+        port.gateway_identity, port.source_epoch = 'offline', 1
+        port.grant = SimpleNamespace(account_key='offline', value={
+            'trading_day': target, 'contracts': [contract],
+        }, permits_day=lambda day: day == target)
+        port.complete = lambda: True
+
+        snapshot = port.snapshot(now=datetime.fromisoformat('2026-12-08T02:00:00+00:00'))
+        report = build_standalone_report(
+            account_key='offline', live_snapshot=snapshot, from_day=target, to_day=target,
+        )
+        report_order_ids = {item['order_id'] for item in report['orders']}
+        self.assertNotIn('old-day', report_order_ids)
+        self.assertIn('night', report_order_ids)
+
     def test_cross_day_alive_orders_preserve_origin_day_and_do_not_leak_into_new_day_report(self):
         contract = 'SHFE.rb2701'
         target = '2026-12-08'

@@ -23,6 +23,7 @@ from online_trader.configuration.files import publish_new_bytes
 from online_trader.contracts.codec import strict_loads
 from online_trader.domain.values import decimal_text, decimal_value, identifier
 from online_trader.errors import TraderError
+from online_trader.gateway.native_days import ATTRIBUTION_CONFIRMED_OTHER_DAY, classify_trading_day_attribution
 from online_trader.runtime.xlsx import tabular_workbook
 from online_trader.runtime.account_cache import SCHEMA as HISTORY_SCHEMA
 from online_trader.runtime.account_cache import _historical_trade_payload, _trade_commission_column
@@ -571,6 +572,18 @@ def _aggregate_by_contract(trades: Sequence[Mapping]) -> list[dict]:
     return result
 
 
+def _confirmed_other_day(live_snapshot: Mapping, item: Mapping, snap_day: str) -> bool:
+    """True only when the order timestamp is confirmed outside the snapshot trading day."""
+    sessions = (live_snapshot.get('calendar_sessions') or {}).get(str(item.get('contract_id') or ''))
+    if not sessions or item.get('source_time_ns') is None:
+        return False
+    attribution, _reason = classify_trading_day_attribution(
+        None, str(item.get('contract_id') or ''), target_trading_day=snap_day,
+        source_time_ns=item.get('source_time_ns'), session_windows=list(sessions),
+    )
+    return attribution == ATTRIBUTION_CONFIRMED_OTHER_DAY
+
+
 def build_standalone_report(
     account_key: str,
     *,
@@ -785,7 +798,11 @@ def build_standalone_report(
         for item in live_snapshot.get('orders') or ():
             if not isinstance(item, Mapping):
                 continue
-            day = item.get('trading_day') or snap_day
+            day = item.get('trading_day')
+            if not day:
+                if snap_day and _confirmed_other_day(live_snapshot, item, snap_day):
+                    continue
+                day = snap_day
             if not _inside_range(day, from_day, to_day) or day in historical_order_days:
                 continue
             live_order_days.add(day)

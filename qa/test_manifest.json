@@ -675,7 +675,8 @@
         "StandaloneCalendarRolloverTests.test_2_sdk_calendar_generic_exception_does_not_crash_and_emits_rate_limited_diag",
         "StandaloneCalendarRolloverTests.test_3_failed_rollover_then_subsequent_success_recovers_without_auto_arming",
         "StandaloneCalendarRolloverTests.test_4_day_rollover_preserves_open_position_and_reconciles_unfilled_order",
-        "StandaloneCalendarRolloverTests.test_5_sqlite_failure_during_rollover_propagates_fail_stop_and_blocks_trading"
+        "StandaloneCalendarRolloverTests.test_5_sqlite_failure_during_rollover_propagates_fail_stop_and_blocks_trading",
+        "StandaloneCalendarRolloverTests.test_5b_post_cutoff_off_session_rollover_runs_step_and_rejects_pre_cutoff"
       ],
       "case_overrides": {}
     },
@@ -3115,6 +3116,8 @@
       "requirements": [],
       "timeout_seconds": 30,
       "cases": [
+        "TqKqSnapshotTradingDayTests.test_cross_day_alive_orders_preserve_origin_day_and_do_not_leak_into_new_day_report",
+        "TqKqSnapshotTradingDayTests.test_restart_calendar_with_only_current_day_does_not_leak_old_active_order_into_report",
         "TqKqSnapshotTradingDayTests.test_snapshot_keeps_current_and_uncertain_records_and_reads_once",
         "TqKqSnapshotTradingDayTests.test_timestamp_fallback_covers_five_minute_opening_auctions"
       ],

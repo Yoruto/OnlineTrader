@@ -813,7 +813,6 @@ class AccountHistoryPanel:
         if start != '全部' and end != '全部' and start > end:
             QMessageBox.warning(self._parent, title, '起始交易日不能晚于结束交易日，请调整筛选区间。')
             return
-        self.request_live_account_snapshot()
         from_day = None if start == '全部' else start
         to_day = None if end == '全部' else end
         report = self.standalone_report_data(from_day, to_day)
@@ -866,7 +865,6 @@ class AccountHistoryPanel:
     def export_standalone_daily_report_dialog(self) -> None:
         from online_trader.runtime.export import _validate_day, export_standalone_daily_report
 
-        self.request_live_account_snapshot()
         report = self.standalone_report_data(None, None)
         days = sorted(report.get('days', []), reverse=True)
         view = self._get_view()

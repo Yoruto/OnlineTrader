@@ -405,8 +405,6 @@ class StandaloneReportsWindow(QMainWindow):
     def export_daily(self):
         if self._report is None or self._worker is not None or self._closing:
             return
-        if self._refresh_live is not None:
-            self._refresh_live()
         full_report = self._report_provider(None, None)
         days = sorted(full_report.get("days", []), reverse=True)
         if days:
