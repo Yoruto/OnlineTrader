@@ -26,6 +26,7 @@
 | `SimAll` | 全部无头 Fake 行情/持仓仿真（17 个场景） | 涵盖 `TradingE2E`、时钟/恢复、`FaultE2E`、`timeline_001`、`StatefulE2E` |
 | `ReleaseGate` | `FullOffline` 单测 + 独立子进程运行 20 个去重 E2E 场景（`SimAll` 17 + `params_001` + `desktop_001` + `desktop_002`） | 离线全量门禁，不打包、不连真实账户 |
 | `LivePreflight` | 默认 fail-closed 返回 `NOT_RUN` | 仅显式传 `--authorize-live` / `-AuthorizeLive` 时对 4 个在线核对脚本做静态 AST 语法检查，不连柜台 |
+| `FullMarket10D` | 业务领域场景及同一模拟账户上的十日录盘连续性 | 独立于 `ReleaseGate` 的候选检查。实际覆盖见[客户闭环验收映射](../qa/scenarios/fullmarket/README.md#客户闭环改造) |
 
 支持 `--list-only` / `-ListOnly`、`--show-ids` / `-ShowIds`、`--base-ref` / `-BaseRef` 与 `--authorize-live` / `-AuthorizeLive` 参数。完整源码回归命令（需授权）：
 
@@ -68,6 +69,8 @@ $env:PYTHONPATH = 'src'
 ---
 
 ## 5. 独立验收与报告规范
+
+- [业务缺陷检出审计](../qa/mutation/README.md)复用现有离线 Profile。先验同一候选基线，后在隔离副本注入业务变体。独立核对检出和漏检后计算检出率，单列环境问题和无效变体。
 
 - 根据 [dev53 在线全量验收方案](plans/dev53-online-full-acceptance.md)，使用 [独立在线验收入口](../qa/online/README.md)计划实际 Workbench 与获准模拟柜台验收、登记独立证据并生成覆盖报告。在线连接、报撤单、故障及制品操作须符合本次授权。
 
