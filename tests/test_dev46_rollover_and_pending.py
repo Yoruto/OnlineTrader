@@ -31,6 +31,7 @@ from online_trader.dsv_runtime.standalone_projection import workbench_view
 from online_trader.dsv_storage.journal import Journal
 from online_trader.errors import TraderError
 from online_trader.runtime.control_server import ControlServer
+from online_trader.runtime.instance import AccountLock
 from online_trader.online_scope import DsvSimulationGrant
 from online_trader.runtime.owner_tick import classify_owner_tick_error
 from online_trader.runtime.startup_metadata import SDK_VERSION, build_metadata
@@ -346,6 +347,117 @@ class StandaloneCalendarRolloverTests(unittest.TestCase):
         self.assertEqual(adapter.grant.content_hash, old_grant_hash)
         with self.assertRaises(TraderError):
             session.snapshot()
+
+    def test_5b_post_cutoff_off_session_rollover_runs_step_and_rejects_pre_cutoff(self):
+        """20:00 off-session rollover passes _frame()/step() without E_DSV_SDK_SCOPE; pre-20:00 still rejects."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        profile = _profile()
+        ledger, calendar, grant = _make_day1_scope(Path(tmp.name), profile)
+        quote = _quote(CONTRACT)
+        account_obj = object()
+        account_metrics = SimpleNamespace(
+            balance=100000.0,
+            available=100000.0,
+            margin=0.0,
+            frozen_margin=0.0,
+            risk_ratio=0.0,
+        )
+        fake_api = SimpleNamespace(
+            get_quote=lambda code: quote,
+            get_kline_serial=lambda code, duration_seconds, data_length=500: SimpleNamespace(
+                iloc=[],
+                __len__=lambda self: 0,
+            ),
+            get_account=lambda account=None: account_metrics,
+            get_position=lambda code=None, account=None: {} if code is None else SimpleNamespace(
+                pos_long=0, pos_short=0, pos_long_today=0, pos_long_his=0, pos_short_today=0, pos_short_his=0,
+            ),
+            get_order=lambda account=None: {},
+            get_trade=lambda account=None: {},
+            get_trading_calendar=_calendar_rows,
+            wait_update=lambda deadline=None: True,
+        )
+
+        class _StepConnection:
+            def __init__(self):
+                self.api = fake_api
+                self.account = account_obj
+                self.grant = grant
+                self.calendar = calendar
+                self.broker_connected = True
+                self.read_only = False
+                self.source_epoch = 1
+                self.updated = []
+
+            def complete(self):
+                return True
+
+            def poll_updates(self, _seconds=0.1):
+                return True
+
+            def update_scope(self, new_grant, new_calendar):
+                self.grant = new_grant
+                self.calendar = new_calendar
+                self.updated.append((new_grant.content_hash, new_calendar.content_hash))
+
+        class _FixedClock:
+            def __init__(self, sample: ClockSample):
+                self.sample = sample
+
+            def capture(self):
+                return self.sample
+
+            def capture_live(self):
+                return self.sample
+
+        clock = _FixedClock(
+            ClockSample('2026-11-12T12:00:05Z', '1000000000', clock_epoch='0123456789abcdef0123456789abcdef')
+        )
+        connection = _StepConnection()
+        adapter = DsvSdkAdapter(
+            fake_api,
+            account_obj,
+            account_key=ACCOUNT,
+            profile=profile,
+            calendar=calendar,
+            sdk_version=SDK_VERSION,
+            clock=clock,
+            _connection=connection,
+        )
+        account_lock = AccountLock(ACCOUNT)
+        self.addCleanup(account_lock.close)
+        session = DsvSession(
+            ledger,
+            account_key=ACCOUNT,
+            provider='TQKQ',
+            trading_day=DAY1,
+            profile=profile,
+            port=adapter,
+            _execution_lock=account_lock,
+        )
+        self.addCleanup(session.close)
+        session._state['running'] = True
+        session._state['synchronized'] = True
+
+        # 20:00:05 Beijing (12:00:05 UTC): off-session (before 21:00 night open), step() refreshes & rolls to DAY2.
+        adapter.step(
+            session,
+            trading_day=lambda cur, now: resolve_active_trading_day(adapter.calendar, adapter.contracts, cur, now),
+            complete=True,
+        )
+        snap = session.snapshot()
+        self.assertEqual(snap['trading_day'], DAY2)
+        self.assertTrue(snap['synchronized'])
+        self.assertFalse(snap['running'])
+        self.assertEqual(len(connection.updated), 1)
+
+        # Before 20:00 (19:59:55 Beijing = 11:59:55 UTC): off-session jump from DAY1 -> DAY2 is still rejected.
+        pre_cutoff_state = snap | {'trading_day': DAY1}
+        pre_cutoff_sample = ClockSample('2026-11-12T11:59:55Z', '900000000')
+        with self.assertRaises(TraderError) as caught:
+            adapter._frame(pre_cutoff_state, pre_cutoff_sample, DAY2)
+        self.assertEqual(caught.exception.code, 'E_DSV_SDK_SCOPE')
 
 
 class _CommandsStub:
