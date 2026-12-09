@@ -578,7 +578,6 @@ class AccountHistoryPanel:
             and same_binding
             and (self.account_history_coverage or self.account_history_error)
         ):
-            self._enqueue_live_account_snapshot()
             return
         old_account = self.account_history_binding[0] if self.account_history_binding else None
         self.account_history_binding = binding
@@ -624,12 +623,18 @@ class AccountHistoryPanel:
             pass
 
     def apply_live_account_snapshot(self, response: ProjectionRecord) -> None:
-        if not self._accepts_response(response):
+        binding = self.account_history_binding
+        if (
+            binding is None
+            or response.get('history_generation') != self.account_history_generation
+            or tuple(response.get('history_binding') or ()) != binding
+            or binding != self._view_binding()
+        ):
             return
         value = response.get('value')
         if (
             not isinstance(value, dict)
-            or value.get('account_key') != self.account_history_binding[0]
+            or value.get('account_key') != binding[0]
             or value.get('status') != 'READY'
         ):
             return
@@ -916,6 +921,13 @@ class AccountHistoryPanel:
         from online_trader.runtime.export import _validate_day, export_standalone_daily_report
 
         self.ensure_account_history()
+        if (
+            self._is_runtime()
+            and not self._is_closing()
+            and self.account_history_binding is not None
+            and not self.account_history_pending
+        ):
+            self._enqueue_live_account_snapshot()
         report = self.standalone_report_data(None, None)
         days = sorted(report.get('days', []), reverse=True)
         view = self._get_view()
@@ -938,6 +950,7 @@ class AccountHistoryPanel:
         target, _ = QFileDialog.getSaveFileName(self._parent, '保存日报', f'日报_{day}.xlsx', 'Excel (*.xlsx)')
         if not target:
             return
+        report = self.standalone_report_data(None, None)
 
         def _daily_task():
             return export_standalone_daily_report(report, target, day, allow_empty=True, overwrite=True)
