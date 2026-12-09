@@ -249,13 +249,6 @@ class TqKqDsvPort(TqKqPort):
                                and len(days)==1 and self.grant.permits_day(value['trading_day']))
         value['trading_day_source']='BOUND_EXPLICIT_CALENDAR_AT_VERIFIED_REFERENCE'
         target_day = value['trading_day']
-        calendar_sessions = {}
-        for code in self.grant.value['contracts']:
-            try:
-                calendar_sessions[code] = list(self.calendar.contract_sessions(code) or ())
-            except TraderError:
-                calendar_sessions[code] = []
-        value['calendar_sessions'] = calendar_sessions
         if getattr(self, '_attribution_warning_day', None) != target_day:
             self._attribution_warning_day = target_day
             self._attribution_warnings = set()
@@ -347,9 +340,13 @@ class TqKqDsvPort(TqKqPort):
                     resolved_day = TqKqDsvPort._infer_order_trading_day(calendar, code, stamp)
                 if resolved_day is not None and (fact.get('status') != 'FINISHED' or not target_day or resolved_day == target_day):
                     fact['trading_day'] = resolved_day
-                elif resolved_day is None and stamp not in (None, 0, '', '0'):
-                    # Export-only evidence: lets reports exclude orders confirmed to belong to another day.
-                    fact['source_time_ns'] = str(stamp)
+                elif resolved_day is None and fact.get('status') != 'FINISHED' and target_day:
+                    # Gateway owns the calendar: publish the verdict so reports need no second day judgement.
+                    verdict, _reason = classify_trading_day_attribution(
+                        calendar, code, target_trading_day=target_day, source_time_ns=stamp,
+                    )
+                    if verdict == ATTRIBUTION_CONFIRMED_OTHER_DAY:
+                        fact['other_trading_day'] = True
             retained.append(fact)
         return retained, warnings
 
