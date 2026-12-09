@@ -89,7 +89,14 @@ from online_trader.gateway.native_days import (
 )
 from online_trader.gateway.tqkq import number
 from online_trader.online_scope import DsvSimulationGrant
-from online_trader.runtime.startup_metadata import SDK_VERSION, _calendar_dates, _get, _periods, _utc
+from online_trader.runtime.startup_metadata import (
+    SDK_VERSION,
+    _calendar_dates,
+    _get,
+    _periods,
+    _utc,
+    day_rollover_cutoff,
+)
 from online_trader.scheduling.calendar import TradingCalendar
 from online_trader.scheduling.clock import (
     ClockContinuity, ClockSample, NS_PER_SECOND, SystemClock, TIME_SEMANTICS, quote_age_quality, quote_timestamp, sdk_deadline,
@@ -797,13 +804,34 @@ class DsvSdkAdapter(SdkReconciliationMixin):
                 self.dispatch_market[code] = cur
         self.pump_auxiliary_market_feed()
 
+    @staticmethod
+    def _post_cutoff_rollover_ready(current_day, next_day, sample, windows):
+        if not current_day or not windows or any(not window.get('complete') for window in windows.values()):
+            return False
+        try:
+            cutoff = day_rollover_cutoff(date.fromisoformat(current_day))
+        except ValueError:
+            return False
+        if sample.utc < cutoff:
+            return False
+        upcoming_days = {
+            window['next_session'].get('trading_day')
+            for window in windows.values()
+            if window.get('next_session') and window['next_session'].get('trading_day')
+        }
+        return upcoming_days == {next_day}
+
     def _frame(self, state, sample, day, *, day_held=False):
         if day not in self.trading_days or day < state['trading_day']:
             raise TraderError('E_DSV_SDK_SCOPE', 'Cabinet day is outside of the selected calendar')
         windows = {code: _phase_query(self.calendar, code, sample.now_utc) for code in self.contracts}
         active = [window for window in windows.values() if window['is_trading']]
-        if day != state['trading_day'] and (not active or any(window['trading_day'] != day for window in active)):
-            raise TraderError('E_DSV_SDK_SCOPE', 'A cabinet-day change requires matching active calendar sessions')
+        if day != state['trading_day']:
+            if active:
+                if any(window['trading_day'] != day for window in active):
+                    raise TraderError('E_DSV_SDK_SCOPE', 'A cabinet-day change requires matching active calendar sessions')
+            elif not self._post_cutoff_rollover_ready(state['trading_day'], day, sample, windows):
+                raise TraderError('E_DSV_SDK_SCOPE', 'A cabinet-day change requires matching active calendar sessions')
         active_day_mismatch = bool(active and any(window['trading_day'] != day for window in active))
         effective_day_held = bool(day_held or active_day_mismatch)
         bindings = {self.order_id(child): order for child, order in state['orders'].items()}

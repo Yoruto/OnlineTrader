@@ -1,6 +1,6 @@
 """Finite DSV TqKq adapter; inherits native binding/callbacks, never a matcher."""
 import asyncio
-from datetime import datetime,timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import logging
 import time
@@ -278,6 +278,38 @@ class TqKqDsvPort(TqKqPort):
         return text
 
     @staticmethod
+    def _valid_iso_day(raw_day: str | None) -> str | None:
+        if not isinstance(raw_day, str) or len(raw_day) != 10:
+            return None
+        try:
+            parsed = date.fromisoformat(raw_day)
+        except ValueError:
+            return None
+        return raw_day if parsed.isoformat() == raw_day else None
+
+    @staticmethod
+    def _infer_order_trading_day(calendar, contract_id: str, stamp: object) -> str | None:
+        if calendar is None or not contract_id or stamp is None or type(stamp) is bool:
+            return None
+        raw = str(stamp).strip() if isinstance(stamp, (int, str)) else ''
+        if not raw.isdigit():
+            return None
+        ns_val = int(raw)
+        if not 0 < ns_val <= 9_223_372_036_854_775_807:
+            return None
+        seconds, nanos = divmod(ns_val, 1_000_000_000)
+        at_utc = (
+            datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=seconds, microseconds=nanos // 1000)
+        ).isoformat().replace('+00:00', 'Z')
+        try:
+            window = calendar.query(contract_id, at_utc)
+        except TraderError:
+            return None
+        if not window.get('complete') or not window.get('is_trading'):
+            return None
+        return TqKqDsvPort._valid_iso_day(window.get('trading_day'))
+
+    @staticmethod
     def _filter_snapshot_for_trading_day(
         rows: list[dict], calendar, target_day: str | None, id_field: str,
     ) -> tuple[list[dict], list[tuple[str, str, str, str]]]:
@@ -289,8 +321,8 @@ class TqKqDsvPort(TqKqPort):
             stamp = fact.pop('insert_date_time', None)
             if id_field == 'trade_id':
                 stamp = fact.get('source_time_ns')
+            code = str(fact.get('contract_id') or '')
             if target_day and (id_field == 'trade_id' or fact.get('status') == 'FINISHED'):
-                code = str(fact.get('contract_id') or '')
                 attribution, reason = classify_trading_day_attribution(
                     calendar, code, target_trading_day=target_day, source_time_ns=stamp, item_trading_day=item_day,
                 )
@@ -302,6 +334,12 @@ class TqKqDsvPort(TqKqPort):
                                                         else 'insert_date_time', stamp),
                     ) if not field_value or field_value in {'0', 'None'}) or '-'
                     warnings.append((str(fact.get(id_field)), code, reason, missing))
+            if id_field == 'order_id':
+                resolved_day = TqKqDsvPort._valid_iso_day(item_day)
+                if resolved_day is None and fact.get('status') != 'FINISHED':
+                    resolved_day = TqKqDsvPort._infer_order_trading_day(calendar, code, stamp)
+                if resolved_day is not None and (fact.get('status') != 'FINISHED' or not target_day or resolved_day == target_day):
+                    fact['trading_day'] = resolved_day
             retained.append(fact)
         return retained, warnings
 
