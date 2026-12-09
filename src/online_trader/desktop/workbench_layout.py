@@ -1751,8 +1751,6 @@ class WorkbenchLayout:
                 connection_text=self.window.connection_detail.text(),
                 account_label=self.toolbar_account.text(),
             )
-        if dirty('trades'):
-            self.account_history.record_session_trades(view)
         if dirty('base', 'account_metrics', 'connection'):
             self.equity_display.record_balance(account, view)
             if defer_hidden and not self._is_page_active(self.reports_tab):
