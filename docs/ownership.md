@@ -77,14 +77,15 @@ actual = MANUAL（本机人工份额） + OWNED（策略周期持有份额） + 
 - **不得依赖行情 tick 的 `TradingDay` / `ActionDay` 字段判断交易日**：各交易所夜盘填法不一致（SHFE/INE 的 `TradingDay` 为下一交易日、`ActionDay` 为自然日；DCE/GFEX 两者均为下一交易日；CZCE 两者均为自然日）。
 - 人工来源记录、日内计数与 `ManualOrderOrigins` 的 key 一律使用同一个权威交易日；严禁用本机自然日期推算。
 
-### 4.2 月停（`stop_days` / `month_stop`）重启恢复
+### 4.2 月停（`stop_days` / `month_stop`）的重启边界
 
-`stop_days` / `month_stop` 仅存在于进程内存。每次 boot 创建 Owner 时，由 `dsv_runtime/month_stop_history.py` **尽力恢复**（只读、不阻塞、不写库）：
+月停状态只在当前 Runtime boot 会话内有效：
 
-- 数据源：本机 `account-history.db` 中 T-1 及以前的官方结算单成交（非交易权威，仅 SimNow 通道同步；TQKQ 通道通常不可用）。
-- 口径为**近似值**：某合约某日若已平仓（买卖手数相等），以"平均每手已实现亏损点数 ≥ `stop_offset × max_net_loss_stops`"计为一个停损日；不含滑点与回撤，且无法剔除人工成交，与 DSV 的 `net_loss` 可能存在偏差。
-- 保守原则：未平仓、数据异常、同步状态非 `COMPLETE` / `COMPLETE_EMPTY` 的日期**一律不计为停损日**，且仍保留在日历中打断连续天数；缓存缺失或读取失败时不恢复（Journal 记录 `MONTH_STOP_HISTORY_NOT_RESTORED`）。恢复只可能漏判月停，不会凭空制造月停，更不会阻塞交易。
-- 恢复成功记录 `MONTH_STOP_HISTORY_RESTORED`。当日（含今日）统计不在此恢复，由当日启动推算负责。
+- 同一 Runtime boot 内，`business_statistics.reduce_stops()` 是日停和月停的唯一 reducer；交易日换日后，`stop_days` 与 `month_stop` 延续，跨自然月按业务规则解除。Owner 重建或重新打开当前 boot 的 Journal 不等于进程重启。
+- Runtime 进程完整退出后，本次 boot 的临时 Journal 被清理。下一次 boot **不从 `account-history.db`、官方结算成交或其他本地历史反推** `stop_days` / `month_stop`，也不补算停机期间的交易日；新会话从本次运行的统计开始。
+- 新 boot 处于 `NOT_STARTED`，在用户显式 `START` 前不执行自动交易。
+
+具体触发口径、唯一 reducer、同 boot 持久化与验收见 [月停业务规则](month-stop-policy.md)。
 
 ---
 

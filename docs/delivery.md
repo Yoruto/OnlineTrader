@@ -35,6 +35,7 @@ OnlineTrader 以包含 `EXE`、`_internal`、必需脚本与配置的**完整交
   - 正常启动时先执行 `try_activate_existing_workbench()`（避免已被锁阻塞），仅在校验/切换期持有 `launcher_lock`，在拉起子进程前释放 `launcher_lock`（保留 `runtime_lease`），遇到 `E_INSTANCE_EXISTS` 时自动唤醒已有窗口；
   - 用户确认「安全更新并重启」后，在独占锁与 Runtime 单实例锁内确认相关进程退出，执行离线检查并原子切换 `active.json`；若新版在工作台就绪前失败且存在 `previous`，启动器将 `active.json` 切回上一程序版本，标记候选版本失败，再启动上一版。根目录配置由原位置继续提供；
   - 更新器**绝不**扫描、解释或迁移旧执行账本，亦不改动根目录既有 `runtime/` 配置。
+  - **历史缓存 Schema v1 → v2 升级前置**：受管更新保留根目录 `runtime/`，但当前程序只接受 `account-history.db` Schema v2，不会自动迁移 Schema v1。若从生成 v1 缓存的旧版本升级，必须在首次启动新版本前完全退出 OnlineTrader，将当前账号的 `account-history.db` 连同存在的 `-wal` / `-shm` sidecar 一并备份并移出原活动路径；不要在程序运行时移动 SQLite 文件。随后启动新版本，由其创建空的 v2 缓存，再在工作台执行「全量同步」，重新获取当前账号通道和权威交易日历允许查询的官方结算单（SimNow 最多回溯最近 365 个自然日内已结束交易日；TQKQ 不支持该官方结算查询）。旧文件只作为独立备份保留，不与 v2 合并；超出柜台可查询范围或通道不可用的历史不能保证重建。此步骤只影响历史展示与报表缓存，不影响柜台持仓、活动委托、当前交易权限或本次 Runtime 的交易账本。
 
 ---
 
