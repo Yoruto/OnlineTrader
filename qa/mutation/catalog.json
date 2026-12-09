@@ -20,10 +20,10 @@
     {
       "id": "DATE-03",
       "contract": "docs/runtime.md",
-      "defect": "日历不完整时丢掉活动委托的原生时间证据",
+      "defect": "重启仅有当日日历时，网关抹掉旧活动委托的异日裁决",
       "path": "src/online_trader/gateway/tqkq_dsv.py",
-      "before": "fact['source_time_ns'] = str(stamp)",
-      "after": "fact.pop('source_time_ns', None)"
+      "before": "fact['other_trading_day'] = True",
+      "after": "fact['other_trading_day'] = False"
     },
     {
       "id": "DATE-04",
@@ -326,8 +326,8 @@
       "contract": "docs/storage.md",
       "defect": "导出旧日未结束委托时绕过日期证据",
       "path": "src/online_trader/runtime/export.py",
-      "before": "if snap_day and _confirmed_other_day(live_snapshot, item, snap_day):",
-      "after": "if False:"
+      "before": "if item.get('other_trading_day') is True:\n                    continue",
+      "after": "if item.get('other_trading_day') is False:\n                    continue"
     },
     {
       "id": "REPORT-09",

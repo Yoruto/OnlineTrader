@@ -1,7 +1,6 @@
 """Business defect detection audit using existing offline QA profiles."""
 
 from argparse import ArgumentParser
-import ast
 from collections import Counter
 import difflib
 import json
@@ -71,7 +70,6 @@ def apply_mutation(checkout, item, evidence):
         raise InvalidMutation(f'Expected one exact anchor, found {matches}')
     new = old.replace(item['before'], item['after'], 1)
     try:
-        compile(new, item['path'], 'exec', ast.PyCF_ONLY_AST)
         compile(new, item['path'], 'exec')
     except SyntaxError as error:
         raise InvalidMutation(f'Mutated source cannot compile: {error}') from error
@@ -140,11 +138,23 @@ def run_profile(checkout, env, profile, evidence, identity, timeout):
     if not rows or len({row['test_id'] for row in rows}) != len(rows):
         return {'status': 'ERROR', 'reason': 'empty or ambiguous profile coverage'}
     for index, row in enumerate(rows):
-        if row['status'] == 'PASS' or not row.get('report_path'):
+        if not row.get('report_path'):
             continue
         report_path = Path(row['report_path']).resolve()
         if report_path.is_relative_to(path.parent.resolve()) and report_path.is_file():
-            shutil.copyfile(report_path, evidence / f'scenario-{index}.json')
+            if row['status'] != 'PASS':
+                shutil.copyfile(report_path, evidence / f'scenario-{index}.json')
+            business_cases = read_json(report_path).get('cases', [])
+            for business_case in business_cases:
+                if business_case['status'] not in {'PASS', 'SKIP'} and not ASSERTION.search(
+                    business_case.get('error', '')
+                ):
+                    return {'status': 'ERROR', 'reason': f"{row['test_id']} contains an unclassified case failure"}
+    try:
+        environment_path = path.parent / 'environment.json'
+        shutil.copyfile(environment_path, evidence / environment_path.name)
+    except FileNotFoundError:
+        return {'status': 'ERROR', 'reason': 'missing profile environment evidence'}
     return {
         'status': 'COMPLETED', 'exit_code': code,
         'manifest_sha256': data.get('manifest_sha256'), 'test_asset_sha256': data.get('test_asset_sha256'),
@@ -165,7 +175,8 @@ def execute_copy(scratch_parent, evidence, sha, profiles, timeout, item=None):
         env = isolation_env(sandbox, checkout)
         git(sandbox, env, 'clone', '--local', '--shared', '--no-checkout', '--', str(ROOT), str(checkout))
         git(checkout, env, 'remote', 'remove', 'origin')
-        git(checkout, env, '-c', 'core.hooksPath=' + os.devnull, 'checkout', '--detach', sha)
+        git(checkout, env, '-c', 'core.longpaths=true', '-c', 'core.hooksPath=' + os.devnull,
+            'checkout', '--detach', sha)
         if item:
             apply_mutation(checkout, item, evidence)
         identity = compute_candidate_identity(checkout, include_entries=False)
@@ -185,7 +196,8 @@ def compare(baseline, observed):
     if observed['exit_code'] == 0 and not regressions:
         return {'status': 'SURVIVED'}
     assertions = [case for case in observed['assertions'] if regressions.get(case) == 'FAIL']
-    if observed['exit_code'] == 1 and assertions and set(regressions.values()) == {'FAIL'}:
+    if (observed['exit_code'] == 1 and assertions and set(regressions.values()) == {'FAIL'}
+            and set(assertions) == set(regressions)):
         return {'status': 'DETECTED', 'assertions': assertions}
     return {'status': 'ERROR', 'reason': 'unclassified failure or changed skip/blocked state', 'changed': regressions}
 
@@ -270,6 +282,7 @@ def run(args, catalog, run_dir):
         write_json(run_dir / 'audit.json', raw)
         print(f'{key}: {raw["defects"][key]["status"]}', flush=True)
     report_with_review(run_dir)
+    return 1 if any(item['status'] in {'ERROR', 'INVALID', 'NOT_RUN'} for item in raw['defects'].values()) else 0
 
 
 def main():
@@ -301,9 +314,8 @@ def main():
         if run_dir.parent != output:
             raise ValueError('Audit run must stay under its output root')
         if args.command == 'run':
-            run(args, catalog, run_dir)
-        else:
-            report_with_review(run_dir, args.review)
+            return run(args, catalog, run_dir)
+        report_with_review(run_dir, args.review)
         return 0
     except (KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
         print(f'BLOCKED / {error}', file=sys.stderr)

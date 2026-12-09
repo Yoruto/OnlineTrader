@@ -74,6 +74,7 @@ class MultiDayConfig:
     inject_daily_faults: bool = True
     volatility_range: tuple[float, float] = (0.9, 1.8)
     drift_range: tuple[float, float] = (-0.2, 0.2)
+    trading_days: tuple[str, ...] = ()
 
 
 class MultiDayEnduranceRunner:
@@ -88,6 +89,12 @@ class MultiDayEnduranceRunner:
         self.work_dir = Path(work_dir).resolve()
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.sources = [RecordedReplaySource(p) for p in config.fixture_dbs]
+        if config.trading_days and (
+            len(config.trading_days) != config.days
+            or config.trading_days != tuple(sorted(set(config.trading_days)))
+            or config.trading_days[0] != self.sources[0].trading_day
+        ):
+            raise ValueError("Explicit schedule must be increasing, match days and begin on the primary recording day")
 
     def run(self) -> dict[str, object]:
         repo_root = Path(__file__).resolve().parents[2]
@@ -157,10 +164,13 @@ class MultiDayEnduranceRunner:
 
                 channel = MarketChannel(contracts)
                 matcher = OrderMatcher(broker=scenario.broker, mode=self.config.match_mode)
-                armed = False
                 last_global_ns = first_rounds_preview[0][0] - 5 * 1_000_000_000
 
+                armed = False
                 for day_idx in range(self.config.days):
+                    if self.config.trading_days:
+                        current_day = self.config.trading_days[day_idx]
+                        armed = False
                     src = self.sources[day_idx % len(self.sources)]
                     day_seed = rng.randint(1, 2**31 - 1)
                     vol_scale = round(rng.uniform(*self.config.volatility_range), 2)
@@ -194,6 +204,8 @@ class MultiDayEnduranceRunner:
                         )
                     )
                     if not raw_day_rounds:
+                        if self.config.trading_days:
+                            raise RuntimeError(f"No replay data for required trading day {current_day}")
                         current_day = _next_trading_day(current_day)
                         continue
 
@@ -270,6 +282,10 @@ class MultiDayEnduranceRunner:
                         day_rounds_run += 1
 
                         if not armed:
+                            if self.config.trading_days and (
+                                outcome.workbench.get("entry_authority") != "DISARMED" or outcome.outbound_events
+                            ):
+                                raise AssertionError(f"{current_day}: expected disarmed start with no broker requests")
                             arm = scenario.arm_strategy()
                             if arm.get("status") != "SUCCEEDED":
                                 raise RuntimeError(f"ARM_ENTRIES failed on day {current_day}: {arm}")
@@ -318,6 +334,9 @@ class MultiDayEnduranceRunner:
                 "message": str(error),
                 "details": error.details,
             }
+        except AssertionError as error:
+            verdict = Verdict.FAIL
+            failure_info = {"error_type": type(error).__name__, "message": str(error)}
         except Exception as error:
             verdict = Verdict.BLOCKED
             failure_info = {

@@ -103,6 +103,7 @@ E2E_PROFILES: dict[str, tuple[str, ...]] = {
         "fullmarket/domain_08_persistence_recovery.py",
         "fullmarket/domain_09_ui_operations.py",
         "fullmarket/domain_10_stats_performance.py",
+        "fullmarket/continuous_replay.py",
     ),
 }
 E2E_PROFILES["SimAll"] = tuple(dict.fromkeys([

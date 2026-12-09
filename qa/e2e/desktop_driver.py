@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import multiprocessing
+from pathlib import Path
 import time
 from typing import Any
 
 
-def _qt_workbench_main(pipe_name: str, control) -> None:
+def _qt_workbench_main(pipe_name: str, control, runtime_root: str | None = None) -> None:
     """Subprocess hosting a real QApplication + WorkbenchWindow(runtime_view=True)."""
     from PySide6.QtCore import Qt, QTimer
-    from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit, QMessageBox, QSpinBox
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit, QMessageBox, QPushButton, QSpinBox
     from online_trader.desktop.workbench import WorkbenchWindow
 
     app = QApplication.instance() or QApplication([])
     app.setOrganizationName("OnlineTraderQA")
     app.setApplicationName("WorkbenchE2E")
     app.setQuitOnLastWindowClosed(False)
-    window = WorkbenchWindow(pipe_name, runtime_view=True)
+    window = WorkbenchWindow(pipe_name, runtime_view=True, runtime_root=Path(runtime_root) if runtime_root else None)
     window.setAttribute(Qt.WA_DeleteOnClose)
     window.show()
     window.refresh()
@@ -44,6 +46,7 @@ def _qt_workbench_main(pipe_name: str, control) -> None:
         for name, btn in window.command_buttons.items():
             buttons[name] = btn.isEnabled()
         view = window.view or {}
+        params = window.dashboard.parameters
         return {
             "visible": window.isVisible(),
             "title": window.windowTitle(),
@@ -63,6 +66,8 @@ def _qt_workbench_main(pipe_name: str, control) -> None:
             "view_entry_authority": view.get("entry_authority"),
             "view_synchronized": (view.get("connection") or {}).get("synchronized"),
             "view_owned_quantity": (view.get("current_responsibility") or {}).get("owned_quantity"),
+            "symbol_parameters": _table_rows(params.symbol_grid),
+            "parameter_feedback": params.symbol_feedback_label.text() if params.symbol_feedback_label else "",
         }
 
     def _resolve_table(name: str):
@@ -123,6 +128,33 @@ def _qt_workbench_main(pipe_name: str, control) -> None:
                     else:
                         table.selectRow(row_idx)
                         control.send({"id": req_id, "ok": True})
+                elif action == "EDIT_SYMBOL_VOLUME":
+                    from online_trader.desktop.symbol_editor import SymbolEditorDialog
+
+                    window.dashboard.show_parameters(symbols=True)
+                    grid = window.dashboard.parameters.symbol_grid
+                    code = cmd["contract"]
+                    row = next((i for i in range(grid.rowCount()) if grid.item(i, 1).text() == code), None)
+                    if row is None:
+                        raise ValueError(f"Symbol is absent from the parameter list: {code}")
+                    grid.selectRow(row)
+                    edit = next(btn for btn in window.findChildren(QPushButton)
+                                if btn.isVisible() and btn.text() == "编辑合约参数")
+                    QTest.mouseClick(edit, Qt.MouseButton.LeftButton)
+                    editor = next(dialog for dialog in app.topLevelWidgets()
+                                  if isinstance(dialog, SymbolEditorDialog) and dialog.isVisible())
+                    field = editor.findChild(QLineEdit, "symbol_order_volume")
+                    QTest.mouseClick(field, Qt.MouseButton.LeftButton)
+                    QTest.keyClick(field, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+                    QTest.keyClicks(field, str(cmd["quantity"]))
+                    submitted = editor.confirm_button.text() == "保存此合约"
+                    QTest.mouseClick(editor.confirm_button, Qt.MouseButton.LeftButton)
+                    control.send({"id": req_id, "ok": True, "submitted": submitted})
+                elif action == "SAVE_SYMBOL_PARAMETERS":
+                    buttons = window.dashboard.parameters.parameter_save_buttons
+                    save = next(button for button in buttons if button.isVisible() and button.isEnabled())
+                    QTest.mouseClick(save, Qt.MouseButton.LeftButton)
+                    control.send({"id": req_id, "ok": True})
                 elif action == "CLICK_BUTTON":
                     name = str(cmd["button"])
                     btn = window.pause_button if name == "pause" else window.command_buttons[name]
@@ -172,8 +204,9 @@ def _qt_workbench_main(pipe_name: str, control) -> None:
 class DesktopWorkbenchDriver:
     """Parent-side driver for an independent Qt WorkbenchWindow subprocess."""
 
-    def __init__(self, pipe_name: str, *, startup_timeout: float = 15.0) -> None:
+    def __init__(self, pipe_name: str, *, startup_timeout: float = 15.0, runtime_root: Path | None = None) -> None:
         self.pipe_name = pipe_name
+        self.runtime_root = str(runtime_root) if runtime_root is not None else None
         self.startup_timeout = startup_timeout
         self._ctx = multiprocessing.get_context("spawn")
         self._process = None
@@ -194,7 +227,7 @@ class DesktopWorkbenchDriver:
         proc = self._ctx.Process(
             target=_qt_workbench_main,
             name="online-trader-qa-qt-workbench",
-            args=(self.pipe_name, child),
+            args=(self.pipe_name, child, self.runtime_root),
             daemon=True,
         )
         proc.start()
@@ -235,6 +268,12 @@ class DesktopWorkbenchDriver:
 
     def select_row(self, table: str, row: int = 0) -> None:
         self._call("SELECT_ROW", table=table, row=int(row))
+
+    def edit_symbol_volume(self, contract: str, quantity: int) -> bool:
+        return self._call("EDIT_SYMBOL_VOLUME", contract=contract, quantity=quantity)["submitted"]
+
+    def save_symbol_parameters(self) -> None:
+        self._call("SAVE_SYMBOL_PARAMETERS")
 
     def click_button(
         self,

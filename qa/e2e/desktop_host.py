@@ -7,6 +7,7 @@ isolated child process without adding test flags to production ``runtime run``.
 from __future__ import annotations
 
 from copy import deepcopy
+from functools import partial
 import json
 import multiprocessing
 import os
@@ -18,6 +19,7 @@ import time
 from uuid import uuid4
 
 from online_trader.configuration.dsv import DsvProfile
+from online_trader.configuration.repository import ParameterConfigRepository
 from online_trader.contracts.codec import canonical_bytes
 from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
 from online_trader.dsv_runtime.runner import DsvSession
@@ -44,6 +46,7 @@ def _desktop_host_main(
     control,
     profile_record: dict[str, object] | None = None,
     trading_day: str = DAY,
+    persistent_account: str | None = None,
 ) -> None:
     """Spawn target for QA Desktop Runtime Host (Owner + ControlServer + ViewProcess)."""
     event_seq = 0
@@ -78,17 +81,24 @@ def _desktop_host_main(
         tempfile.tempdir = str(temp_dir)
 
         frames = _ObservedFrames()
-        account = "DEV:desktop-qa-" + uuid4().hex
-        settings = DsvProfile.from_record(profile_record) if profile_record is not None else profile()
+        account = persistent_account or "DEV:desktop-qa-" + uuid4().hex
         param_path = runtime_root / "OnlineTrader-parameters.json"
-        param_path.write_bytes(canonical_bytes(settings.to_record()))
+        repository = ParameterConfigRepository(runtime_root)
+        if persistent_account is not None:
+            if profile_record is not None:
+                with param_path.open("xb") as defaults:
+                    defaults.write(canonical_bytes(profile_record))
+            settings = repository.load_effective()
+        else:
+            settings = DsvProfile.from_record(profile_record) if profile_record is not None else profile()
+            param_path.write_bytes(canonical_bytes(settings.to_record()))
         history_path = runtime_root / "history-cache.db"
         shutdown = {"ready": False}
 
         with RuntimeSessionStorage() as storage:
             boot_id, ledger = storage.boot_id, storage.ledger
             binding = StandaloneOwnerBinding(boot_id, account, "OFFLINE", object(), object())
-            adapter = _ObservedAdapter(frames, emit)
+            adapter = _ObservedAdapter(frames, emit, profile=settings if persistent_account else None)
             connection = adapter.connection
             session = DsvSession(
                 storage.ledger,
@@ -118,8 +128,13 @@ def _desktop_host_main(
             def on_restore(previous: bytes) -> None:
                 param_path.write_bytes(previous)
 
-            owner.on_parameters_saved = on_save
-            owner.on_parameters_restore = on_restore
+            owner.on_parameters_saved = repository.replace_overrides if persistent_account else on_save
+            owner.on_parameters_restore = repository.restore_overrides if persistent_account else on_restore
+            if persistent_account:
+                owner.on_parameters_marker_write = partial(
+                    repository.write_pending_apply_marker, account_key=account, boot_id=boot_id,
+                )
+                owner.on_parameters_marker_clear = repository.clear_pending_apply_marker
 
             try:
                 server = ControlServer(owner, pipe_name, trusted_client_pid=None, direct_workbench=True)
@@ -266,6 +281,7 @@ class QADesktopHost:
         shutdown_timeout: float = 15.0,
         profile_record: dict[str, object] | None = None,
         trading_day: str = DAY,
+        persistent_account: str | None = None,
     ) -> None:
         self.root = Path(root).resolve()
         self.pipe = "online-trader-desktop-qa-" + uuid4().hex
@@ -274,6 +290,9 @@ class QADesktopHost:
         self.shutdown_timeout = shutdown_timeout
         self.profile_record = deepcopy(profile_record) if profile_record is not None else None
         self.trading_day = trading_day
+        if persistent_account is not None and not persistent_account.startswith("DEV:desktop-qa-"):
+            raise ValueError("Persistent QA accounts must use the desktop QA namespace")
+        self.persistent_account = persistent_account
         self.boot_id: str | None = None
         self.account_key: str | None = None
         self.owner_pid: int | None = None
@@ -325,13 +344,16 @@ class QADesktopHost:
         if os.name != "nt":
             raise OwnerProcessError("QA Desktop Host requires Windows Named Pipes")
         self.root.mkdir(parents=True, exist_ok=True)
-        self._input_log = (self.root / "inputs.jsonl").open("w", encoding="utf-8")
-        self._event_log = (self.root / "observed-events.jsonl").open("w", encoding="utf-8")
+        evidence_root = self.root / self.run_id if self.persistent_account else self.root
+        evidence_root.mkdir(exist_ok=True)
+        self._input_log = (evidence_root / "inputs.jsonl").open("w", encoding="utf-8")
+        self._event_log = (evidence_root / "observed-events.jsonl").open("w", encoding="utf-8")
         parent, child = self._context.Pipe(duplex=True)
         process = self._context.Process(
             target=_desktop_host_main,
             name="online-trader-qa-desktop-host",
-            args=(str(self.root), self.pipe, self.run_id, child, self.profile_record, self.trading_day),
+            args=(str(self.root), self.pipe, self.run_id, child, self.profile_record, self.trading_day,
+                  self.persistent_account),
             daemon=True,
         )
         process.start()
