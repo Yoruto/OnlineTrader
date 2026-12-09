@@ -224,7 +224,7 @@ def _evaluate_side_plan_b(
     cum_low = min(b['low'] for b in prefix_bars)
     lines = trigger_prices(cum_high, cum_low, open_offset)
     geom = geometry_limit(open_offset, stop_offset)
-    if geom > 0 and (cum_high - cum_low) >= geom:
+    if trade_settings.get('geometry_filter_enabled', True) and geom > 0 and (cum_high - cum_low) >= geom:
         return 0, None, 'UNPROVED_SIGNAL_MISMATCH'
 
     open_bar = bars[open_bar_idx]

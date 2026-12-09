@@ -42,10 +42,40 @@ protect_80_ratio protect_keep_ratio risk_per_trade_ratio risk_reference_equity
 stale_force_close_seconds stop_cooldown_minutes total_margin_cap trailing_activate_ratio
 trailing_pullback_ratio""".split())
 _TRADE_KEYS = _BOOLEANS | _INTEGERS | _DECIMALS | {"night_session_close", "close_price_mode", "holidays"}
-_OPTIONAL_DURATIONS = {"passive_wait_seconds", "resume_gap_seconds"}
+_OPTIONAL_DURATIONS = {
+    "passive_wait_seconds",
+    "resume_gap_seconds",
+    "first_minute_observation_seconds",
+    "first_minute_hysteresis_ticks",
+}
+_OPTIONAL_RATIOS = {
+    "morning_open_gap_ratio",
+    "near_limit_ratio",
+}
 # Preserve missing optional fields in canonical records and their historical hashes.
 # The replacement runner applies the source default for stop_day_on_profit at use.
-_OPTIONAL_SWITCHES = {"half_pullback_close", "stop_day_on_profit"}
+_OPTIONAL_SWITCHES = {
+    "half_pullback_close",
+    "stop_day_on_profit",
+    "morning_open_gap_block_enabled",
+    "first_minute_jump_block_enabled",
+    "first_minute_hysteresis_enabled",
+    "geometry_filter_enabled",
+    "near_limit_block_enabled",
+    "take_profit_limit_block_enabled",
+}
+OPTIONAL_TRADE_DEFAULTS = {
+    "morning_open_gap_block_enabled": True,
+    "morning_open_gap_ratio": "0.03",
+    "first_minute_jump_block_enabled": True,
+    "first_minute_observation_seconds": "60",
+    "first_minute_hysteresis_enabled": True,
+    "first_minute_hysteresis_ticks": "1.5",
+    "geometry_filter_enabled": True,
+    "near_limit_block_enabled": True,
+    "near_limit_ratio": "0.01",
+    "take_profit_limit_block_enabled": True,
+}
 _RATIOS = frozenset(key for key in _DECIMALS if key.endswith("_ratio")) | {"total_margin_cap"}
 _SYMBOL_REQUIRED = frozenset({"name", "code", "open_offset", "stop_offset", "profit_offset", "order_volume", "half_close_ratio", "hysteresis_points"})
 _SYMBOL_DECIMALS = ("open_offset", "stop_offset", "profit_offset", "half_close_ratio", "hysteresis_points")
@@ -161,12 +191,14 @@ def _code(value):
 
 def _normalize(settings, *, canonical=False):
     _object(settings, SECTIONS)
-    trade = _object(settings["trade"], _TRADE_KEYS, _OPTIONAL_SWITCHES | _OPTIONAL_DURATIONS)
+    trade = _object(settings["trade"], _TRADE_KEYS, _OPTIONAL_SWITCHES | _OPTIONAL_DURATIONS | _OPTIONAL_RATIOS)
     normalized = {key: _boolean(trade[key]) for key in _BOOLEANS}
     normalized.update({key: _integer(trade[key]) for key in _INTEGERS})
     normalized.update({key: _decimal(trade[key], canonical=canonical, ratio=key in _RATIOS) for key in _DECIMALS})
     for key in _OPTIONAL_DURATIONS & trade.keys():
         normalized[key] = _decimal(trade[key], canonical=canonical)
+    for key in _OPTIONAL_RATIOS & trade.keys():
+        normalized[key] = _decimal(trade[key], canonical=canonical, ratio=True)
     for key in _OPTIONAL_SWITCHES & trade.keys():
         normalized[key] = _boolean(trade[key])
     normalized["night_session_close"] = _time(trade["night_session_close"])
@@ -273,7 +305,7 @@ def _native_decimal(text):
 
 
 def _native_settings(settings):
-    for key in (_DECIMALS | _OPTIONAL_DURATIONS) & settings["trade"].keys():
+    for key in (_DECIMALS | _OPTIONAL_DURATIONS | _OPTIONAL_RATIOS) & settings["trade"].keys():
         settings["trade"][key] = _native_decimal(settings["trade"][key])
     for key in ("floor", "ceiling"):
         settings["auto_offset"][key] = _native_decimal(settings["auto_offset"][key])
@@ -288,7 +320,7 @@ def _dsv_saved_settings(source):
     """Interpret only business values from the original application's load_config."""
     _object(source, (), SECTIONS | EXCLUDED_SOURCE_SECTIONS)
     trade = dict(_object(source.get("trade", {}), (),
-                         _TRADE_KEYS | _OPTIONAL_SWITCHES | _OPTIONAL_DURATIONS | _DSV_MIGRATION_MARKERS))
+                         _TRADE_KEYS | _OPTIONAL_SWITCHES | _OPTIONAL_DURATIONS | _OPTIONAL_RATIOS | _DSV_MIGRATION_MARKERS))
     chase_migrated = trade.pop("chase_slip_migrated", False)
     chase = trade.get("chase_slip_ratio")
     if type(chase) in {int, float, Decimal} and abs(Decimal(str(chase)) - Decimal("0.03")) < Decimal("1e-9") and not chase_migrated:
@@ -410,7 +442,7 @@ class DsvProfile:
         # Decimal tokens are tagged internally only while constructing this export.
         class Number(str):
             pass
-        for key in (_DECIMALS | _OPTIONAL_DURATIONS) & settings["trade"].keys():
+        for key in (_DECIMALS | _OPTIONAL_DURATIONS | _OPTIONAL_RATIOS) & settings["trade"].keys():
             settings["trade"][key] = Number(settings["trade"][key])
         for key in ("floor", "ceiling"):
             settings["auto_offset"][key] = Number(settings["auto_offset"][key])

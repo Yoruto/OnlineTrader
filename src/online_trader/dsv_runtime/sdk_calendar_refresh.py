@@ -5,7 +5,7 @@ No threads, no SDK lifecycle ownership, and no send/cancel authority live here.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 import time
 from typing import Any
@@ -14,7 +14,7 @@ from online_trader.contracts.codec import canonical_bytes
 from online_trader.dsv_runtime.sdk_native_facts import BEIJING
 from online_trader.errors import TraderError
 from online_trader.online_scope import DsvSimulationGrant
-from online_trader.runtime.startup_metadata import _calendar_dates, _get, _periods, _utc
+from online_trader.runtime.startup_metadata import _calendar_dates, _get, _periods, _utc, day_rollover_cutoff
 from online_trader.scheduling.calendar import TradingCalendar
 from online_trader.scheduling.clock import utc_text
 
@@ -111,7 +111,7 @@ def maybe_refresh_standalone_calendar(adapter: Any, session: Any, sample: Any) -
             day
             for day in days
             if any(
-                datetime.combine(day, datetime.min.time(), BEIJING) + timedelta(seconds=periods['day'][-1][1]) > local
+                day_rollover_cutoff(day, day_close_seconds=periods['day'][-1][1]) > local
                 for periods in schedules.values()
             )
         ]
@@ -169,6 +169,9 @@ def maybe_refresh_standalone_calendar(adapter: Any, session: Any, sample: Any) -
         if not new_closes:
             record_calendar_refresh_failure(adapter, stage, reason='NO_NEW_CLOSES')
             return False
+        target_rollover = day_rollover_cutoff(target).astimezone(timezone.utc)
+        all_closed.append(target_rollover + timedelta(seconds=1))
+        new_closes.append(target_rollover)
         merged_record = {
             'schema_version': calendar_record['schema_version'],
             'calendar_id': calendar_record['calendar_id'],
@@ -240,6 +243,22 @@ def resolve_calendar_trading_day(adapter: Any, current_day: str | None, now: Any
         return current_day
     active_windows = [window for window in windows if window.get('is_trading') and window.get('session')]
     if not active_windows:
+        if current_day:
+            try:
+                now_dt = datetime.fromisoformat(now_utc.replace('Z', '+00:00'))
+                cutoff = day_rollover_cutoff(date.fromisoformat(current_day))
+            except ValueError:
+                return current_day
+            if now_dt >= cutoff:
+                upcoming_days = {
+                    window['next_session'].get('trading_day')
+                    for window in windows
+                    if window.get('next_session') and window['next_session'].get('trading_day')
+                }
+                if len(upcoming_days) == 1:
+                    candidate = next(iter(upcoming_days))
+                    if candidate > current_day:
+                        return candidate
         return current_day
     active_days = {window['session'].get('trading_day') for window in active_windows if window['session'].get('trading_day')}
     if not active_days:

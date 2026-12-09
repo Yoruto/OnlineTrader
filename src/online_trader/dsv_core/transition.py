@@ -74,24 +74,35 @@ def _opening_observation(state, market, start, last, lines, stop, profit, spec, 
     if state.get('opening_observation_start') != market['session_open']:
         state.update(opening_observation_start=market['session_open'], open_half_reached=False,
                      need_hyst=False, hyst_armed=False)
+    jump_enabled = settings.get('first_minute_jump_block_enabled', True)
+    hyst_enabled = settings.get('first_minute_hysteresis_enabled', True)
+    if not hyst_enabled:
+        state['need_hyst'] = False
+        state['hyst_armed'] = False
+    if not jump_enabled and not hyst_enabled:
+        return {}, None
     observed = market.get('wall_reads', {}).get('opening_observation')
     if observed is None:
         return {}, None
     seconds = (datetime.fromisoformat(observed) - start).total_seconds()
+    obs_seconds = float(settings.get('first_minute_observation_seconds', 60))
     long, short = lines['LONG'], lines['SHORT']
     jump = False
-    if 0 <= seconds <= 60 and not state['need_hyst']:
-        ratio = float(settings['open_jump_block_ratio'])
-        jump = any(opening_jump_block(last, line, profit, ratio) for line in (long, short))
-        if last >= long + profit * 0.5 or last <= short - profit * 0.5:
-            state['open_half_reached'] = True
-        elif not state['open_half_reached']:
-            step = price_value(market['tick'].get('tick_size')) or 1.0
-            state['need_hyst'] = any(abs(last - line) <= step * 1.5 for line in (long, short))
+    if 0 <= seconds <= obs_seconds and not state['need_hyst']:
+        if jump_enabled:
+            ratio = float(settings['open_jump_block_ratio'])
+            jump = any(opening_jump_block(last, line, profit, ratio) for line in (long, short))
+        if hyst_enabled:
+            hyst_ticks = float(settings.get('first_minute_hysteresis_ticks', 1.5))
+            if last >= long + profit * 0.5 or last <= short - profit * 0.5:
+                state['open_half_reached'] = True
+            elif not state['open_half_reached']:
+                step = price_value(market['tick'].get('tick_size')) or 1.0
+                state['need_hyst'] = any(abs(last - line) <= step * hyst_ticks for line in (long, short))
     meta = {}
     if jump:
         meta.update(day_stop=True, day_stop_reason='FIRST_MINUTE_JUMP_DAY_STOP')
-    if state['need_hyst']:
+    if hyst_enabled and state['need_hyst']:
         direction = 'LONG' if last < (long + short) / 2 else 'SHORT'
         distance = float(spec['hysteresis_points']) or stop
         ready, state['hyst_armed'] = hysteresis_ready(direction, last, lines[direction], distance, state['hyst_armed'])
@@ -125,6 +136,8 @@ def _morning_gap_check(state, frame, market, local_start, direction, theory, ope
     ``'MORNING_OPEN_GAP_BLOCK'`` when the directional open gap exceeds 3% of
     ``open_offset``, or ``None`` when entry is allowed.
     """
+    if not settings.get('morning_open_gap_block_enabled', True):
+        return None
     if not market.get('opening_session') or state.get('night_had_open_fill'):
         return None
     local_open = local_start.astimezone(_BEIJING)
@@ -140,7 +153,8 @@ def _morning_gap_check(state, frame, market, local_start, direction, theory, ope
     if open_price is None:
         return 'MORNING_OPEN_PRICE_UNAVAILABLE'
     gap = (open_price - theory) if direction == 'LONG' else (theory - open_price)
-    if gap > opening * 0.03:
+    gap_ratio = float(settings.get('morning_open_gap_ratio', 0.03))
+    if gap > opening * gap_ratio:
         return 'MORNING_OPEN_GAP_BLOCK'
     return None
 
@@ -164,9 +178,10 @@ def continuation_entry(state, frame, market, spec, settings, *, active_symbols, 
     if (min(opening, stop, profit) <= 0 or state['target_count'] >= settings['max_daily_orders'] or
             settings['max_net_loss_stops'] > 0 and float(state['net_loss']) >= stop * settings['max_net_loss_stops']):
         return None
+    geom_enabled = settings.get('geometry_filter_enabled', True)
     maximum = geometry_limit(opening, stop)
     wait = (_clock(frame, market, 'opening') - start).total_seconds()
-    if (maximum > 0 and high - low >= maximum or settings['no_open_after_open'] and
+    if (geom_enabled and maximum > 0 and high - low >= maximum or settings['no_open_after_open'] and
             not settings['continuation_ignore_no_open'] and 0 <= wait < float(settings['no_open_after_open_minutes']) * 60):
         night.pop('fallback', None)
         return None
@@ -250,7 +265,7 @@ def _ordinary_signal(state, frame, market, spec, settings, active_symbols, open_
     if min(opening, stop, profit) <= 0:
         return {'reason': 'OFFSETS_UNAVAILABLE'}
     lines = trigger_prices(high, low, opening)
-    geometry_block = high - low >= geometry_limit(opening, stop)
+    geometry_block = settings.get('geometry_filter_enabled', True) and high - low >= geometry_limit(opening, stop)
     bar = tick['candle_id']
     if state['last_signal_bar'] == bar:
         return {'reason': 'GEOMETRY_BLOCK' if geometry_block else 'BAR_CONSUMED'}
@@ -318,9 +333,15 @@ def _ordinary_target(state, frame, market, spec, settings, active_symbols, open_
     if exceeds:
         return {'reason': 'CHASE_CAP_EXCEEDED', 'consume': bar}
     upper, lower = (price_value(tick.get(key)) for key in ('upper_limit', 'lower_limit'))
-    if (buy and upper and theory + profit > upper) or (not buy and lower and theory - profit < lower):
+    if settings.get('take_profit_limit_block_enabled', True) and (
+        (buy and upper and theory + profit > upper) or (not buy and lower and theory - profit < lower)
+    ):
         return {'reason': 'TAKE_PROFIT_OUTSIDE_LIMIT', 'consume': bar}
-    if (upper and (upper - last) / upper < 0.01) or (lower and (last - lower) / lower < 0.01):
+    near_limit_ratio = float(settings.get('near_limit_ratio', 0.01))
+    if settings.get('near_limit_block_enabled', True) and near_limit_ratio > 0 and (
+        (upper and (upper - last) / upper < near_limit_ratio)
+        or (lower and (last - lower) / lower < near_limit_ratio)
+    ):
         return {'reason': 'QUOTE_NEAR_LIMIT', 'consume': bar}
     order_time = _clock(frame, market, 'submit').timestamp()
     previous = state.get('last_order_ms')
