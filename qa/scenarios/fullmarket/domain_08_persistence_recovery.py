@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import Future
 from copy import deepcopy
 from decimal import Decimal
 import json
@@ -189,27 +190,33 @@ def _case_disconnect_reconnect_and_historical_dedup(work_dir: Path) -> dict[str,
     writer = BrokerHistoryWriter(cache_path, account_key, "TQ_SIMNOW")
     try:
         for _pass in range(2):  # Duplicate sync must remain idempotent in production cache
+            commit_future = Future()
             writer.submit_day_results(
                 "2026-12-04",
                 source_name="SIMNOW_CTP_SETTLEMENT",
                 results={"TRADES": ("COMPLETE", official_trades, None)},
+                result_future=commit_future,
             )
+            commit_future.result(timeout=5.0)
         cached_page = read_account_days(
             cache_path, account_key, from_day="2026-12-04", to_day="2026-12-04", section="trades"
         )
-        cached_report = broker_report(cache_path, account_key, from_day="2026-12-04", to_day="2026-12-04")
+        cached_report = broker_report(cache_path, account_key)
         if len(cached_page["records"]) != 2 or len(cached_report["trades"]) != 2:
             raise AssertionError(
                 f"Duplicate production history sync polluted cache: page={len(cached_page['records'])}, "
                 f"report={len(cached_report['trades'])}"
             )
         # Revised official statement with fewer trades must replace prior day rows atomically
+        commit_future = Future()
         writer.submit_day_results(
             "2026-12-04",
             source_name="SIMNOW_CTP_SETTLEMENT",
             results={"TRADES": ("COMPLETE", official_trades[:1], None)},
+            result_future=commit_future,
         )
-        revised_report = broker_report(cache_path, account_key, from_day="2026-12-04", to_day="2026-12-04")
+        commit_future.result(timeout=5.0)
+        revised_report = broker_report(cache_path, account_key)
         if [row["trade_id"] for row in revised_report["trades"]] != [official_trades[0]["trade_id"]]:
             raise AssertionError(f"Revised official settlement did not replace cached day: {revised_report['trades']}")
     finally:

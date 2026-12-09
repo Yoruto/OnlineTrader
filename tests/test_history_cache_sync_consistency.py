@@ -1,5 +1,6 @@
 """PR-3 acceptance tests for official-settlement-only account-history.db (Schema v2)."""
 
+from concurrent.futures import Future
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -480,6 +481,7 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
 
             writer = BrokerHistoryWriter(path, account, 'TQ_SIMNOW')
             try:
+                commit_future = Future()
                 writer.submit_day_results(
                     day,
                     source_name='SIMNOW_CTP_SETTLEMENT',
@@ -487,7 +489,9 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
                         'TRADES': ('COMPLETE', [trade_a, trade_b], None),
                         'FUNDS': ('COMPLETE', [{'trading_day': day, 'balance': '100000'}], None),
                     },
+                    result_future=commit_future,
                 )
+                commit_future.result(timeout=5.0)
                 panel.request_account_history(force=True)
                 _drain_requests(limit=1)  # Exercise multi-page staging & commit
                 app.processEvents()
@@ -498,6 +502,7 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
                 self.assertEqual(panel.account_history_trades.rowCount(), 2)
 
                 # Revised settlement removes trade-B; refresh must atomically replace prior view
+                commit_future = Future()
                 writer.submit_day_results(
                     day,
                     source_name='SIMNOW_CTP_SETTLEMENT',
@@ -505,7 +510,9 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
                         'TRADES': ('COMPLETE', [trade_a], None),
                         'FUNDS': ('COMPLETE', [{'trading_day': day, 'balance': '100000'}], None),
                     },
+                    result_future=commit_future,
                 )
+                commit_future.result(timeout=5.0)
                 panel.request_account_history(force=True)
                 _drain_requests(limit=1)
                 app.processEvents()
@@ -521,6 +528,7 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
                 # Mid-pagination failure (page 1 succeeds, page 2 fails) must drop staged page 1
                 # and preserve the last committed complete view (['trade-A']) without pollution.
                 trade_c = dict(trade_b, trade_id='trade-C')
+                commit_future = Future()
                 writer.submit_day_results(
                     day,
                     source_name='SIMNOW_CTP_SETTLEMENT',
@@ -528,7 +536,9 @@ class OfficialSettlementHistoryV2Tests(unittest.TestCase):
                         'TRADES': ('COMPLETE', [trade_a, trade_c], None),
                         'FUNDS': ('COMPLETE', [{'trading_day': day, 'balance': '100000'}], None),
                     },
+                    result_future=commit_future,
                 )
+                commit_future.result(timeout=5.0)
                 panel.request_account_history(force=True)
                 page1_req = next(req for req in queued if req['section'] == 'trades')
                 queued.clear()
