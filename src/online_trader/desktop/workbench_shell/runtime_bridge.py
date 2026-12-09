@@ -474,8 +474,13 @@ class WorkbenchRuntimeBridge:
 
     def runtime_query_result(self, response: Mapping[str, Any]) -> None:
         host = self._host
-        if not host._closing and response.get('kind') == 'history':
+        if host._closing:
+            return
+        kind = response.get('kind')
+        if kind == 'history':
             host.dashboard.account_history.apply_account_history(response)
+        elif kind == 'account':
+            host.dashboard.account_history.apply_live_account_snapshot(response)
 
     def runtime_query_failed(self, response: Mapping[str, Any]) -> None:
         host = self._host

@@ -169,6 +169,7 @@ class AccountHistoryPanel:
         self.account_history_generation = 0
         self.account_history_request_number = 0
         self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
+        self._live_account_snapshot: ProjectionRecord | None = None
         self._staged_history_records: dict[str, dict[tuple, ProjectionRecord]] = {}
         self.account_history_coverage = []
         self.account_history_sync_status: dict[str, dict[str, object]] = {}
@@ -319,6 +320,7 @@ class AccountHistoryPanel:
         self.account_history_binding = None
         self.account_history_generation += 1
         self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
+        self._live_account_snapshot = None
         self._staged_history_records = {}
         self.account_history_coverage = []
         self.account_history_pending.clear()
@@ -586,6 +588,7 @@ class AccountHistoryPanel:
         self._refresh_needed = False
         if old_account not in (None, binding[0]):
             self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
+            self._live_account_snapshot = None
             self.account_history_coverage = []
             self.account_history_sync_status = {}
         first = last - timedelta(days=365)
@@ -603,6 +606,34 @@ class AccountHistoryPanel:
                 worker.request_startup_sync(day, tuple(ctx.get('trading_days') or ()), count=5)
         for section in ('coverage', 'funds', 'orders', 'trades'):
             self._enqueue_account_history(section, None)
+        self._enqueue_live_account_snapshot()
+
+    def _enqueue_live_account_snapshot(self) -> None:
+        self.account_history_request_number += 1
+        request_id = f'{self.account_history_generation}:{self.account_history_request_number}'
+        request = {
+            'kind': 'account',
+            'request_id': request_id,
+            'history_generation': self.account_history_generation,
+            'history_binding': self.account_history_binding,
+        }
+        try:
+            self._enqueue(request)
+        except TraderError:
+            pass
+
+    def apply_live_account_snapshot(self, response: ProjectionRecord) -> None:
+        if not self._accepts_response(response):
+            return
+        value = response.get('value')
+        if (
+            not isinstance(value, dict)
+            or value.get('account_key') != self.account_history_binding[0]
+            or value.get('status') != 'READY'
+        ):
+            return
+        self._live_account_snapshot = value
+        self._on_reports_changed()
 
     def _enqueue_account_history(self, section, cursor):
         self.account_history_request_number += 1
@@ -819,6 +850,7 @@ class AccountHistoryPanel:
             trade_records=list(self.account_history_records['trades'].values()),
             coverage=self.account_history_coverage,
             view=self._get_view(),
+            live_snapshot=self._live_account_snapshot,
             from_day=from_day,
             to_day=to_day,
         )

@@ -150,16 +150,27 @@ class WorkbenchWindow(QMainWindow):
             previous_excepthook = sys.excepthook
             self._diagnostic_previous_excepthook = previous_excepthook
             holder = self._diagnostic_sink_holder
-            def diagnostic_excepthook(exception_type, exception, traceback):
+            def diagnostic_excepthook(exception_type, exception, tb):
                 sink = holder.get('sink')
                 if sink is not None:
+                    payload: dict[str, object] = {'exception_type': exception_type.__name__}
+                    if isinstance(exception, TraderError) and getattr(exception, 'code', None):
+                        payload['trader_error_code'] = str(exception.code)
+                    last_tb = tb
+                    while last_tb is not None and last_tb.tb_next is not None:
+                        last_tb = last_tb.tb_next
+                    if last_tb is not None:
+                        code_obj = last_tb.tb_frame.f_code
+                        payload['origin_file'] = Path(code_obj.co_filename).name
+                        payload['origin_line'] = int(last_tb.tb_lineno)
+                        payload['origin_function'] = str(code_obj.co_name)
                     sink.record(
                         'QT_UNHANDLED_EXCEPTION', component='LIFECYCLE',
                         severity='ERROR', priority='CRITICAL',
                         error_code='E_QT_UNHANDLED',
-                        payload={'exception_type': exception_type.__name__},
+                        payload=payload,
                     )
-                previous_excepthook(exception_type, exception, traceback)
+                previous_excepthook(exception_type, exception, tb)
             self._diagnostic_excepthook = diagnostic_excepthook
             sys.excepthook = diagnostic_excepthook
         self._runtime_shutdown_verified = False

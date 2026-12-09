@@ -86,6 +86,25 @@ def resolve_active_trading_day(calendar, contracts, current_day, now=None, *, cl
         if window.get('is_trading') and window.get('session')
     ]
     if not active_windows:
+        if current_day:
+            from datetime import date as _date
+            from online_trader.runtime.startup_metadata import day_rollover_cutoff
+
+            try:
+                now_dt = datetime.fromisoformat(now_utc.replace('Z', '+00:00'))
+                cutoff = day_rollover_cutoff(_date.fromisoformat(current_day))
+            except ValueError:
+                return current_day
+            if now_dt >= cutoff:
+                upcoming_days = {
+                    window['next_session'].get('trading_day')
+                    for window in windows
+                    if window.get('next_session') and window['next_session'].get('trading_day')
+                }
+                if len(upcoming_days) == 1:
+                    candidate = next(iter(upcoming_days))
+                    if candidate > current_day:
+                        return candidate
         return current_day
     active_days = {window['session'].get('trading_day') for window in active_windows}
     if len(active_days) > 1:

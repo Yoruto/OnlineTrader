@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 
 BEIJING = timezone(timedelta(hours=8))
+POST_CLOSE_ROLLOVER_SECONDS = 20 * 3600  # 20:00:00 Beijing time
 SDK_VERSION = '3.10.5'
 OFFSET_MAX_QUOTE_AGE_NS = 15 * NS_PER_SECOND
 OFFSET_MAX_QUOTE_LEAD_NS = 15 * NS_PER_SECOND
@@ -139,6 +140,13 @@ def _calendar_dates(raw, start, end):
     return result
 
 
+def day_rollover_cutoff(trading_day, *, day_close_seconds=0):
+    """Return the Beijing-time rollover boundary for a trading day (at least 20:00)."""
+    return datetime.combine(trading_day, datetime.min.time(), BEIJING) + timedelta(
+        seconds=max(int(day_close_seconds or 0), POST_CLOSE_ROLLOVER_SECONDS)
+    )
+
+
 def build_metadata(calendar_dates, quote_records, contracts, *, now, provider):
     """Build only one supported cabinet-day plan from explicit SDK evidence.
 
@@ -178,7 +186,7 @@ def build_metadata(calendar_dates, quote_records, contracts, *, now, provider):
         _error(f'以下合约校验未通过：{detail}。请在“策略参数”中修改或移除后再启动。', 'E_INVALID_CONTRACT')
     days = sorted(day for day, trading in calendar_dates.items() if trading)
     candidates = [day for day in days if any(
-        datetime.combine(day, datetime.min.time(), BEIJING) + timedelta(seconds=periods['day'][-1][1]) > local
+        day_rollover_cutoff(day, day_close_seconds=periods['day'][-1][1]) > local
         for periods in schedules.values())]
     if not candidates:
         _error('未取得下一交易日的完整日历。', 'E_CALENDAR_INCOMPLETE')
@@ -207,10 +215,12 @@ def build_metadata(calendar_dates, quote_records, contracts, *, now, provider):
                 opened.append(begin - timedelta(seconds=300) if index == 0 else begin)
                 closed.append(finish)
         rows.append({'contract_id': code, 'sessions': sessions})
+    rollover_end = day_rollover_cutoff(target)
+    coverage_end = max(max(closed), rollover_end) + timedelta(seconds=1)
     calendar = {'schema_version': 'TRADING_CALENDAR/1', 'calendar_id': 'desktop-sdk-' + target.isoformat(),
                 'calendar_version': f'tqsdk-{SDK_VERSION}', 'complete': True,
                 'coverage_from_utc': _utc(min([local, *opened])),
-                'coverage_to_utc': _utc(max(closed) + timedelta(seconds=1)), 'contracts': rows}
+                'coverage_to_utc': _utc(coverage_end), 'contracts': rows}
     TradingCalendar.from_record(calendar)
     return {'provider': provider, 'trading_day': target.isoformat(), 'last_completed_day': prior.isoformat(),
             'calendar': calendar, 'instruments': instruments, 'observed_at_utc': _utc(now),

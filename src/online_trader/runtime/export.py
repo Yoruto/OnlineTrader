@@ -449,6 +449,18 @@ def _normalize_side(direction) -> str:
     return _SIDE_LABELS.get(str(direction).upper(), str(direction))
 
 
+def _resolve_native_direction(direction, effect=None):
+    if direction is None:
+        return None
+    upper = str(direction).upper()
+    if upper in {'BUY', 'SELL'}:
+        return upper
+    if upper in {'LONG', 'SHORT'}:
+        is_open = str(effect or '').upper() == 'OPEN'
+        return 'BUY' if (upper == 'LONG') == is_open else 'SELL'
+    return direction
+
+
 def _normalize_offset(offset) -> str:
     if offset is None:
         return ''
@@ -567,6 +579,7 @@ def build_standalone_report(
     trade_records: Sequence[Mapping] = (),
     coverage: Sequence[Mapping] = (),
     view: Mapping | None = None,
+    live_snapshot: Mapping | None = None,
     from_day: str | None = None,
     to_day: str | None = None,
 ) -> dict:
@@ -616,6 +629,21 @@ def build_standalone_report(
                     **{key: metrics.get(key) for key in _FUND_KEYS},
                 }
 
+    if (
+        isinstance(live_snapshot, Mapping)
+        and live_snapshot.get('account_key') in (None, account_key)
+        and isinstance(live_snapshot.get('funds'), Mapping)
+    ):
+        snap_day = live_snapshot.get('trading_day')
+        snap_funds = live_snapshot['funds']
+        if _inside_range(snap_day, from_day, to_day) and snap_day not in funds_by_day and snap_funds.get('balance') is not None:
+            funds_by_day[snap_day] = {
+                'trading_day': snap_day,
+                'observed_at_utc': live_snapshot.get('observed_at_utc') or datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+                'source': 'CURRENT_SESSION',
+                **{key: snap_funds.get(key) for key in _FUND_KEYS},
+            }
+
     sorted_days = sorted(funds_by_day)
     daily_rows = _apply_daily_pnl_and_returns([funds_by_day[day] for day in sorted_days])
 
@@ -645,6 +673,69 @@ def build_standalone_report(
             'status': record.get('status') or 'OBSERVED',
             'source_label': _source_label(record.get('status')),
         })
+
+    historical_trade_days = {row['trading_day'] for row in normalized_trades if row.get('trading_day')}
+    live_trade_days: set[str] = set()
+    if isinstance(live_snapshot, Mapping) and live_snapshot.get('account_key') in (None, account_key):
+        snap_day = live_snapshot.get('trading_day')
+        snap_observed = live_snapshot.get('observed_at_utc')
+        for item in live_snapshot.get('trades') or ():
+            if not isinstance(item, Mapping):
+                continue
+            day = item.get('trading_day') or snap_day
+            if not _inside_range(day, from_day, to_day) or day in historical_trade_days:
+                continue
+            live_trade_days.add(day)
+            source_ns = item.get('source_time_ns')
+            raw_dir = _resolve_native_direction(item.get('direction'), item.get('effect'))
+            normalized_trades.append({
+                'trading_day': day,
+                'trade_id': str(item.get('trade_id') or item.get('native_trade_id') or ''),
+                'order_id': str(item.get('order_id') or item.get('native_order_id') or ''),
+                'contract_id': str(item.get('contract_id') or ''),
+                'side': _normalize_side(raw_dir),
+                'offset': _normalize_offset(item.get('offset') or item.get('offset_kind') or item.get('effect')),
+                'quantity': _decimal_str(_safe_decimal(item.get('quantity'))),
+                'price': _decimal_str(_safe_decimal(item.get('price'))),
+                'commission': _decimal_str(_safe_decimal(item.get('commission'))),
+                'source_time_ns': str(source_ns) if source_ns is not None else None,
+                'trade_time_bj': _format_beijing_ns(source_ns),
+                'observed_at_utc': snap_observed,
+                'observed_at_bj': _format_beijing_iso(snap_observed),
+                'status': 'CURRENT_SESSION',
+                'source_label': _source_label('CURRENT_SESSION'),
+            })
+    if isinstance(view, Mapping):
+        view_day = (view.get('account_metrics') or {}).get('trading_day') if isinstance(view.get('account_metrics'), Mapping) else None
+        for item in view.get('trades') or ():
+            if not isinstance(item, Mapping):
+                continue
+            day = item.get('trading_day') or view_day
+            if not _inside_range(day, from_day, to_day) or day in historical_trade_days or day in live_trade_days:
+                continue
+            source_ns = item.get('source_time_ns')
+            raw_dir = _resolve_native_direction(item.get('direction'), item.get('effect'))
+            trade_id = str(item.get('native_trade_id') or item.get('trade_id') or '')
+            if not trade_id and isinstance(item.get('trade_key'), (list, tuple)) and len(item['trade_key']) >= 3:
+                trade_id = str(item['trade_key'][2] or '')
+            order_id = str(item.get('native_order_id') or item.get('order_id') or item.get('child_order_id') or '')
+            normalized_trades.append({
+                'trading_day': day,
+                'trade_id': trade_id,
+                'order_id': order_id,
+                'contract_id': str(item.get('contract_id') or ''),
+                'side': _normalize_side(raw_dir),
+                'offset': _normalize_offset(item.get('offset') or item.get('offset_kind') or item.get('effect')),
+                'quantity': _decimal_str(_safe_decimal(item.get('quantity'))),
+                'price': _decimal_str(_safe_decimal(item.get('price'))),
+                'commission': _decimal_str(_safe_decimal(item.get('commission'))),
+                'source_time_ns': str(source_ns) if source_ns is not None else None,
+                'trade_time_bj': _format_beijing_ns(source_ns),
+                'observed_at_utc': item.get('observed_at_utc'),
+                'observed_at_bj': _format_beijing_iso(item.get('observed_at_utc')),
+                'status': 'CURRENT_SESSION',
+                'source_label': _source_label('CURRENT_SESSION'),
+            })
     normalized_trades.sort(
         key=lambda item: (
             item['trading_day'] or '',
@@ -685,6 +776,77 @@ def build_standalone_report(
             'source_status': record.get('status') or 'OBSERVED',
             'source_label': _source_label(record.get('status')),
         })
+
+    historical_order_days = {row['trading_day'] for row in normalized_orders if row.get('trading_day')}
+    live_order_days: set[str] = set()
+    if isinstance(live_snapshot, Mapping) and live_snapshot.get('account_key') in (None, account_key):
+        snap_day = live_snapshot.get('trading_day')
+        snap_observed = live_snapshot.get('observed_at_utc')
+        for item in live_snapshot.get('orders') or ():
+            if not isinstance(item, Mapping):
+                continue
+            day = item.get('trading_day') or snap_day
+            if not _inside_range(day, from_day, to_day) or day in historical_order_days:
+                continue
+            live_order_days.add(day)
+            qty = _safe_decimal(item.get('quantity'))
+            rem = _safe_decimal(item.get('remaining'))
+            filled = qty - rem if qty is not None and rem is not None and qty >= rem else None
+            source_ns = item.get('source_time_ns')
+            raw_dir = _resolve_native_direction(item.get('direction'), item.get('effect'))
+            normalized_orders.append({
+                'trading_day': day,
+                'order_id': str(item.get('order_id') or item.get('native_order_id') or ''),
+                'contract_id': str(item.get('contract_id') or ''),
+                'side': _normalize_side(raw_dir),
+                'offset': _normalize_offset(item.get('offset') or item.get('native_offset') or item.get('effect')),
+                'quantity': _decimal_str(qty),
+                'filled_qty': _decimal_str(filled),
+                'remaining': _decimal_str(rem),
+                'limit_price': _decimal_str(_safe_decimal(item.get('limit_price'))),
+                'status': _normalize_order_status(item.get('status') or item.get('broker_state')),
+                'source_time_ns': str(source_ns) if source_ns is not None else None,
+                'order_time_bj': _format_beijing_ns(source_ns),
+                'message': str(item.get('last_msg') or item.get('message') or item.get('native_message') or ''),
+                'observed_at_utc': snap_observed,
+                'observed_at_bj': _format_beijing_iso(snap_observed),
+                'source_status': 'CURRENT_SESSION',
+                'source_label': _source_label('CURRENT_SESSION'),
+            })
+    if isinstance(view, Mapping):
+        view_day = (view.get('account_metrics') or {}).get('trading_day') if isinstance(view.get('account_metrics'), Mapping) else None
+        for item in view.get('orders') or ():
+            if not isinstance(item, Mapping):
+                continue
+            day = item.get('native_trading_day') or item.get('trading_day') or view_day
+            if not _inside_range(day, from_day, to_day) or day in historical_order_days or day in live_order_days:
+                continue
+            qty = _safe_decimal(item.get('original_qty') if item.get('original_qty') is not None else item.get('quantity'))
+            filled = _safe_decimal(item.get('filled_qty'))
+            rem = _safe_decimal(item.get('potential_remaining'))
+            if rem is None and qty is not None and filled is not None and qty >= filled:
+                rem = qty - filled
+            source_ns = item.get('source_time_ns')
+            raw_dir = _resolve_native_direction(item.get('direction'), item.get('effect'))
+            normalized_orders.append({
+                'trading_day': day,
+                'order_id': str(item.get('native_order_id') or item.get('order_id') or item.get('child_order_id') or ''),
+                'contract_id': str(item.get('contract_id') or ''),
+                'side': _normalize_side(raw_dir),
+                'offset': _normalize_offset(item.get('native_offset') or item.get('offset') or item.get('effect')),
+                'quantity': _decimal_str(qty),
+                'filled_qty': _decimal_str(filled),
+                'remaining': _decimal_str(rem),
+                'limit_price': _decimal_str(_safe_decimal(item.get('limit_price'))),
+                'status': _normalize_order_status(item.get('broker_state') or item.get('status')),
+                'source_time_ns': str(source_ns) if source_ns is not None else None,
+                'order_time_bj': _format_beijing_ns(source_ns),
+                'message': str(item.get('native_message') or item.get('last_msg') or item.get('message') or ''),
+                'observed_at_utc': item.get('observed_at_utc'),
+                'observed_at_bj': _format_beijing_iso(item.get('observed_at_utc')),
+                'source_status': 'CURRENT_SESSION',
+                'source_label': _source_label('CURRENT_SESSION'),
+            })
     normalized_orders.sort(
         key=lambda item: (
             item['trading_day'] or '',

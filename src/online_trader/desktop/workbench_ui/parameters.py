@@ -1328,4 +1328,10 @@ class ParameterWorkspace:
             return
         self._offset_requested_input = requested
         self.offset_preview.setText('正在读取原生日线和当前振幅…')
-        self._actions.read_offset(requested[:3])
+        try:
+            self._actions.read_offset(requested[:3])
+        except TraderError as error:
+            self._offset_requested_input = None
+            detail = str(error) or '无法启动行情读取，请稍后重试。'
+            self.calculator.error_label.setText(detail)
+            self.offset_preview.setText(detail)

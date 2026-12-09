@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from online_trader.configuration.dsv import DsvProfile
+from online_trader.configuration.dsv import DsvProfile, OPTIONAL_TRADE_DEFAULTS
 from online_trader.errors import TraderError
 
 
@@ -564,6 +564,42 @@ class TradeParametersPanel(QWidget):
                 ('switch', 'cont_stop_day_stop', '延续开止损后日停', '延续开触发止损后当日不再开新仓'),
             ),
         ))
+        card.body_layout.addWidget(self._make_switch_with_inline(
+            'morning_open_gap_block_enabled', '早盘开盘跳空保护', card,
+            switch_tip='日盘早盘追价窗口内且夜盘无开仓成交时，早盘开盘价同向跳空超阈值则拦截',
+            inline_specs=(
+                ('input', 'morning_open_gap_ratio', '跳空比例', 'ratio', '', '早盘开盘价相对触发线允许的最大同向跳空比例（默认 0.03）', 68),
+            ),
+        ))
+        card.body_layout.addWidget(self._make_switch_with_inline(
+            'first_minute_jump_block_enabled', '开盘首分钟跳空日停', card,
+            switch_tip='开盘观察窗口内最新价偏离触发线达到止盈距离的设定比例时，触发该合约当日停开',
+            inline_specs=(
+                ('input', 'first_minute_observation_seconds', '观察窗口', 'decimal', '秒', '开盘首分钟跳空与贴线滞回的观察秒数（默认 60）', 64),
+                ('input', 'open_jump_block_ratio', '跳空日停比例', 'ratio', '', '开盘观察窗口内偏离触发线达到止盈距离的该比例时触发当日停开（默认 0.8）', 68),
+            ),
+        ))
+        card.body_layout.addWidget(self._make_switch_with_inline(
+            'first_minute_hysteresis_enabled', '开盘首分钟贴线滞回', card,
+            switch_tip='开盘观察窗口内最新价贴近触发线时锁定滞回，需反向回撤后重新触发才放行',
+            inline_specs=(
+                ('input', 'first_minute_hysteresis_ticks', '贴线阈值', 'decimal', '跳', '触发滞回锁定的最小变动价位倍数（默认 1.5）', 64),
+                ('input', 'hysteresis_points', '全局滞回', 'decimal', '点', '0 表示自动使用品种止损偏移作为滞回距离', 64),
+            ),
+        ))
+        card.body_layout.addWidget(self._make_switch_with_inline(
+            'near_limit_block_enabled', '涨跌停边界拦截', card,
+            switch_tip='最新价距离涨跌停板小于设定比例时禁止新开仓',
+            inline_specs=(
+                ('input', 'near_limit_ratio', '距涨跌停比例', 'ratio', '', '最新价距涨跌停板的最小安全比例（默认 0.01，即 1%）', 68),
+            ),
+        ))
+        self._add_two_col_grid(card, [
+            self._make_switch('geometry_filter_enabled', '启用几何振幅过滤（振幅 ≥ 2O−S 暂停）', card,
+                              tooltip='当日累计振幅大于等于 2×开仓偏移−止损偏移 时暂停该合约新开仓'),
+            self._make_switch('take_profit_limit_block_enabled', '止盈价超涨跌停禁开', card,
+                              tooltip='理论触发价加减止盈偏移超出涨跌停板时禁止新开仓'),
+        ])
         parent_layout.addWidget(card)
 
     def _build_protection_card(self, parent_layout: QVBoxLayout):
@@ -646,10 +682,6 @@ class TradeParametersPanel(QWidget):
             self._make_input('position_sync_seconds', '持仓同步检测周期', 'decimal', card, unit='秒'),
             self._make_input('max_quote_age_seconds', '最大行情年龄', 'decimal', card, unit='秒',
                              tooltip='超过该秒数的过旧行情不用于开仓（0 表示不限）'),
-            self._make_input('open_jump_block_ratio', '首分钟跳空日停比例', 'ratio', card,
-                             tooltip='开盘首分钟偏离触发线达到止盈距离的该比例时触发当日停开'),
-            self._make_input('hysteresis_points', '全局滞回点数', 'decimal', card, unit='点',
-                             tooltip='0 表示自动使用品种止损偏移作为滞回距离'),
             self._make_input('no_chase_tolerance', '追价容差', 'decimal', card),
             self._make_input('limit_fallback_ratio', '限价后备比例', 'ratio', card),
             self._make_input('open_gap_max_ratio', '开盘价差比例', 'ratio', card),
@@ -752,9 +784,13 @@ class TradeParametersPanel(QWidget):
         self._loading = True
         try:
             for key, widget in self.parameter_fields.items():
-                if key not in trade:
+                if key in trade:
+                    raw_val = trade[key]
+                elif key in OPTIONAL_TRADE_DEFAULTS:
+                    raw_val = OPTIONAL_TRADE_DEFAULTS[key]
+                else:
                     continue
-                text = self._format_value(trade[key], self._field_types[key])
+                text = self._format_value(raw_val, self._field_types[key])
                 if isinstance(widget, QComboBox):
                     widget.setCurrentText(text)
                 else:
@@ -763,6 +799,8 @@ class TradeParametersPanel(QWidget):
             for key, check in self.parameter_switches.items():
                 if key in trade:
                     check.setChecked(bool(trade[key]))
+                elif key in OPTIONAL_TRADE_DEFAULTS:
+                    check.setChecked(bool(OPTIONAL_TRADE_DEFAULTS[key]))
             if self.schedule_enabled_check is not None:
                 self.schedule_enabled_check.setChecked(bool(settings['schedule']['enabled']))
             for key, field in self.schedule_fields.items():
@@ -787,6 +825,15 @@ class TradeParametersPanel(QWidget):
                 and self.parameter_switches['half_stage2'].isChecked()
             )
             self.parameter_fields['half_stage2_trigger_ratio'].setEnabled(stage2_ready)
+        if 'first_minute_observation_seconds' in self.parameter_fields:
+            obs_ready = (
+                self.parameter_switches.get('first_minute_jump_block_enabled') is not None
+                and self.parameter_switches['first_minute_jump_block_enabled'].isChecked()
+            ) or (
+                self.parameter_switches.get('first_minute_hysteresis_enabled') is not None
+                and self.parameter_switches['first_minute_hysteresis_enabled'].isChecked()
+            )
+            self.parameter_fields['first_minute_observation_seconds'].setEnabled(obs_ready)
 
     def _emit_draft_committed(self):
         if self._loading:
@@ -882,9 +929,17 @@ class TradeParametersPanel(QWidget):
         for key in self.parameter_fields:
             if key in trade:
                 trade[key] = self._parse_widget(key)
+            elif key in OPTIONAL_TRADE_DEFAULTS:
+                parsed = self._parse_widget(key)
+                if parsed != OPTIONAL_TRADE_DEFAULTS[key]:
+                    trade[key] = parsed
         for key, check in self.parameter_switches.items():
             if key in trade:
                 trade[key] = bool(check.isChecked())
+            elif key in OPTIONAL_TRADE_DEFAULTS:
+                checked = bool(check.isChecked())
+                if checked != bool(OPTIONAL_TRADE_DEFAULTS[key]):
+                    trade[key] = checked
         if self.schedule_enabled_check is not None:
             record['settings']['schedule']['enabled'] = bool(self.schedule_enabled_check.isChecked())
         for key, field in self.schedule_fields.items():
@@ -962,16 +1017,26 @@ class TradeParametersPanel(QWidget):
         changed: list[str] = []
         needs_restart = False
         for key, widget in self.parameter_fields.items():
-            if key not in target_trade:
+            if key in target_trade:
+                base_val = target_trade[key]
+            elif key in OPTIONAL_TRADE_DEFAULTS:
+                base_val = OPTIONAL_TRADE_DEFAULTS[key]
+            else:
                 continue
             cur = widget.currentText().strip() if isinstance(widget, QComboBox) else widget.text().strip()
-            base_text = self._format_value(target_trade[key], self._field_types[key])
+            base_text = self._format_value(base_val, self._field_types[key])
             if cur != base_text:
                 changed.append(key)
                 if key in _RESTART_TRADE_KEYS:
                     needs_restart = True
         for key, check in self.parameter_switches.items():
-            if key in target_trade and bool(check.isChecked()) != bool(target_trade[key]):
+            if key in target_trade:
+                base_sw = bool(target_trade[key])
+            elif key in OPTIONAL_TRADE_DEFAULTS:
+                base_sw = bool(OPTIONAL_TRADE_DEFAULTS[key])
+            else:
+                continue
+            if bool(check.isChecked()) != base_sw:
                 changed.append(key)
         if self.schedule_enabled_check is not None:
             if bool(self.schedule_enabled_check.isChecked()) != bool(target_settings['schedule']['enabled']):

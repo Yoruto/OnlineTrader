@@ -229,13 +229,20 @@ def compile_start_scope(request, store, metadata, *, now=None, ledger_path=None)
                 raise ValueError()
             ends.extend(closes)
         end = max(ends)
+        from datetime import date as _date
+        from online_trader.runtime.startup_metadata import day_rollover_cutoff
+
+        coverage_end = _utc(record['coverage_to_utc'])
+        rollover_end = day_rollover_cutoff(_date.fromisoformat(day)).astimezone(timezone.utc)
+        if rollover_end <= coverage_end:
+            end = max(end, rollover_end)
         # A single cabinet day can begin on Friday night and finish on Monday.
         # The metadata reader proves the intervening trading-date flags and
         # rejects unconfirmed holiday-night gaps; do not truncate that day at
         # an arbitrary 36-hour wall-clock boundary.
         if end - instant > timedelta(days=4):
             raise ValueError()
-        if not _utc(record['coverage_from_utc']) <= instant < end <= _utc(record['coverage_to_utc']):
+        if not _utc(record['coverage_from_utc']) <= instant < end <= coverage_end:
             raise ValueError()
         effective = dsv_startup_profile(source_profile)
         maximum, targets = _limits(effective)
