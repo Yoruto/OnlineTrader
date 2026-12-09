@@ -349,13 +349,14 @@ class WorkbenchSessionToolsCoordinator:
             return
         from online_trader.desktop.reports import StandaloneReportsWindow
 
-        host.dashboard.account_history.ensure_account_history()
+        host.dashboard.account_history.request_live_account_snapshot()
         if host._reports_window is None or not isinstance(host._reports_window, StandaloneReportsWindow):
             if host._reports_window is not None:
                 host._reports_window.close()
             host._reports_window = StandaloneReportsWindow(
                 host.dashboard.account_history.standalone_report_data,
                 refresh_history=lambda: host.dashboard.account_history.request_account_history(force=True),
+                refresh_live=host.dashboard.account_history.request_live_account_snapshot,
             )
         else:
             host._reports_window.refresh()

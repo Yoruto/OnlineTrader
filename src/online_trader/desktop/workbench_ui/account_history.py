@@ -556,6 +556,19 @@ class AccountHistoryPanel:
     def ensure_account_history(self) -> None:
         self.request_account_history(force=False)
 
+    def request_live_account_snapshot(self) -> None:
+        self.ensure_account_history()
+        binding = self._view_binding()
+        if (
+            not self._is_runtime()
+            or self._is_closing()
+            or binding is None
+            or self.account_history_binding != binding
+            or self.account_history_pending
+        ):
+            return
+        self._enqueue_live_account_snapshot()
+
     def request_account_history(self, *, force: bool = False) -> None:
         binding = self._view_binding()
         if not self._is_runtime() or self._is_closing() or binding is None:
@@ -609,6 +622,7 @@ class AccountHistoryPanel:
         self._enqueue_live_account_snapshot()
 
     def _enqueue_live_account_snapshot(self) -> None:
+        self._live_account_snapshot = None
         self.account_history_request_number += 1
         request_id = f'{self.account_history_generation}:{self.account_history_request_number}'
         request = {
@@ -637,9 +651,25 @@ class AccountHistoryPanel:
             or value.get('account_key') != binding[0]
             or value.get('status') != 'READY'
         ):
+            if self._live_account_snapshot is not None:
+                self._live_account_snapshot = None
+                self._on_reports_changed()
             return
         self._live_account_snapshot = value
         self._on_reports_changed()
+
+    def fail_live_account_snapshot(self, response: ProjectionRecord) -> None:
+        binding = self.account_history_binding
+        if (
+            binding is None
+            or response.get('history_generation') != self.account_history_generation
+            or tuple(response.get('history_binding') or ()) != binding
+            or binding != self._view_binding()
+        ):
+            return
+        if self._live_account_snapshot is not None:
+            self._live_account_snapshot = None
+            self._on_reports_changed()
 
     def _enqueue_account_history(self, section, cursor):
         self.account_history_request_number += 1
@@ -869,10 +899,10 @@ class AccountHistoryPanel:
         if start != '全部' and end != '全部' and start > end:
             QMessageBox.warning(self._parent, title, '起始交易日不能晚于结束交易日，请调整筛选区间。')
             return
-        report = self.standalone_report_data(
-            None if start == '全部' else start,
-            None if end == '全部' else end,
-        )
+        self.request_live_account_snapshot()
+        from_day = None if start == '全部' else start
+        to_day = None if end == '全部' else end
+        report = self.standalone_report_data(from_day, to_day)
         records = report.get(section, [])
         if not records:
             QMessageBox.information(self._parent, title, '当前筛选区间下没有可导出的记录。')
@@ -880,6 +910,8 @@ class AccountHistoryPanel:
         path, _ = QFileDialog.getSaveFileName(self._parent, title, default_name, 'Excel (*.xlsx);;CSV (*.csv)')
         if not path:
             return
+        report = self.standalone_report_data(from_day, to_day)
+        records = report.get(section, [])
         spec = STANDALONE_REPORT_TABLES[section]
         headers = [label for _, label, _ in spec]
         numeric_cols = [label for _, label, is_num in spec if is_num]
@@ -920,14 +952,7 @@ class AccountHistoryPanel:
     def export_standalone_daily_report_dialog(self) -> None:
         from online_trader.runtime.export import _validate_day, export_standalone_daily_report
 
-        self.ensure_account_history()
-        if (
-            self._is_runtime()
-            and not self._is_closing()
-            and self.account_history_binding is not None
-            and not self.account_history_pending
-        ):
-            self._enqueue_live_account_snapshot()
+        self.request_live_account_snapshot()
         report = self.standalone_report_data(None, None)
         days = sorted(report.get('days', []), reverse=True)
         view = self._get_view()

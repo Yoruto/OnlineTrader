@@ -36,14 +36,14 @@ from online_trader.errors import TraderError
 SIMNOW_BROKER_ID = '9999'
 SIMNOW_APP_ID = 'simnow_client_test'
 SIMNOW_AUTH_CODE = '0000000000000000'
+# Main SimNow trading-environment fronts only; 7x24 fronts (40001 / 10130) use a
+# separate ledger and do not carry main-environment historical settlement statements.
 SIMNOW_TRADE_FRONTS: tuple[str, ...] = (
     'tcp://182.254.243.31:30001',
     'tcp://182.254.243.31:30002',
     'tcp://182.254.243.31:30003',
-    'tcp://182.254.243.31:40001',
     'tcp://180.168.146.187:10201',
     'tcp://180.168.146.187:10202',
-    'tcp://180.168.146.187:10130',
 )
 _SETTLEMENT_PROTOCOL_VERSION = 'CTP_SETTLEMENT_WORKER/1'
 _MAX_REQUEST_BYTES = 65_536

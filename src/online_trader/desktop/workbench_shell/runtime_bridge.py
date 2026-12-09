@@ -490,8 +490,13 @@ class WorkbenchRuntimeBridge:
 
     def runtime_query_failed(self, response: Mapping[str, Any]) -> None:
         host = self._host
-        if not host._closing and response.get('kind') == 'history':
+        if host._closing:
+            return
+        kind = response.get('kind')
+        if kind == 'history':
             host.dashboard.account_history.fail_account_history(response)
+        elif kind == 'account':
+            host.dashboard.account_history.fail_live_account_snapshot(response)
 
     def refresh_history_reports(self) -> None:
         from online_trader.desktop.reports import StandaloneReportsWindow
