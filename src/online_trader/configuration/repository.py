@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from online_trader.configuration.dsv import DsvProfile
+from online_trader.configuration.dsv import DsvProfile, OPTIONAL_TRADE_KEYS
 from online_trader.configuration.files import load_profile, publish_replace_bytes
 from online_trader.contracts.codec import canonical_bytes, strict_loads
 from online_trader.errors import TraderError
@@ -39,33 +39,40 @@ def _read_bounded_json(root: Path, name: str):
         raise TraderError('E_RUNTIME_CONFIG', f'Cannot read a valid {name}') from None
 
 
-def merge_settings(defaults, overrides):
+def merge_settings(defaults, overrides, *, _path: tuple[str, ...] = ()):
     if type(defaults) is not dict or type(overrides) is not dict:
         raise ValueError()
+    allowed_optional = OPTIONAL_TRADE_KEYS if _path == ('trade',) else frozenset()
     result = copy.deepcopy(defaults)
     for key, value in overrides.items():
-        if key not in defaults:
+        if key not in defaults and key not in allowed_optional:
             raise ValueError()
-        result[key] = (
-            merge_settings(defaults[key], value)
-            if type(defaults[key]) is dict and type(value) is dict
-            else copy.deepcopy(value)
-        )
+        if key in defaults and type(defaults[key]) is dict and type(value) is dict:
+            result[key] = merge_settings(defaults[key], value, _path=(*_path, key))
+        else:
+            result[key] = copy.deepcopy(value)
     return result
 
 
-def settings_diff(defaults, desired):
-    if type(defaults) is not dict or type(desired) is not dict or defaults.keys() != desired.keys():
+def settings_diff(defaults, desired, *, _path: tuple[str, ...] = ()):
+    if type(defaults) is not dict or type(desired) is not dict:
+        raise TraderError('E_RUNTIME_CONFIG', 'The saved parameters differ from the version configuration schema')
+    allowed_optional = OPTIONAL_TRADE_KEYS if _path == ('trade',) else frozenset()
+    extra_in_desired = desired.keys() - defaults.keys()
+    missing_in_desired = defaults.keys() - desired.keys()
+    if missing_in_desired or not (extra_in_desired <= allowed_optional):
         raise TraderError('E_RUNTIME_CONFIG', 'The saved parameters differ from the version configuration schema')
     result = {}
     for key in defaults:
         before, after = defaults[key], desired[key]
         if type(before) is dict and type(after) is dict:
-            nested = settings_diff(before, after)
+            nested = settings_diff(before, after, _path=(*_path, key))
             if nested:
                 result[key] = nested
         elif before != after:
             result[key] = copy.deepcopy(after)
+    for key in sorted(extra_in_desired):
+        result[key] = copy.deepcopy(desired[key])
     return result
 
 

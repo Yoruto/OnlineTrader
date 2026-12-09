@@ -76,6 +76,7 @@ OPTIONAL_TRADE_DEFAULTS = {
     "near_limit_ratio": "0.01",
     "take_profit_limit_block_enabled": True,
 }
+OPTIONAL_TRADE_KEYS = frozenset(_OPTIONAL_DURATIONS | _OPTIONAL_RATIOS | _OPTIONAL_SWITCHES)
 _RATIOS = frozenset(key for key in _DECIMALS if key.endswith("_ratio")) | {"total_margin_cap"}
 _SYMBOL_REQUIRED = frozenset({"name", "code", "open_offset", "stop_offset", "profit_offset", "order_volume", "half_close_ratio", "hysteresis_points"})
 _SYMBOL_DECIMALS = ("open_offset", "stop_offset", "profit_offset", "half_close_ratio", "hysteresis_points")
