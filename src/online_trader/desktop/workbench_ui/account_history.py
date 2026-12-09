@@ -169,6 +169,7 @@ class AccountHistoryPanel:
         self.account_history_generation = 0
         self.account_history_request_number = 0
         self.account_history_records = {'funds': {}, 'orders': {}, 'trades': {}}
+        self.account_history_staging = {}
         self.account_history_coverage = []
         self.account_history_sync_status: dict[str, dict[str, object]] = {}
         self.account_history_pending = set()
@@ -578,6 +579,7 @@ class AccountHistoryPanel:
         old_account = self.account_history_binding[0] if self.account_history_binding else None
         self.account_history_binding = binding
         self.account_history_generation += 1
+        self.account_history_staging = {}
         self.account_history_pending.clear()
         self.account_history_error = None
         self._refresh_needed = False
@@ -623,6 +625,7 @@ class AccountHistoryPanel:
             self._enqueue(request)
         except TraderError as error:
             self.account_history_pending.discard(request_id)
+            self.account_history_staging.pop(section, None)
             self.account_history_error = error.code
             self._render_account_history()
 
@@ -638,6 +641,7 @@ class AccountHistoryPanel:
             or value.get('account_key') != self.account_history_binding[0]
             or value.get('schema_version') != 'ONLINE_TRADER_ACCOUNT_DAY_HISTORY/1'
         ):
+            self.account_history_staging.pop(section, None)
             self.account_history_error = 'E_SCHEMA'
             self._render_account_history()
             return
@@ -645,15 +649,19 @@ class AccountHistoryPanel:
         if isinstance(value.get('sync_status'), dict):
             self.account_history_sync_status = dict(value['sync_status'])
         if section in self.account_history_records:
-            records = self.account_history_records[section]
+            records = self.account_history_staging.setdefault(section, {})
             for record in value.get('records', []):
                 key = (record.get('trading_day'), record.get('gateway_identity'), record.get('record_id'))
                 records[key] = record
         cursor = value.get('next_cursor')
         if cursor:
             self._enqueue_account_history(section, cursor)
-        elif (
-            section == 'trades'
+        elif section in self.account_history_records:
+            # Replace only after the complete page chain succeeds; failed refreshes keep the last good view.
+            self.account_history_records[section] = self.account_history_staging.pop(section, {})
+        if (
+            not cursor
+            and section == 'trades'
             and not self.account_history_records['trades']
             and self.account_history_binding not in self._startup_history_refreshed
         ):
@@ -666,6 +674,7 @@ class AccountHistoryPanel:
         if not self._accepts_response(response):
             return
         self.account_history_pending.discard(response.get('request_id'))
+        self.account_history_staging.pop(response.get('section'), None)
         self.account_history_error = response.get('code') or 'E_RUNTIME_QUERY'
         self._render_account_history()
 
@@ -694,7 +703,7 @@ class AccountHistoryPanel:
         status = f"已读取成交 {len(self.account_history_records['trades'])} 笔"
         if partial or failed:
             status += f' · {partial + failed} 日同步不完整'
-        order_status = f"旧版柜台快照 · 委托 {len(self.account_history_records['orders'])} 笔"
+        order_status = '历史委托未同步（当前仅同步官方结算单）'
         if self.account_history_pending:
             status = '正在读取历史…'
             order_status = status

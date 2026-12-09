@@ -391,38 +391,6 @@ def _scope(db, account_key):
     return rows[0]
 
 
-def read_settlement_trades(path, account_key, *, from_day: str, to_day: str) -> dict:
-    """Read cached official settlement trades and per-day TRADES sync status (read-only, T-1 and earlier)."""
-    target = Path(path).resolve()
-    if not target.is_file():
-        return {'day_status': {}, 'trades': []}
-    try:
-        with closing(_open_readonly(target)) as db:
-            _scope(db, account_key)
-            tables = _existing_tables(db)
-            day_status = {
-                row['trading_day']: row['status']
-                for row in _read_day_sync_rows(db, tables, from_day=from_day, to_day=to_day)
-                if row['category'] == 'TRADES'
-            }
-            trades = []
-            if 'historical_trades' in tables:
-                for row in db.execute(
-                    'SELECT trading_day, contract_id, direction, payload_json FROM historical_trades '
-                    'WHERE trading_day BETWEEN ? AND ? ORDER BY trading_day, contract_id, trade_id',
-                    (from_day, to_day),
-                ):
-                    material = _loads_cached_section(row['payload_json'], dict)
-                    trades.append({
-                        'trading_day': row['trading_day'], 'contract_id': row['contract_id'],
-                        'direction': row['direction'], 'quantity': material.get('quantity'),
-                        'price': material.get('price'),
-                    })
-    except sqlite3.Error as error:
-        raise TraderError('E_STORAGE', 'Cannot read the broker history cache') from error
-    return {'day_status': day_status, 'trades': trades}
-
-
 def recent_history(path, account_key, *, before=None, limit=5):
     """Legacy read-only endpoint retained until PR-4 removes ViewProcess; intraday snapshots are no longer cached."""
     if type(limit) is not int or not 1 <= limit <= 20:

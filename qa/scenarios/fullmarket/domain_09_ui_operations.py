@@ -27,6 +27,18 @@ DOMAIN = "09_UI_AND_USER_ACTIONS"
 DAY = "2026-11-25"
 
 
+def _market_feed_warning(state: dict[str, Any]) -> str | None:
+    return next(
+        (
+            str(text)
+            for text in state.get("toolbar_status", ())
+            if str(text).startswith("行情 ")
+            and ("滞后" in str(text) or "待核对" in str(text))
+        ),
+        None,
+    )
+
+
 def _case_real_qt_workbench_trade_and_warning_closure(work_dir: Path) -> dict[str, Any]:
     """D9-01..D9-07: Real Qt Workbench verifies param consistency, orders/trades/cycles display, warning closure, and buttons."""
     assert_offline_qa_environment(block_tqsdk=True)
@@ -126,13 +138,34 @@ def _case_real_qt_workbench_trade_and_warning_closure(work_dir: Path) -> dict[st
             # 4. Inject feed stall warning -> verify UI surfaces stall/warning -> fresh quote clears warning -> manual close via UI button
             push_round(f"{DAY}T01:10:12Z", None, None, drop_tick=True)
             gui.refresh()
-            gui.wait_until(
-                lambda s: any("滞后" in t or "待核对" in t for t in (s.get("toolbar_status") or [])) or bool(s.get("blocks_rows")),
+            stalled_state = gui.wait_until(
+                lambda s: _market_feed_warning(s) is not None,
                 timeout=8.0,
             )
-            # Recover feed & close via real UI 'close' button
+            stalled_warning = _market_feed_warning(stalled_state)
+            if stalled_warning is None:
+                raise AssertionError(f"Expected a visible market-feed warning, got {stalled_state.get('toolbar_status')}")
+
+            # Recover the feed and verify that the same toolbar warning clears before the manual close.
             push_round(f"{DAY}T01:10:14Z", "1061", "1054")
             gui.refresh()
+            recovered_state = gui.wait_until(
+                lambda s: _market_feed_warning(s) is None and "行情 已更新" in (s.get("toolbar_status") or []),
+                timeout=8.0,
+            )
+            recovered_market_status = next(
+                (str(text) for text in recovered_state.get("toolbar_status", ()) if str(text).startswith("行情 ")),
+                None,
+            )
+            warning_closure_verified = (
+                stalled_warning not in (recovered_state.get("toolbar_status") or [])
+                and _market_feed_warning(recovered_state) is None
+                and recovered_market_status == "行情 已更新"
+            )
+            if not warning_closure_verified:
+                raise AssertionError(
+                    f"Market-feed warning did not clear: before={stalled_warning!r}, after={recovered_market_status!r}"
+                )
             gui.wait_until(lambda s: len(s.get("cycles_rows") or []) == 1, timeout=8.0)
             gui.select_row("cycles", 0)
             gui.click_button("close", dialog_int=5)
@@ -155,7 +188,9 @@ def _case_real_qt_workbench_trade_and_warning_closure(work_dir: Path) -> dict[st
             expected_seq += 1
             oracle.set_authority_expectation("DISARMED")
             gui.close(force=True)
-        return {"markets_count": len(ui0.get("markets_rows") or []), "trades_displayed": 3, "warning_closure_verified": True}
+        return {"markets_count": len(ui0.get("markets_rows") or []), "trades_displayed": 3,
+                "warning_before": stalled_warning, "warning_after": recovered_market_status,
+                "warning_closure_verified": warning_closure_verified}
 
 
 def run(work_dir: Path) -> dict[str, object]:

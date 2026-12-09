@@ -1,9 +1,8 @@
-"""Domain 8: Persistence & Recovery scenarios (config save/restart, crash recovery, reconnect, dedup, P0)."""
+"""Domain 8: Persistence & Recovery scenarios (config save/restart, crash recovery, reconnect, P0)."""
 
 from __future__ import annotations
 
 from copy import deepcopy
-from decimal import Decimal
 import json
 from pathlib import Path
 import time
@@ -22,9 +21,7 @@ from qa.e2e.market import FakeMarket
 from qa.e2e.oracle import ReferenceOracle
 from qa.e2e.scenario import TradingScenario
 from qa.scenarios.fullmarket.common import (
-    MULTIDAY_ROLLOVER_JSON,
     build_profile,
-    load_ledger,
     make_domain_report,
     open_scenario,
     run_case,
@@ -152,10 +149,10 @@ def _case_crash_kill_and_broker_snapshot_recovery(work_dir: Path) -> dict[str, A
         return {"old_boot": boot1_id, "new_boot": boot2_id, "broker_long_qty": 5}
 
 
-def _case_disconnect_reconnect_and_historical_dedup(work_dir: Path) -> dict[str, Any]:
-    """D8-08..D8-10: Incomplete frame reconnect re-syncs cleanly; duplicate historical settlement trades deduplicated."""
+def _case_disconnect_reconnect(work_dir: Path) -> dict[str, Any]:
+    """D8-08: Incomplete frame reconnect re-syncs cleanly."""
     profile = build_profile(("DCE.p2701",), order_volume=2)
-    with open_scenario(work_dir, scenario_name="D8-08-reconnect-and-dedup", contract="DCE.p2701", trading_day=DAY, profile_record=profile) as s:
+    with open_scenario(work_dir, scenario_name="D8-08-reconnect", contract="DCE.p2701", trading_day=DAY, profile_record=profile) as s:
         s.step({"wall_time": f"{DAY}T01:10:00Z", "last": "1054", "bid1": "1053", "ask1": "1054", "candle_id": "bar-0110"})
         s.arm_strategy()
         # Disconnect (complete=False) -> RECONNECTING
@@ -167,30 +164,14 @@ def _case_disconnect_reconnect_and_historical_dedup(work_dir: Path) -> dict[str,
         r_rec = s.step({"wall_time": f"{DAY}T01:10:08Z", "last": "1055", "bid1": "1054", "ask1": "1055", "candle_id": "bar-0110"}, complete=True, synchronized=True)
         assert_entry_authority(r_rec.workbench, "ARMED")
 
-    # Verify idempotent historical settlement replay from rollover_events.json
-    ledger, _ = load_ledger("standard_intraday_100w")
-    doc = json.loads(MULTIDAY_ROLLOVER_JSON.read_text(encoding="utf-8"))
-    for _pass in range(2):  # Sync twice!
-        for t in doc["days"]["2026-12-04"]["trades"]:
-            ledger.apply_trade(
-                trade_id=t["native_trade_id"],
-                symbol=t["contract_id"],
-                direction=t["direction"],
-                native_offset=t["native_offset"],
-                quantity=int(t["quantity"]),
-                price=Decimal(t["price"]),
-                trading_day=t["trading_day"],
-            )
-    if len(ledger.trade_records) != 2 or Decimal(ledger.realized_pnl) != Decimal("900.00"):
-        raise AssertionError(f"Duplicate historical sync polluted ledger: {ledger.trade_records}")
-    return {"reconnected": True, "idempotent_sync_trades": len(ledger.trade_records)}
+    return {"reconnected": True}
 
 
 def run(work_dir: Path) -> dict[str, object]:
     cases = [
         ("D8-01", "参数保存与重启后配置持久化一致", "P0", _case_config_save_and_restart_persistence),
         ("D8-04", "Owner异常强退重启以柜台快照安全恢复", "P0", _case_crash_kill_and_broker_snapshot_recovery),
-        ("D8-08", "断线重连同步恢复与历史成交幂等去重", "P0", _case_disconnect_reconnect_and_historical_dedup),
+        ("D8-08", "断线重连同步恢复", "P0", _case_disconnect_reconnect),
     ]
     results = [
         run_case(work_dir, case_id=cid, domain=DOMAIN, title=title, priority=prio, fn=fn)

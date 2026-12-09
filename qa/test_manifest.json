@@ -1477,12 +1477,18 @@
       ],
       "broker_mode": "OFFLINE",
       "legacy": null,
-      "requirements": [],
+      "requirements": [
+        "PySide6"
+      ],
       "timeout_seconds": 30,
       "cases": [
+        "OfficialSettlementHistoryV2Tests.test_account_history_empty_refresh_clears_stale_section",
+        "OfficialSettlementHistoryV2Tests.test_account_history_failed_refresh_keeps_last_complete_section",
+        "OfficialSettlementHistoryV2Tests.test_account_history_refresh_replaces_section_only_after_last_page",
         "OfficialSettlementHistoryV2Tests.test_broker_report_uses_one_wal_snapshot_while_writer_commits",
         "OfficialSettlementHistoryV2Tests.test_contract_id_without_exchange_prefix_is_rejected_and_preserves_cache",
         "OfficialSettlementHistoryV2Tests.test_duplicate_click_is_rejected_and_full_sync_batches_by_calendar",
+        "OfficialSettlementHistoryV2Tests.test_e2e_runner_writes_scenario_report_path",
         "OfficialSettlementHistoryV2Tests.test_ended_trading_days_exclude_current_day_and_never_guess_mon_fri",
         "OfficialSettlementHistoryV2Tests.test_old_trade_cache_upgrades_and_history_table_distinguishes_zero_fee",
         "OfficialSettlementHistoryV2Tests.test_owner_tick_never_touches_history_writer",

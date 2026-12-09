@@ -1,6 +1,7 @@
 """PR-3 acceptance tests for official-settlement-only account-history.db (Schema v2)."""
 
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -29,6 +30,121 @@ from online_trader.runtime.owner_tick import execute_owner_tick
 
 
 class OfficialSettlementHistoryV2Tests(unittest.TestCase):
+    @staticmethod
+    def _account_history_panel_for_test():
+        from online_trader.desktop.workbench_ui.account_history import AccountHistoryPanel
+
+        panel = AccountHistoryPanel.__new__(AccountHistoryPanel)
+        panel.account_history_binding = ("SIM:SIMNOW:history-ui", "boot-1", "2026-11-13")
+        panel.account_history_generation = 1
+        panel.account_history_pending = set()
+        panel.account_history_records = {
+            "funds": {("2026-11-12", "SIMNOW", "old"): {"record_id": "old"}},
+            "orders": {},
+            "trades": {},
+        }
+        panel.account_history_staging = {}
+        panel.account_history_coverage = []
+        panel.account_history_sync_status = {}
+        panel.account_history_error = None
+        panel._accepts_response = lambda _response: True
+        panel._render_account_history = lambda: None
+        queued = []
+        panel._enqueue_account_history = lambda section, cursor: queued.append((section, cursor))
+        return panel, queued
+
+    @staticmethod
+    def _account_history_response(panel, request_id, records, next_cursor):
+        return {
+            "request_id": request_id,
+            "section": "funds",
+            "value": {
+                "account_key": panel.account_history_binding[0],
+                "schema_version": "ONLINE_TRADER_ACCOUNT_DAY_HISTORY/1",
+                "coverage": [],
+                "sync_status": {},
+                "records": records,
+                "next_cursor": next_cursor,
+            },
+        }
+
+    def test_account_history_refresh_replaces_section_only_after_last_page(self) -> None:
+        panel, queued = self._account_history_panel_for_test()
+        panel.account_history_pending.add("page-1")
+        panel.apply_account_history(self._account_history_response(
+            panel, "page-1",
+            [{"trading_day": "2026-11-13", "gateway_identity": "SIMNOW", "record_id": "new-1"}],
+            "next",
+        ))
+        self.assertEqual(
+            set(panel.account_history_records["funds"]),
+            {("2026-11-12", "SIMNOW", "old")},
+            "The last good view must remain visible while another page is loading",
+        )
+        self.assertEqual(queued, [("funds", "next")])
+
+        panel.account_history_pending.add("page-2")
+        panel.apply_account_history(self._account_history_response(
+            panel, "page-2",
+            [{"trading_day": "2026-11-13", "gateway_identity": "SIMNOW", "record_id": "new-2"}],
+            None,
+        ))
+        self.assertEqual(
+            set(panel.account_history_records["funds"]),
+            {
+                ("2026-11-13", "SIMNOW", "new-1"),
+                ("2026-11-13", "SIMNOW", "new-2"),
+            },
+        )
+        self.assertNotIn("funds", panel.account_history_staging)
+
+    def test_account_history_empty_refresh_clears_stale_section(self) -> None:
+        panel, _queued = self._account_history_panel_for_test()
+        panel.account_history_pending.add("empty-page")
+        panel.apply_account_history(self._account_history_response(panel, "empty-page", [], None))
+        self.assertEqual(panel.account_history_records["funds"], {})
+
+    def test_account_history_failed_refresh_keeps_last_complete_section(self) -> None:
+        panel, _queued = self._account_history_panel_for_test()
+        previous = dict(panel.account_history_records["funds"])
+        panel.account_history_pending.add("page-1")
+        panel.apply_account_history(self._account_history_response(
+            panel, "page-1",
+            [{"trading_day": "2026-11-13", "gateway_identity": "SIMNOW", "record_id": "partial"}],
+            "next",
+        ))
+        panel.account_history_pending.add("page-2")
+        panel.fail_account_history({"request_id": "page-2", "section": "funds", "code": "E_STORAGE"})
+        self.assertEqual(panel.account_history_records["funds"], previous)
+        self.assertNotIn("funds", panel.account_history_staging)
+        self.assertEqual(panel.account_history_error, "E_STORAGE")
+
+    def test_e2e_runner_writes_scenario_report_path(self) -> None:
+        from qa.test_runner import _execute_e2e_scenarios
+
+        report = {
+            "scenario": "FULLMARKET-TEST",
+            "status": "PASS",
+            "rounds_recorded": 1,
+            "counts": {"PASS": 1, "FAIL": 0, "TOTAL": 1},
+            "cases": [{"case_id": "D1", "status": "PASS"}],
+            "failure": None,
+        }
+        fake_module = SimpleNamespace(run=lambda _work_dir: report)
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("qa.e2e.runner._load_scenario_module", return_value=fake_module),
+                patch("qa.e2e.assert_offline_qa_environment"),
+            ):
+                results = _execute_e2e_scenarios(
+                    ("fullmarket/domain_01_market_time.py",),
+                    Path(tmp),
+                )
+            self.assertEqual(results[0]["status"], "PASS")
+            report_path = Path(results[0]["report_path"])
+            self.assertTrue(report_path.is_file())
+            self.assertEqual(json.loads(report_path.read_text(encoding="utf-8")), report)
+
     def test_range_status_is_partial_when_complete_and_unavailable_are_mixed(self) -> None:
         rows = [
             {'trading_day': '2026-11-12', 'status': 'COMPLETE', 'record_count': 2,

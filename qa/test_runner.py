@@ -341,27 +341,46 @@ def _execute_e2e_scenarios(rel_paths: tuple[str, ...], e2e_work: Path) -> list[d
         path = E2E_ROOT / rel
         work_dir = e2e_work / path.stem
         work_dir.mkdir(parents=True, exist_ok=True)
+        report_path = work_dir / "evidence" / "report.json"
         try:
             module = _load_scenario_module(path)
             report = module.run(work_dir)
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(
+                json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n",
+                encoding="utf-8",
+            )
             status = "PASS" if report.get("status") == "PASS" else "FAIL"
-            detail = "" if status == "PASS" else json.dumps(report.get("failure"), ensure_ascii=False)
+            detail = "" if status == "PASS" else json.dumps(report.get("failure"), ensure_ascii=False, default=str)
             results.append({
                 "test_id": rel,
                 "scenario": report.get("scenario"),
                 "status": status,
                 "rounds_recorded": report.get("rounds_recorded", 0),
-                "report_path": str(work_dir / "evidence" / "report.json"),
+                "report_path": str(report_path),
                 "detail": detail,
             })
         except Exception:
+            detail = RecordingResult._safe_error(sys.exc_info())
+            try:
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                report_path.write_text(
+                    json.dumps(
+                        {"scenario": path.stem, "status": "ERROR", "failure": detail},
+                        ensure_ascii=False,
+                        indent=2,
+                    ) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as write_error:
+                detail = f"{detail}; report write failed: {type(write_error).__name__}"
             results.append({
                 "test_id": rel,
                 "scenario": path.stem,
                 "status": "ERROR",
                 "rounds_recorded": 0,
-                "report_path": str(work_dir / "evidence" / "report.json"),
-                "detail": RecordingResult._safe_error(sys.exc_info()),
+                "report_path": str(report_path),
+                "detail": detail,
             })
     return results
 
