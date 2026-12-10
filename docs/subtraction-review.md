@@ -41,9 +41,9 @@
 
 **目标：**不再在 Manifest 重复保存每个测试方法 ID；AST 每次扫描 `tests/test*.py` 并直接生成实际执行 ID。
 
-Manifest 只保存模块级 `profiles`；`Unit` 作为显式 profile，原样承接现有 `tier=T1` 的模块选择。测试 ID、平台限制、依赖和单用例例外均由 AST 从测试源码发现，不再重复存入 Manifest。Runner 固定为离线执行。
+Manifest 只保存模块级 `profiles`，以及少量无法从源码可靠推导的平台例外；`Unit` 作为显式 profile，原样承接现有 `tier=T1` 的模块选择。测试 ID、依赖和单用例平台例外由 AST 从测试源码发现，不再重复存入 Manifest。Runner 固定为离线执行。
 
-删除：逐方法 `cases` 清单、`risk/UNTRIAGED`、`domains`、`legacy`、未被执行的 `timeout_seconds`、默认 `platform`、逐模块 `broker_mode`、重复存储的 `requirements` 和 `case_overrides`。不得把未执行的 timeout 元数据误称为超时保护。
+删除：逐方法 `cases` 清单、`risk/UNTRIAGED`、`domains`、`legacy`、未被执行的 `timeout_seconds`、83 个默认 `platform` 值、逐模块 `broker_mode`、重复存储的 `requirements` 和 `case_overrides`；保留 5 个确实影响执行选择的 Windows 模块限制。不得把未执行的 timeout 元数据误称为超时保护。
 
 Runner：`FullOffline` 和 `ReleaseGate` 从 AST 发现结果构造全部离线测试；`Affected` 在依赖映射未验证前继续回退 FullOffline；Quick/Trading/Runtime/Unit 仍按模块 profile 选择。E2E 场景清单不变。
 

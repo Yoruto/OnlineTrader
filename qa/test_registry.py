@@ -282,8 +282,8 @@ def validate_manifest(manifest: dict[str, object], discovered: dict[str, list[st
         if not isinstance(policy, dict):
             problems.append(f"{module}: module policy must be an object")
             continue
-        if set(policy) != {"profiles"}:
-            problems.append(f"{module}: only the profiles field is supported")
+        if "profiles" not in policy or set(policy) - {"profiles", "platform"}:
+            problems.append(f"{module}: only profiles and optional module platform are supported")
         profiles = policy.get("profiles")
         if (
             not isinstance(profiles, list)
@@ -291,6 +291,13 @@ def validate_manifest(manifest: dict[str, object], discovered: dict[str, list[st
             or len(profiles) != len(set(profiles))
         ):
             problems.append(f"{module}: profiles must be a unique array of supported module profiles")
+        platforms = policy.get("platform")
+        if "platform" in policy and (
+            not isinstance(platforms, list)
+            or not platforms
+            or any(not isinstance(value, str) or value not in {"Windows", "Linux"} for value in platforms)
+        ):
+            problems.append(f"{module}: platform must be a non-empty Windows/Linux array")
     return problems
 
 
@@ -316,6 +323,8 @@ def refresh_manifest(manifest: dict[str, object], discovered: dict[str, list[str
         if not isinstance(profiles, list):
             profiles = list(static_policies[module]["profiles"])
         policy = {"profiles": sorted(set(profiles))}
+        if "platform" in old_policy:
+            policy["platform"] = old_policy["platform"]
         updated_modules[module] = policy
         if old_policy != policy:
             changes.append(f"SIMPLIFIED MODULE POLICY {module}")
@@ -333,9 +342,11 @@ def serialize_manifest(manifest: dict[str, object]) -> str:
     ]
     entries = sorted(modules.items())
     for index, (module, policy) in enumerate(entries):
-        profiles = json.dumps(policy["profiles"], ensure_ascii=False)
+        fields = [f'"profiles": {json.dumps(policy["profiles"], ensure_ascii=False)}']
+        if "platform" in policy:
+            fields.append(f'"platform": {json.dumps(policy["platform"], ensure_ascii=False)}')
         comma = "," if index + 1 < len(entries) else ""
-        lines.append(f'    {json.dumps(module)}: {{"profiles": {profiles}}}{comma}')
+        lines.append(f'    {json.dumps(module)}: {{{", ".join(fields)}}}{comma}')
     lines.extend(["  }", "}"])
     return "\n".join(lines) + "\n"
 

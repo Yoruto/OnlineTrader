@@ -58,7 +58,7 @@ $env:PYTHONPATH = 'src'
 
 ## 4. 测试注册表与静态架构守卫
 
-- `qa/test_registry.py` 使用 AST 发现 `tests/test*.py` 中的测试方法 ID，方法新增、重命名或删除不再修改 Manifest。Manifest 只保存模块级 Profile；新增或删除测试模块时运行 `qa/test_registry.py --refresh`，随后运行 `qa/test_registry.py`。`FullOffline` / `ReleaseGate` 自动包含所有 AST 发现的离线测试。
+- `qa/test_registry.py` 使用 AST 发现 `tests/test*.py` 中的测试方法 ID，方法新增、重命名或删除不再修改 Manifest。Manifest 只保存模块级 Profile，以及少量不能从源码可靠推导的模块级平台例外；新增或删除测试模块时运行 `qa/test_registry.py --refresh`，随后运行 `qa/test_registry.py`。`FullOffline` / `ReleaseGate` 自动包含所有 AST 发现的离线测试。
 - [scripts/static_gate.py](../scripts/static_gate.py) 为只读静态检查唯一规则来源，涵盖字节码编译、禁止导入边界（禁用 `v7_trader`/`vnpy`/`wt9_v7`/`pickle`/`qa`/`tests`、受控白名单外的 `tqsdk`、核心对 `optional`/`online_trader_algo_execution` 的静态导入，以及 `WORKBENCH_SHELL_MODULES` 禁止 `workbench_ui/*` 反向导入壳层）、`dsv_core` 纯净性、Standalone 核心链异常吞噬检查及只读 `ruff check --no-fix`（规则见 [pyproject.toml](../pyproject.toml)，工具版本锁定于 [requirements-dev.lock](../requirements-dev.lock)）。
 - [qa/check.py](../qa/check.py) 复用 `scripts/static_gate.py` 并强制要求 `ruff` 可用，同时核验 [spec-source.json](spec-source.json) / `docs/spec-extension-*.json` 与 `src/online_trader/resources/` 之间的 SHA-256 一致性及完整离线 `unittest` 证据。注：[docs/dependencies.json](dependencies.json) 为第三方包版本与许可证清单，不参与 `qa/check.py` 架构规则校验。
 

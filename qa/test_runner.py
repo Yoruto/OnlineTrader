@@ -201,7 +201,7 @@ def _records(
                 "module": module,
                 "case": case,
                 "profiles": policy["profiles"],
-                "platform": override.get("platform", ["Windows", "Linux"]),
+                "platform": override.get("platform", policy.get("platform", ["Windows", "Linux"])),
                 "requirements": override.get("requirements", source_policy["requirements"]),
             })
     return sorted(rows, key=lambda row: str(row["test_id"]))
