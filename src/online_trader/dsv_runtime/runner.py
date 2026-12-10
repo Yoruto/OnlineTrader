@@ -21,7 +21,7 @@ from online_trader.dsv_runtime.execution_planner import SymbolExecution, plan_ex
 from online_trader.dsv_runtime.market_permissions import infer_offline_market_permission
 from online_trader.dsv_runtime.order_diagnostics import OrderDiagnosticTracker
 from online_trader.dsv_runtime.order_risk import execution_resolved
-from online_trader.dsv_runtime.target_execution import occupied_contracts
+from online_trader.dsv_runtime.target_execution import occupied_contracts, protected_manual_qty
 from online_trader.dsv_runtime.manual_inventory import update_account_close_rows
 from online_trader.dsv_runtime.owner_binding import StandaloneOwnerBinding
 from online_trader.dsv_runtime.runner_commands import RunnerCommandsMixin
@@ -71,7 +71,7 @@ def initial_state(trading_day, contracts):
             'trading_day': trading_day, 'synchronized': True, 'owner_fault_code': None,
             'config_revision': '1',
             'symbols': {key: _initial_symbol() for key in contracts}, 'orders': {}, 'retired_positions': {},
-            'startup_recovery': {}, 'startup_recovery_refresh_seq': 0}
+            'startup_recovery': {}}
 
 class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin):
     """Public synchronous offline runtime. Pass complete scoped snapshots and ordered native changes."""
@@ -130,10 +130,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             self._state.setdefault('owner_fault_detail', None)
             self._state.setdefault('retired_positions', {})
             if self._standalone_convergence:
-                self._state.setdefault('startup_inferred', False)
-                self._state.setdefault('startup_inference', {})
                 self._state.setdefault('startup_recovery', {})
-                self._state.setdefault('startup_recovery_refresh_seq', 0)
                 self._state.setdefault('convergence_cancels', {})
                 self._state.setdefault('convergence_status', {})
             for row in self._state['symbols'].values():
@@ -461,8 +458,6 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             'unresolved_children': summary['unresolved_child_ids'],
             'owned_lots': summary['protected_lots'],
         }
-        if summary['preview_only_contracts']:
-            result['preview_only_contracts'] = sorted(summary['preview_only_contracts'])
         if summary['unresolved_convergence_cancel_ids']:
             result['unresolved_convergence_cancels'] = summary['unresolved_convergence_cancel_ids']
         if summary['conflict_contracts']:
@@ -855,16 +850,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             self._synchronize(state, frame, pending)
             self._reset_algo_velocity_baselines()
         if getattr(self, '_standalone_convergence', False) and state['synchronized']:
-            recovery = state.get('startup_recovery') or {}
-            needs_startup = bool(frame.get('startup_account_facts')) or any(
-                c not in recovery or bool((recovery.get(c) or {}).get('recovery_deferred_by_disposal'))
-                for c in self._symbols
-            )
-            if needs_startup:
-                self._infer_startup_targets(state, frame, day)
             self._update_external_statistics(state, frame, day)
-            if not state['running']:
-                self._sync_disarmed_inferred_positions(state, frame)
         state.update(sequence=frame['sequence'], monotonic_ms=mono, session_id=frame['session_id'])
         self._last_round_wall_time = _utc(frame['wall_time']).timestamp()
         if timing:
@@ -1000,14 +986,11 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             )
             self._record_evaluation_diagnostics(row, observed, values, timing=timing)
             observed_configured[contract] = observed
-            frozen_plan_b = bool(row['position'] is not None and row['position'].get('awaiting_start_arm')
-                                 and not state['running'])
             if timing:
-                if not frozen_plan_b:
-                    execution_work.append(self._timed_symbol_execution(state, row, observed, timing, values))
+                execution_work.append(self._timed_symbol_execution(state, row, observed, timing, values))
             decisions.extend({'contract_id': contract, 'decision_id': f"{frame['id']}:{contract}:{i}",
                               **value} for i, value in enumerate(values))
-            if timing or frozen_plan_b:
+            if timing:
                 continue
             continuous = self._in_session(symbol_frame, observed) and perm['continuous_matching']
             position = row['position']
@@ -1491,7 +1474,7 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
         if position is not None:
             if (
                 not state['running']
-                and (state.get('auth_mode') == 'NOT_STARTED' or position.get('awaiting_start_arm'))
+                and state.get('auth_mode') == 'NOT_STARTED'
             ):
                 return [{'reason': 'STARTUP_PROVED_AWAITING_START', 'rule_ids': ['D14']}]
             pos_trade, pos_spec = self._trade, spec
@@ -1530,15 +1513,21 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             row.pop('unconfirmed_open_ttl_child_id', None)
         if not state['running']:
             return [{'reason': 'USER_STOPPED', 'rule_ids': ['D14']}]
-        existing_unproved_side = None
-        existing_unproved_qty = 0
+        if market.get('position_known') is False or (
+            market.get('standalone_external_model') and market.get('position_known') is not True
+        ):
+            return [{'reason': 'DEFERRED_FACTS_INCOMPLETE', 'rule_ids': ['I01', 'I02']}]
         if market.get('standalone_external_model'):
             has_conv_pending = any(
                 o.get('convergence_order') and o['contract_id'] == market['contract_id'] and not execution_resolved(o)
                 for o in state['orders'].values()
             )
-            non_manual_long = max(0, int(market['long_qty']) - int(market.get('manual_long', 0)))
-            non_manual_short = max(0, int(market['short_qty']) - int(market.get('manual_short', 0)))
+            non_manual_long = max(
+                0, int(market['long_qty']) - protected_manual_qty(market, 'LONG'),
+            )
+            non_manual_short = max(
+                0, int(market['short_qty']) - protected_manual_qty(market, 'SHORT'),
+            )
             if (
                 market.get('external_active_orders')
                 or has_conv_pending
@@ -1546,33 +1535,15 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
                 or (non_manual_long > 0 and non_manual_short > 0)
             ):
                 return [{'reason': 'CONVERGENCE_FLATTEN_PENDING', 'rule_ids': ['I01', 'I02']}]
-            if non_manual_long > 0:
-                existing_unproved_side, existing_unproved_qty = 'LONG', non_manual_long
-            elif non_manual_short > 0:
-                existing_unproved_side, existing_unproved_qty = 'SHORT', non_manual_short
-        if existing_unproved_side is not None:
-            probe_row = copy.deepcopy(row)
-            probe_market = dict(market)
-            decision, rules, blocked = self._evaluate_entry_signal(
-                state, probe_row, probe_market, frame, spec, timing=timing, all_markets=all_markets,
-            )
-            if (
-                blocked is not None
-                or decision is None
-                or 'target' not in decision
-                or decision['target']['direction'] != existing_unproved_side
-            ):
+            if non_manual_long or non_manual_short:
                 return [{'reason': 'CONVERGENCE_FLATTEN_PENDING', 'rule_ids': ['I01', 'I02']}]
-            if decision.get('reason') == 'CONTINUATION_ENTRY':
-                row['continuation_attempted'] = True
-        else:
-            decision, rules, blocked = self._evaluate_entry_signal(
-                state, row, market, frame, spec, timing=timing, all_markets=all_markets,
-            )
-            if blocked is not None:
-                return blocked
-            if decision.get('reason') == 'CONTINUATION_ENTRY':
-                row['continuation_attempted'] = True
+        decision, rules, blocked = self._evaluate_entry_signal(
+            state, row, market, frame, spec, timing=timing, all_markets=all_markets,
+        )
+        if blocked is not None:
+            return blocked
+        if decision.get('reason') == 'CONTINUATION_ENTRY':
+            row['continuation_attempted'] = True
         if 'expiry_days_checked' in decision:
             row['expiry_days_checked'] = decision['expiry_days_checked']
         if 'consume' in decision:
@@ -1591,40 +1562,16 @@ class DsvSession(RunnerCommandsMixin, RunnerPreviewMixin, RunnerProtectionMixin)
             if self._sdk_port is not None:
                 state['sdk_scope_targets'] = state.get('sdk_scope_targets', 0) + 1
             position_id = 'position-' + uuid4().hex
-            adopted_qty = 0
-            adopted_today = 0
-            adopted_hist = 0
-            if existing_unproved_side is not None and goal['direction'] == existing_unproved_side:
-                adopted_qty = min(existing_unproved_qty, int(goal['quantity']))
-                side_key = existing_unproved_side.lower()
-                if f'{side_key}_today' in market and market.get(f'{side_key}_today') is not None:
-                    raw_today = max(0, int(market[f'{side_key}_today']) - int(market.get(f'manual_{side_key}', 0)))
-                    non_manual_today = min(existing_unproved_qty, raw_today)
-                else:
-                    non_manual_today = existing_unproved_qty
-                adopted_today = min(adopted_qty, non_manual_today)
-                adopted_hist = max(0, adopted_qty - adopted_today)
             row['position'] = goal | {'id': position_id, 'target_id': 'target-' + uuid4().hex,
                                       'target_revision': 1, 'target_reason': decision['reason'],
                                       'target_fact_sequence': frame['sequence'],
-                                      'owned': adopted_qty, 'entry_filled': adopted_qty,
-                                      'entry_notional': decimal_text(Decimal(str(goal['theory'])) * adopted_qty) if adopted_qty else '0',
-                                      'children': [], 'entry_stopped': adopted_qty >= int(goal['quantity']),
+                                      'owned': 0, 'entry_filled': 0,
+                                      'entry_notional': '0',
+                                      'children': [], 'entry_stopped': False,
                                       'peak': '0', 'protected': False, 'half_stage': 0, 'exit_target': None,
                                       'open_day': state['trading_day'], 'fills': [],
                                       'entry_kind': decision['reason'], 'contract_id': market['contract_id'],
                                       'multiplier': market.get('multiplier')}
-            if adopted_qty:
-                row['position']['legacy_owned'] = adopted_today
-                if adopted_hist:
-                    row['position']['legacy_historical_owned'] = adopted_hist
-                row['position']['entry_slip_checked'] = True
-                row['position']['entry_slip_checked_qty'] = adopted_qty
-                row['position']['activated_in_boot'] = True
-                recovery = state.get('startup_recovery') or {}
-                if isinstance(recovery.get(market['contract_id']), dict):
-                    recovery[market['contract_id']]['locked_by_boot'] = True
-                    recovery[market['contract_id']]['lifecycle_state'] = 'ACTIVE_IN_BOOT'
             if self._sdk_port is not None:
                 row['position']['sdk_multiplier'] = market['multiplier']
             if timing:

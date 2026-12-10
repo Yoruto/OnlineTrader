@@ -55,7 +55,7 @@ OnlineTrader 是一款独立的 Windows 期货交易桌面软件，以 **Standal
 | [testing.md](docs/testing.md) | 静态门禁、分层离线 Profile、录盘回放场景引擎、测试清单与独立验收规范 |
 | [delivery.md](docs/delivery.md) | 便携打包、安全扫描、可选算法出包开关、受管更新切换与极狐/GitLab 发布 |
 | [diagnostics.md](docs/diagnostics.md) | 旁路诊断事件、脱敏规则、盘后/退出上报与关键排障链路 |
-| [plans/optional-algorithmic-execution.md](docs/plans/optional-algorithmic-execution.md) | 活跃设计文档：可选算法执行（Adaptive + TWAP 已落地；VWAP / POV 待实施） |
-| [proposals/dual-market-feed-ctp-tq-20261129.md](docs/proposals/dual-market-feed-ctp-tq-20261129.md) | 活跃设计提案：CTP + 天勤双行情源（P0–P2 已落地；P3 主源切换 `DUAL_SELECTED` / P4 故障转移待验收） |
+| [plans/optional-algorithmic-execution.md](docs/plans/optional-algorithmic-execution.md) | 历史设计文档：Adaptive + TWAP 保持现状，算法执行不再扩展 |
+| [proposals/dual-market-feed-ctp-tq-20261129.md](docs/proposals/dual-market-feed-ctp-tq-20261129.md) | 历史设计提案：产品固定使用 TQ 权威与 CTP 只读观察，不实施主源切换或自动故障转移 |
 
 原始 G0 规格、DSV 业务参考数据与取证材料位于 `docs/specs/`、`docs/references/` 与 `docs/examples/`。

@@ -275,7 +275,7 @@ class DualMarketFeedManager:
 
     @property
     def effective_mode(self) -> str:
-        return self.config.effective_mode_p1
+        return self.config.effective_mode
 
     @property
     def observe_active(self) -> bool:

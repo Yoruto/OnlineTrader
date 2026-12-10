@@ -56,7 +56,7 @@ OnlineTrader 生产运行、启动、重启、验收与打包统一采用 **Stan
 12. **开仓宽松、平仓严格**：开仓侧能成交就成交、买不到就算了，不引入阻塞或强追分支；平仓侧（止损、止盈、保护、强平、收敛）到达目标点位必须及时执行直至完成。`NOT_STARTED` 零自动交易不拦截用户显式发起的人工操作。
 
 > [!IMPORTANT]
-> **Standalone 落地边界**：Standalone Trading Runtime 为唯一生产执行路径，已按第 9、10 条及全局减法原则完成简化：采用 `NOT_STARTED / TRADING / USER_STOPPED / MAINTENANCE` 最小权限模型（冷启动与跨日换日一律重置为 `NOT_STARTED`、零自动开平撤）、单一 `_plan_side_close()` 统一收敛与人工平仓循环、4 层极简订单模型（已移除后台 Probe 状态机、第二套只读探测连接、跨日人工结案、`MAX_CANCEL_TOTAL_ATTEMPTS` 永久停撤、独立 `cross_day_cleanup` 状态机、`STARTUP_EVIDENCE_PENDING` 阻塞与 `EXTERNAL_ORDER_PRICE_CONFLICT` 阻断）、`ManualOrderOrigins` 单日单次加载+尽力写入非阻塞 SQLite，以及极简物理防线（`NOT_STARTED` 零自动交易、连接/重连实时快照等待、交易所时段与开仓 `QUOTE_AGE`、8 秒短超时防重与迟到重绑、SHFE/INE 分桶不一致保护、交易所拒单退避及 `E_STORAGE` 停机）。
+> **Standalone 落地边界**：Standalone Trading Runtime 为唯一生产执行路径，已按第 9、10 条及全局减法原则完成简化：采用 `NOT_STARTED / TRADING / USER_STOPPED / MAINTENANCE` 最小权限模型（冷启动与跨日换日一律重置为 `NOT_STARTED`、零自动开平撤）；新 Boot 策略目标为零，不从历史行情恢复策略周期；启动策略后使用单一 `_plan_side_close()` 收敛遗留非人工持仓，同合约确认收敛完成后才评估当前信号；仍以柜台事实和委托终态裁决。双行情仅提供 `TQ_ONLY / DUAL_OBSERVE`，TQ 始终权威；旧选源字段仅作读取兼容。算法扩展冻结，保留 Adaptive、TWAP、默认关闭与普通开仓限制。既有单一收敛和人工平仓路径、4 层极简订单模型、`ManualOrderOrigins` 单日单次加载及尽力写入，以及 `NOT_STARTED` 零自动交易、连接/重连实时快照等待、8 秒短超时防重与迟到重绑、SHFE/INE 分桶不一致保护、拒单退避和 `E_STORAGE` 停机均继续有效。
 
 ---
 

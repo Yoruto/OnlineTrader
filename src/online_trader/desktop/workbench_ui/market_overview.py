@@ -149,7 +149,8 @@ class MarketOverview:
             for cid, item in sorted(account_positions.items())
             if cid not in codes
             and (not item.get('configured', True))
-            and (item.get('actual_long') or item.get('actual_short') or item.get('status') not in {None, 'ALIGNED'})
+            and (item.get('position_known') is False or item.get('actual_long') or item.get('actual_short')
+                 or item.get('status') not in {None, 'ALIGNED'})
         ]
         all_codes = codes + unconf_codes
         monitor = config.get('strategy_monitor') or {}
@@ -163,13 +164,17 @@ class MarketOverview:
         for code in all_codes:
             if code not in codes:
                 acc = account_positions[code]
-                al, as_ = int(acc.get('actual_long') or 0), int(acc.get('actual_short') or 0)
+                al = int(acc.get('actual_long') or 0) if acc.get('position_known') is not False else None
+                as_ = int(acc.get('actual_short') or 0) if acc.get('position_known') is not False else None
                 parts = []
-                if al:
-                    parts.append(f'实际多 {al}')
-                if as_:
-                    parts.append(f'实际空 {as_}')
-                position = (' / '.join(parts) if parts else '0') + ' (目标 0)'
+                if al is None or as_ is None:
+                    position = '实仓待核对'
+                else:
+                    if al:
+                        parts.append(f'实际多 {al}')
+                    if as_:
+                        parts.append(f'实际空 {as_}')
+                    position = (' / '.join(parts) if parts else '0') + ' (目标 0)'
                 conv_state = acc.get('status') or 'PREVIEW_NEEDS_CONVERGENCE'
                 wait_reason = acc.get('wait_reason')
                 if not available:
@@ -178,8 +183,11 @@ class MarketOverview:
                     status = '待清仓 (未启动)'
                 else:
                     status = convergence_status_label(conv_state, wait_reason, configured=False)
-                unconf_notes = ['非本配置合约，点击启动策略后将自动清仓收敛至 0']
-                if authority == 'ARMED':
+                unconf_notes = (
+                    ['柜台持仓事实待核对'] if acc.get('position_known') is False
+                    else ['非本配置合约，点击启动策略后将自动清仓收敛至 0']
+                )
+                if authority == 'ARMED' and acc.get('position_known') is not False:
                     wait_text = CONVERGENCE_WAIT_MESSAGES.get(wait_reason or conv_state)
                     if wait_text:
                         unconf_notes = [f'{wait_text}（待清仓：多 {al} / 空 {as_} 手）']
@@ -206,12 +214,13 @@ class MarketOverview:
             acc = account_positions.get(code)
             owned = [cycle for cycle in cycles if cycle['contract_id'] == code]
             if is_standalone and acc is not None:
-                al, as_ = int(acc.get('actual_long') or 0), int(acc.get('actual_short') or 0)
+                if acc.get('position_known') is False:
+                    al = as_ = None
+                else:
+                    al, as_ = int(acc.get('actual_long') or 0), int(acc.get('actual_short') or 0)
                 tl, ts = int(acc.get('target_long') or 0), int(acc.get('target_short') or 0)
-                if acc.get('startup_verdict') == 'EVIDENCE_PENDING' and not acc.get('authorized_convergence_to_zero'):
-                    act_parts = ([f'实多 {al}'] if al else []) + ([f'实空 {as_}'] if as_ else [])
-                    act_txt = ' / '.join(act_parts) or ('0' if available or previous_snapshot else '—')
-                    position = f'{act_txt} · 待核对'
+                if al is None or as_ is None:
+                    position = '实仓待核对'
                 elif al == tl and as_ == ts:
                     parts = ([f'多 {tl}'] if tl else []) + ([f'空 {ts}'] if ts else [])
                     position = ' / '.join(parts) or ('0' if available or previous_snapshot else '—')
@@ -236,17 +245,11 @@ class MarketOverview:
                 if time_reason:
                     explanation.append(time_reason)
                 if is_standalone and acc:
+                    if acc.get('trade_statistics_pending'):
+                        explanation.insert(0, '当日成交统计待柜台事实补齐')
                     conv_wait = acc.get('wait_reason') or quote.get('convergence_wait_reason')
                     conv_state = acc.get('status') or quote.get('convergence_status')
-                    if acc.get('startup_verdict') == 'EVIDENCE_PENDING' and not acc.get('authorized_convergence_to_zero'):
-                        pend_labels = [
-                            self._format_reason(item)
-                            for item in (acc.get('startup_pending_reasons') or ())
-                            if item
-                        ]
-                        pend_summary = '；'.join(pend_labels) if pend_labels else '启动证据尚未完整'
-                        explanation.insert(0, f'启动证据待核对（{pend_summary}）；已单合约隔离，不影响其他正常合约')
-                    elif authority == 'ARMED' and (
+                    if authority == 'ARMED' and (
                         acc.get('excess_long')
                         or acc.get('excess_short')
                         or str(conv_state or '').startswith('DEFERRED_')
@@ -271,25 +274,6 @@ class MarketOverview:
                 )
             elif any(cycle.get('exit_pending') for cycle in owned) or report.get('state') == 'PENDING':
                 status = '平仓待确认'
-            elif (
-                is_standalone
-                and acc is not None
-                and acc.get('startup_verdict') == 'EVIDENCE_PENDING'
-                and not acc.get('authorized_convergence_to_zero')
-            ):
-                conv_state = acc.get('status') or quote.get('convergence_status')
-                conv_wait = acc.get('wait_reason') or quote.get('convergence_wait_reason')
-                if acc.get('manual_close_pending') and conv_state in {
-                    'CONVERGING',
-                    'CONVERGING_FILL_PENDING',
-                    'REPRICING',
-                    'CANCELLING_EXCESS_CLOSE',
-                    'SEND_RESULT_UNKNOWN',
-                    'EXTERNAL_ORDER_PRICE_CONFLICT',
-                }:
-                    status = convergence_status_label(conv_state, conv_wait, configured=True)
-                else:
-                    status = '证据待核对'
             elif 'CONVERGENCE_FLATTEN_PENDING' in reasons or (
                 is_standalone and acc and (acc.get('excess_long') or acc.get('excess_short')) and authority == 'ARMED'
             ):

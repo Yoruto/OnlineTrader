@@ -318,7 +318,6 @@ def workbench_view(
         minute_bars = bar_reader() if callable(bar_reader) else {}
     symbol_health_map = (market_health or {}).get('symbols') or {}
     feed_health_status = (market_health or {}).get('status')
-    startup_inference = snapshot.get('startup_inference') or {}
     startup_recovery = snapshot.get('startup_recovery') or {}
     convergence_status = snapshot.get('convergence_status') or {}
     markets, cycles, orders, trades, external_positions, account_positions = [], [], [], [], [], []
@@ -338,33 +337,24 @@ def workbench_view(
             [snapshot['orders'][oid] for oid in position.get('children', ()) if oid in (snapshot.get('orders') or {})]
             if position is not None else ()
         )
-        actual_long = int(market.get('long_qty', 0) or 0)
-        actual_short = int(market.get('short_qty', 0) or 0)
+        position_known = market.get('position_known') is not False
+        actual_long = int(market.get('long_qty', 0) or 0) if position_known else None
+        actual_short = int(market.get('short_qty', 0) or 0) if position_known else None
         target_long, target_short = account_position_target(
             position, market, orders=pos_orders)
-        excess_long = max(0, actual_long - target_long)
-        excess_short = max(0, actual_short - target_short)
-        deficit_long = max(0, target_long - actual_long)
-        deficit_short = max(0, target_short - actual_short)
+        excess_long = max(0, actual_long - target_long) if position_known else None
+        excess_short = max(0, actual_short - target_short) if position_known else None
+        deficit_long = max(0, target_long - actual_long) if position_known else None
+        deficit_short = max(0, target_short - actual_short) if position_known else None
         pending = contract_pending_summary(all_snapshot_orders, contract)
         conv = convergence_status.get(contract) or {}
-        inf = startup_inference.get(contract) or {}
         rec = startup_recovery.get(contract) or {}
-        startup_verdict = rec.get('status') or inf.get('verdict')
-        pending_reasons = list(rec.get('pending_reasons') or inf.get('pending_reasons') or ())
-        unconfirmed_cnt = int(rec.get('unconfirmed_trade_count', inf.get('unconfirmed_trade_count', 0)) or 0)
-        auth_conv = bool(active_startup_disposals(rec, 'AUTHORIZE_CONVERGENCE'))
         manual_close_pending = bool(active_startup_disposals(rec, 'MANUAL_CLOSE'))
         perm = market.get('market_permission') or {}
         if conv.get('status'):
             conv_state = conv['status']
         elif market.get('position_known') is False:
             conv_state = 'DEFERRED_FACTS_INCOMPLETE'
-        elif startup_verdict == 'EVIDENCE_PENDING' and not auth_conv:
-            if manual_close_pending and (pending['close_long'] or pending['close_short']):
-                conv_state = 'CONVERGING_FILL_PENDING'
-            else:
-                conv_state = 'DEFERRED_STARTUP_EVIDENCE_PENDING'
         elif actual_long == target_long and actual_short == target_short and pending['total_pending'] == 0:
             conv_state = 'ALIGNED'
         elif not snapshot['running']:
@@ -376,9 +366,7 @@ def workbench_view(
         else:
             conv_state = 'CONVERGING'
         conv_wait_reason = conv.get('wait_reason') or (
-            (pending_reasons[0] if pending_reasons else 'STARTUP_EVIDENCE_PENDING')
-            if conv_state == 'DEFERRED_STARTUP_EVIDENCE_PENDING'
-            else (perm.get('wait_reason') if (excess_long or excess_short or deficit_long or deficit_short) else None)
+            perm.get('wait_reason') if (excess_long or excess_short or deficit_long or deficit_short) else None
         )
         market_phase = conv.get('market_phase') or perm.get('market_phase')
         evidence_state = conv.get('evidence_state') or perm.get('evidence_state')
@@ -386,6 +374,7 @@ def workbench_view(
             'contract_id': contract,
             'name': symbols[contract]['name'],
             'configured': True,
+            'position_known': position_known,
             'actual_long': actual_long,
             'actual_short': actual_short,
             'target_long': target_long,
@@ -403,12 +392,8 @@ def workbench_view(
             'failure_count': int(conv.get('failure_count') or 0),
             'market_phase': market_phase,
             'evidence_state': evidence_state,
-            'startup_reason': rec.get('reason') or inf.get('reason'),
-            'startup_verdict': startup_verdict,
-            'startup_pending_reasons': pending_reasons,
-            'unconfirmed_trade_count': unconfirmed_cnt,
-            'authorized_convergence_to_zero': auth_conv,
             'manual_close_pending': manual_close_pending,
+            'trade_statistics_pending': bool(row.get('trade_statistics_pending')),
             'market_session_active': market.get('market_session_active', True),
         })
         if actual_long or actual_short:
@@ -538,13 +523,15 @@ def workbench_view(
         um = unconfigured_dispatch.get(cid) or {}
         conv = convergence_status.get(cid) or {}
         perm = um.get('market_permission') or {}
-        actual_long = int(um.get('long_qty', conv.get('actual_long', 0)) or 0)
-        actual_short = int(um.get('short_qty', conv.get('actual_short', 0)) or 0)
+        position_known = um.get('position_known') is not False
+        actual_long = int(um.get('long_qty', conv.get('actual_long', 0)) or 0) if position_known else None
+        actual_short = int(um.get('short_qty', conv.get('actual_short', 0)) or 0) if position_known else None
         target_long, target_short = account_position_target(None, um)
         last_px = um.get('last_price')
         if last_px is None and um.get('ticks'):
             last_px = um['ticks'][-1].get('last')
         conv_state = conv.get('status') or (
+            'DEFERRED_FACTS_INCOMPLETE' if not position_known else
             'ALIGNED' if (actual_long == target_long and actual_short == target_short)
             else ('PREVIEW_NEEDS_CONVERGENCE' if not snapshot['running'] else 'CONVERGING')
         )
@@ -552,19 +539,19 @@ def workbench_view(
             'contract_id': cid,
             'name': cid,
             'configured': False,
+            'position_known': position_known,
             'actual_long': actual_long,
             'actual_short': actual_short,
             'target_long': target_long,
             'target_short': target_short,
-            'excess_long': max(0, actual_long - target_long),
-            'excess_short': max(0, actual_short - target_short),
+            'excess_long': max(0, actual_long - target_long) if position_known else None,
+            'excess_short': max(0, actual_short - target_short) if position_known else None,
             'last': last_px,
             'status': conv_state,
             'wait_reason': conv.get('wait_reason') or perm.get('wait_reason'),
             'failure_count': int(conv.get('failure_count') or 0),
             'market_phase': conv.get('market_phase') or perm.get('market_phase'),
             'evidence_state': conv.get('evidence_state') or perm.get('evidence_state'),
-            'startup_reason': 'UNCONFIGURED_CONTRACT',
             'market_session_active': um.get('market_session_active', False),
         })
     trades.sort(key=lambda item: (int(item.get('event_seq') or 0), str(item.get('child_order_id') or '')))
@@ -750,7 +737,6 @@ def workbench_view(
             'unresolved_children': len(responsibility['unresolved_child_ids']),
             'unresolved_convergence_cancels': len(responsibility['unresolved_convergence_cancel_ids']),
             'conflict_contracts': list(responsibility['conflict_contracts'])[:64],
-            'preview_only_contracts': list(responsibility['preview_only_contracts'])[:64],
             'blockers': list(responsibility['blockers'])[:32],
             'maintenance_allowed': bool(responsibility['maintenance_allowed']) and connected and adapter_synchronized,
         },

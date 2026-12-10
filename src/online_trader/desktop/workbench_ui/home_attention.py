@@ -128,7 +128,6 @@ def attention_summary(
             'CLOCK_FAULT',
             'E_FOREIGN_ACTIVE_ORDER',
             'RECONCILE_PROBE_TIMED_OUT_WAITING_EXIT',
-            'STARTUP_EVIDENCE_PENDING',
         }
         and not str(code).startswith('MARKET_FEED_')
     ]

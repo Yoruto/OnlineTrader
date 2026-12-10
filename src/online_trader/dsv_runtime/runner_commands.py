@@ -216,17 +216,9 @@ class RunnerCommandsMixin:
                     state.setdefault('auth_mode', 'NOT_STARTED')
                 state['running'] = False
             if action == 'START':
-                recovery = state.get('startup_recovery') or {}
-                for cid, row in state['symbols'].items():
+                for row in state['symbols'].values():
                     if row['position'] is not None:
-                        row['position'].pop('awaiting_start_arm', None)
                         row['position']['activated_in_boot'] = True
-                        if cid in recovery:
-                            recovery[cid]['locked_by_boot'] = True
-                            recovery[cid]['lifecycle_state'] = 'ACTIVE_IN_BOOT'
-                    elif isinstance(recovery.get(cid), dict) and recovery[cid].get('status') in {'PROVED', 'UNPROVED'}:
-                        recovery[cid]['locked_by_boot'] = True
-                        recovery[cid]['lifecycle_state'] = 'ACTIVE_IN_BOOT'
             effects = []
             if action == 'STOP':
                 stop_now = self._command_wall_time(state)
@@ -304,12 +296,7 @@ class RunnerCommandsMixin:
                 position.get('calendar_exit') is not None
                 or (prior_exit == 0 and position.get('rollback_exit', {}).get('reason') not in {None, 'MANUAL_EXIT'}))
             tighten_target(position, target, new_request=True)
-            position.pop('awaiting_start_arm', None)
             position['activated_in_boot'] = True
-            recovery = state.get('startup_recovery') or {}
-            if isinstance(recovery.get(command['contract_id']), dict):
-                recovery[command['contract_id']]['locked_by_boot'] = True
-                recovery[command['contract_id']]['lifecycle_state'] = 'ACTIVE_IN_BOOT'
             position['target_reason'] = 'USER_REDUCE'
             if command.get('price_mode') is not None and not (urgent_auto_exit and command['price_mode'] == '排队价'):
                 position['manual_close_mode'] = command['price_mode']
@@ -375,12 +362,7 @@ class RunnerCommandsMixin:
             recovery = state.get('startup_recovery') or {}
             for position_id in requested:
                 position = current[position_id]
-                position.pop('awaiting_start_arm', None)
                 position['activated_in_boot'] = True
-                pos_cid = position.get('contract_id')
-                if pos_cid and isinstance(recovery.get(pos_cid), dict):
-                    recovery[pos_cid]['locked_by_boot'] = True
-                    recovery[pos_cid]['lifecycle_state'] = 'ACTIVE_IN_BOOT'
                 urgent_auto_exit = (
                     position.get('calendar_exit') is not None
                     or (position['exit_target'] == 0
@@ -410,22 +392,8 @@ class RunnerCommandsMixin:
                 raise TraderError('E_DSV_OWNERSHIP', 'Resolve native position or late-fill conflicts before clearing fault')
             state['owner_fault_code'] = None
             state['owner_fault_detail'] = None
-            if 'startup_recovery_refresh_seq' in state:
-                state['startup_recovery_refresh_seq'] = int(state.get('startup_recovery_refresh_seq') or 0) + 1
             return [{'reason': 'BROKER_FACTS_RECONCILED', 'sequence': state['sequence'],
                      'rule_ids': ['I01', 'I02']}], []
-        if action == 'REFRESH_STARTUP_EVIDENCE':
-            if not state['synchronized']:
-                raise TraderError('E_DSV_SYNC', '刷新启动证据前需要等待柜台快照同步完成。')
-            next_seq = int(state.get('startup_recovery_refresh_seq') or 0) + 1
-            state['startup_recovery_refresh_seq'] = next_seq
-            self._journal.event('STARTUP_EVIDENCE_REFRESH_REQUESTED', {
-                'command_id': command['id'],
-                'refresh_seq': next_seq,
-                'contract_ids': list(command.get('contract_ids') or sorted(state['symbols'])),
-            })
-            return [{'reason': 'STARTUP_EVIDENCE_REFRESHED', 'refresh_seq': next_seq,
-                     'refresh_requested': True, 'rule_ids': ['I01', 'I02']}], []
         if action == 'CLOSE_ACCOUNT_INVENTORY':
             inventory = state.get('account_close_rows', {}).get(command['inventory_id'])
             if (not inventory or inventory['plan_revision'] != command['expected_revision']
@@ -455,26 +423,6 @@ class RunnerCommandsMixin:
             ]
             for code in added_contracts:
                 state['symbols'][code] = _initial_symbol()
-                if 'startup_recovery' in state:
-                    state['startup_recovery'][code] = {
-                        'contract_id': code,
-                        'trading_day': state['trading_day'],
-                        'status': 'EVIDENCE_PENDING',
-                        'lifecycle_state': 'PENDING_RECOVERY',
-                        'reason': 'STARTUP_INFERENCE_PENDING',
-                        'pending_reasons': ['STARTUP_INFERENCE_PENDING'],
-                        'unconfirmed_trade_count': 0,
-                        'unconfirmed_trades': [],
-                        'evidence_complete': False,
-                        'fact_signature': None,
-                        'locked_by_boot': False,
-                        'last_refresh_seq': int(state.get('startup_recovery_refresh_seq') or 0),
-                        'authorized_convergence_requests': {},
-                        'manual_close_requests': {},
-                        'recovery_deferred_by_disposal': False,
-                    }
-            if added_contracts and 'startup_inferred' in state:
-                state['startup_inferred'] = False
             next_revision = str(int(state.get('config_revision') or 1) + 1)
             state['config_revision'] = next_revision
             state['profile_hash'] = candidate.content_hash

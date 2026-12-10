@@ -21,9 +21,8 @@ MARKET_DATA_CONFIG_SCHEMA = 'ONLINE_TRADER_MARKET_DATA/1'
 MARKET_DATA_CONFIG_FILENAME = 'market-data.json'
 _MAX_CONFIG_BYTES = 131_072
 
-FEED_MODES = frozenset({'TQ_ONLY', 'DUAL_OBSERVE', 'DUAL_SELECTED'})
-FEED_SOURCES = frozenset({'TQ', 'CTP'})
-CTP_ISOLATION_MODES = frozenset({'SUBPROCESS', 'IN_PROCESS_EXPERIMENTAL'})
+FEED_MODES = frozenset({'TQ_ONLY', 'DUAL_OBSERVE'})
+CTP_ISOLATION_MODES = frozenset({'SUBPROCESS'})
 CTP_SENTINEL_THRESHOLD = 1e100
 
 
@@ -114,16 +113,14 @@ class MarketDataConfig:
     """Normalized dual market-feed settings decoupled from file placement."""
 
     mode: str = 'TQ_ONLY'
-    preferred_source: str = 'TQ'
-    auto_failover_enabled: bool = False
     compare_tolerance_ms: int = 500
     summary_interval_seconds: int = 10
     ctp: CtpFeedConfig = field(default_factory=CtpFeedConfig)
     recording: DualFeedRecordingConfig = field(default_factory=DualFeedRecordingConfig)
 
     @property
-    def effective_mode_p1(self) -> str:
-        """P1/P2 only enables TQ_ONLY or DUAL_OBSERVE; TQ stays authoritative."""
+    def effective_mode(self) -> str:
+        """Return the active feed mode while keeping TQ authoritative."""
         if self.mode == 'TQ_ONLY' or not self.ctp.enabled:
             return 'TQ_ONLY'
         return 'DUAL_OBSERVE'
@@ -146,6 +143,8 @@ def _parse_ctp_section(raw: Mapping[str, Any] | None) -> CtpFeedConfig:
     if not isinstance(enabled, bool):
         raise ValueError('market_data.ctp.enabled must be boolean')
     isolation = raw.get('isolation_mode', 'SUBPROCESS')
+    if isolation == 'IN_PROCESS_EXPERIMENTAL':
+        isolation = 'SUBPROCESS'
     if isolation not in CTP_ISOLATION_MODES:
         raise ValueError(f'Unsupported isolation_mode: {isolation!r}')
     raw_backoff = raw.get('reconnect_backoff_seconds', (1, 2, 5, 10, 30))
@@ -236,14 +235,8 @@ def parse_market_data_section(raw: Mapping[str, Any] | None) -> MarketDataConfig
     if unknown:
         raise ValueError(f'Unsupported market_data fields: {sorted(unknown)}')
     mode = raw.get('mode', 'TQ_ONLY')
-    if mode not in FEED_MODES:
+    if mode not in FEED_MODES | {'DUAL_SELECTED'}:
         raise ValueError(f'Unsupported market_data.mode: {mode!r}')
-    preferred = raw.get('preferred_source', 'TQ')
-    if preferred not in FEED_SOURCES:
-        raise ValueError(f'Unsupported market_data.preferred_source: {preferred!r}')
-    auto_failover = raw.get('auto_failover_enabled', False)
-    if not isinstance(auto_failover, bool):
-        raise ValueError('auto_failover_enabled must be boolean')
     tol = raw.get('compare_tolerance_ms', 500)
     if isinstance(tol, bool) or not isinstance(tol, int) or not (0 <= tol <= 5_000):
         raise ValueError('compare_tolerance_ms must be an integer in [0, 5000]')
@@ -251,11 +244,13 @@ def parse_market_data_section(raw: Mapping[str, Any] | None) -> MarketDataConfig
     if isinstance(summary_sec, bool) or not isinstance(summary_sec, int) or not (1 <= summary_sec <= 300):
         raise ValueError('summary_interval_seconds must be an integer in [1, 300]')
     ctp = _parse_ctp_section(raw.get('ctp'))
+    if mode == 'DUAL_SELECTED':
+        mode = 'DUAL_OBSERVE' if ctp.enabled else 'TQ_ONLY'
+    if mode not in FEED_MODES:
+        raise ValueError(f'Unsupported market_data.mode: {mode!r}')
     recording = _parse_recording_section(raw.get('recording'))
     return MarketDataConfig(
         mode=mode,
-        preferred_source=preferred,
-        auto_failover_enabled=auto_failover,
         compare_tolerance_ms=tol,
         summary_interval_seconds=summary_sec,
         ctp=ctp,
@@ -322,8 +317,6 @@ def load_market_data_config(
             'status': 'LOADED',
             'reason_code': 'OK',
         }
-        if cfg.mode == 'DUAL_SELECTED':
-            meta['notice'] = 'DUAL_SELECTED_NOT_ENABLED_IN_P1'
         return cfg, meta
     except (OSError, ValueError, TypeError) as exc:
         return MarketDataConfig(), {

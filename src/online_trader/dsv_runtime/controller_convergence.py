@@ -79,6 +79,15 @@ def active_startup_disposals(
     return active
 
 
+def _record_last_disposal(rec: dict, side: str, auth: dict) -> None:
+    rec['last_disposal'] = dict(auth)
+    last_map = rec.get('last_disposals')
+    if not isinstance(last_map, dict):
+        last_map = {}
+        rec['last_disposals'] = last_map
+    last_map[side] = dict(auth)
+
+
 def sync_startup_disposal_state(state: dict, cid: str, market: dict | None = None) -> None:
     """Synchronize remaining quantity and lifecycle status for active MANUAL_CLOSE requests."""
     rec = (state.get('startup_recovery') or {}).get(cid)
@@ -149,8 +158,7 @@ def sync_startup_disposal_state(state: dict, cid: str, market: dict | None = Non
             auth.setdefault('status', 'PENDING')
 
         if auth.get('status') in _TERMINAL_DISPOSAL_STATUSES and not any_active:
-            rec['last_disposal'] = dict(auth)
-            rec.setdefault('last_disposals', {})[side] = dict(auth)
+            _record_last_disposal(rec, side, auth)
             side_map.pop(side, None)
 
 
@@ -714,8 +722,7 @@ class ControllerConvergenceMixin:
                 side_map = startup_disposal_map(rec, 'MANUAL_CLOSE')
                 for pos_side, req in list(side_map.items()):
                     req['status'] = 'COMPLETED'
-                    rec['last_disposal'] = dict(req)
-                    rec.setdefault('last_disposals', {})[pos_side] = dict(req)
+                    _record_last_disposal(rec, pos_side, req)
                     side_map.pop(pos_side, None)
             return None
 

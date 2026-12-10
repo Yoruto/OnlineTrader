@@ -18,8 +18,8 @@
 
 ## 未决事项
 
-- 双行情源 P3 主源切换和 P4 故障转移仍待验收。[双行情源提案](proposals/dual-market-feed-ctp-tq-20261129.md)
-- 可选算法已实现 Adaptive 定价与 DIRECT/TWAP 调度。VWAP、POV 及模拟账户端到端签收仍待推进。[算法执行计划](plans/optional-algorithmic-execution.md)
+- 双行情固定为 TQ 权威、CTP 只读旁路观察；不推进主源切换或自动故障转移。[历史双行情提案](proposals/dual-market-feed-ctp-tq-20261129.md)
+- 可选算法保持现有 Adaptive 定价与 DIRECT/TWAP 调度，算法执行扩展冻结；VWAP、POV 不在当前开发范围内。[历史算法计划](plans/optional-algorithmic-execution.md)
 - Journal 内存化仍属评估项。[第二轮减法计划](plans/second-round-subtraction/README.md)
 - 交付签名、升级配置兼容性预检及属性或变异测试扩展仍待需求与收益评估。
 

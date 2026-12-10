@@ -1,422 +1,80 @@
-"""Startup target inference and DISARMED convergence preview mixin (M03).
-
-Mixed into ``DsvSession``; computes read-only startup target restoration and
-convergence previews without dispatching any orders or cancels.
-"""
+"""Account statistics and convergence preview helpers for DsvSession."""
 
 from __future__ import annotations
 
 from decimal import Decimal
-from uuid import uuid4
 
 from online_trader.contracts.codec import content_hash
 from online_trader.domain.values import decimal_text
-from online_trader.dsv_core.transition import price_value, protect
-from online_trader.dsv_runtime.controller_convergence import (
-    active_startup_disposals,
-    sync_startup_disposal_state,
-)
 from online_trader.dsv_runtime.market_permissions import infer_offline_market_permission
-from online_trader.dsv_runtime.order_risk import execution_resolved
 from online_trader.dsv_runtime.startup_inference import (
-    STARTUP_VERDICT_EVIDENCE_PENDING,
-    STARTUP_VERDICT_PROVED,
-    STARTUP_VERDICT_UNPROVED,
-    infer_startup_symbol_state,
     summarize_today_trades,
 )
 from online_trader.dsv_runtime.target_execution import contract_pending_summary, account_position_target
 
 
 class RunnerPreviewMixin:
-    """Startup target inference and convergence preview methods for DsvSession."""
+    """Update account statistics and preview convergence without sending orders."""
 
     def _update_external_statistics(self, state, frame, day):
-        market_by_code = {m['contract_id']: m for m in frame.get('market', ())}
         for code, facts in frame.get('account_trade_statistics', {}).items():
-            row = state['symbols'][code]
-            active = (state['startup_recovery'].get(code) or {}).get('locked_by_boot')
-            if not active:
+            row = state['symbols'].get(code)
+            if row is None:
                 continue
-            pos_known = market_by_code.get(code, {}).get('position_known', True)
-            signature = content_hash([day, facts['today_trades'], facts['evidence'], pos_known])
+            evidence = facts.get('evidence') or {}
+            signature = content_hash([day, facts.get('today_trades'), evidence])
             if row.get('statistics_signature') == signature:
                 continue
             row['statistics_signature'] = signature
-            incomplete = bool(facts['evidence']['invalid_trade_count']) or pos_known is False
             stats = summarize_today_trades(
-                contract_id=code, spec=self._symbols[code], trade_settings=self._trade,
-                today_trades=facts['today_trades'],
-            )
-            row['trade_statistics_pending'] = False
-            if incomplete or stats['unconfirmed_trade_count']:
-                continue
-            previous_count = row.get('external_open_count', 0)
-            previous_loss = Decimal(row.get('external_net_loss', '0'))
-            row['target_count'] += stats['external_open_count'] - previous_count
-            row['net_loss'] = decimal_text(Decimal(row['net_loss']) + Decimal(stats['external_net_loss']) - previous_loss)
-            row['external_open_count'] = stats['external_open_count']
-            row['external_net_loss'] = stats['external_net_loss']
-            if stats['day_stop'] and not row['day_stop']:
-                row.update(day_stop=True, day_stop_reason=stats['day_stop_reason'])
-
-    def _infer_startup_targets(self, state, frame, day):
-        market_rows = {m['contract_id']: m for m in frame['market']}
-        all_facts = frame.get('startup_account_facts') or {}
-        inferred = state.setdefault('startup_inference', {})
-        recovery = state.setdefault('startup_recovery', {})
-        refresh_seq = int(state.get('startup_recovery_refresh_seq') or 0)
-        calendar = getattr(getattr(self, '_sdk_port', None), 'calendar', None)
-        for contract, spec in sorted(self._symbols.items()):
-            row = state['symbols'][contract]
-            market = market_rows[contract]
-            prev_rec = recovery.get(contract) or {}
-            pos = row.get('position')
-            has_boot_orders = any(
-                o.get('contract_id') == contract
-                and not o.get('convergence_order')
-                and o.get('order_source') != 'MANUAL_OPEN'
-                and (o.get('native_trading_day') == day or not execution_resolved(o))
-                for o in (state.get('orders') or {}).values()
-            )
-            locked = bool(
-                prev_rec.get('locked_by_boot')
-                or prev_rec.get('lifecycle_state') == 'ACTIVE_IN_BOOT'
-                or has_boot_orders
-                or (
-                    pos is not None
-                    and (
-                        pos.get('activated_in_boot')
-                        or not pos.get('inferred_from_startup')
-                        or bool(pos.get('children'))
-                    )
-                )
-            )
-            if locked:
-                if prev_rec:
-                    prev_rec['locked_by_boot'] = True
-                    prev_rec['lifecycle_state'] = 'ACTIVE_IN_BOOT'
-                    prev_rec['trading_day'] = day
-                else:
-                    recovery[contract] = {
-                        'contract_id': contract,
-                        'trading_day': day,
-                        'status': STARTUP_VERDICT_PROVED,
-                        'lifecycle_state': 'ACTIVE_IN_BOOT',
-                        'reason': 'BOOT_LIFECYCLE_CARRYOVER',
-                        'pending_reasons': [],
-                        'unconfirmed_trade_count': 0,
-                        'unconfirmed_trades': [],
-                        'evidence_complete': True,
-                        'fact_signature': None,
-                        'locked_by_boot': True,
-                        'last_refresh_seq': refresh_seq,
-                        'authorized_convergence_requests': {},
-                        'manual_close_requests': {},
-                        'recovery_deferred_by_disposal': False,
-                    }
-                continue
-            if prev_rec:
-                sync_startup_disposal_state(state, contract, market)
-            has_unresolved_orders = any(
-                o.get('contract_id') == contract and not execution_resolved(o)
-                for o in (state.get('orders') or {}).values()
-            )
-            active_manual = active_startup_disposals(prev_rec, 'MANUAL_CLOSE', trading_day=day)
-            active_auth = active_startup_disposals(prev_rec, 'AUTHORIZE_CONVERGENCE', trading_day=day)
-            disposal_in_progress = bool(
-                has_unresolved_orders
-                or any(
-                    isinstance(entry, dict) and entry.get('status') in {'PENDING', 'ACTIVE'}
-                    for entry in active_manual.values()
-                )
-                or any(
-                    isinstance(entry, dict)
-                    and (
-                        entry.get('status') == 'ACTIVE'
-                        or (state.get('running') and entry.get('status') == 'PENDING')
-                    )
-                    for entry in active_auth.values()
-                )
-            )
-            if disposal_in_progress and prev_rec:
-                prev_rec['recovery_deferred_by_disposal'] = True
-                continue
-            if (
-                prev_rec.get('recovery_deferred_by_disposal')
-                and contract not in all_facts
-                and self._sdk_port is not None
-            ):
-                continue
-            needs_eval = (
-                contract in all_facts
-                or contract not in recovery
-                or prev_rec.get('trading_day') != day
-                or bool(prev_rec.get('recovery_deferred_by_disposal'))
-                or (not state.get('running') and refresh_seq > int(prev_rec.get('last_refresh_seq') or 0))
-            )
-            if not needs_eval:
-                continue
-            facts = all_facts.get(contract) or {}
-            if pos is not None and pos.get('inferred_from_startup') and not pos.get('activated_in_boot') and not pos.get('children'):
-                row['position'] = None
-            strategy_market = dict(market)
-            for side in ('long', 'short'):
-                manual_qty = market.get('manual_' + side, 0)
-                if manual_qty:
-                    for suffix in ('_qty', '_today'):
-                        strategy_market[side + suffix] -= manual_qty
-            res = infer_startup_symbol_state(
-                contract_id=contract,
-                spec=spec,
+                contract_id=code,
+                spec=self._symbols[code],
                 trade_settings=self._trade,
                 trading_day=day,
-                market=strategy_market,
                 today_trades=facts.get('today_trades'),
-                minute_bars=facts.get('minute_bars'),
-                session_windows=facts.get('session_windows'),
-                calendar=calendar,
-                evidence=facts.get('evidence'),
             )
-            if row['day_stop']:
-                res['day_stop'] = True
-                res['day_stop_reason'] = row.get('day_stop_reason') or res['day_stop_reason']
-            wait_deadline_ms = None
-            wait_session_id = frame['session_id']
-            if res['verdict'] == STARTUP_VERDICT_EVIDENCE_PENDING:
-                # Standalone non-blocking principle: never stall in EVIDENCE_PENDING when broker
-                # positions, quotes, and strategy are healthy; flat contracts are immediately
-                # tradable and non-manual residual positions degrade directly to UNPROVED (target 0).
-                if res.get('actual_long', 0) == 0 and res.get('actual_short', 0) == 0:
-                    res.update(verdict=STARTUP_VERDICT_PROVED, reason='FLAT_BASELINE_NON_BLOCKING')
-                else:
-                    res.update(
-                        verdict=STARTUP_VERDICT_UNPROVED,
-                        reason=res.get('reason') or 'STARTUP_EVIDENCE_NON_BLOCKING',
-                    )
-            inferred[contract] = {k: v for k, v in res.items() if k != 'proved_position'} | {
-                'has_proved_position': res['proved_position'] is not None,
-            }
-            verdict = res['verdict']
-            auth_conv_map = (
-                dict(active_startup_disposals(prev_rec, 'AUTHORIZE_CONVERGENCE', trading_day=day))
-                if verdict == STARTUP_VERDICT_EVIDENCE_PENDING else {}
+            row['trade_statistics_pending'] = bool(
+                evidence.get('invalid_trade_count') or stats['unconfirmed_trade_count']
             )
-            manual_close_map = (
-                dict(active_startup_disposals(prev_rec, 'MANUAL_CLOSE', trading_day=day))
-                if verdict == STARTUP_VERDICT_EVIDENCE_PENDING else {}
-            )
-            fact_sig = facts.get('fact_signature')
-            changed = (
-                prev_rec.get('status') != verdict
-                or prev_rec.get('reason') != res['reason']
-                or prev_rec.get('fact_signature') != fact_sig
-                or prev_rec.get('trading_day') != day
-            )
-            accepted = bool(state.get('running') and verdict != STARTUP_VERDICT_EVIDENCE_PENDING)
-            recovery[contract] = {
-                'contract_id': contract,
-                'trading_day': day,
-                'status': verdict,
-                'lifecycle_state': (
-                    'ACTIVE_IN_BOOT' if accepted else
-                    'PENDING_RECOVERY' if verdict == STARTUP_VERDICT_EVIDENCE_PENDING else 'RECOVERED'
-                ),
-                'reason': res['reason'],
-                'pending_reasons': list(res.get('pending_reasons') or ()),
-                'unconfirmed_trade_count': int(res.get('unconfirmed_trade_count') or 0),
-                'unconfirmed_trades': list(res.get('unconfirmed_trades') or ()),
-                'evidence_complete': bool(res.get('evidence_complete', True)),
-                'fact_signature': fact_sig,
-                'locked_by_boot': accepted,
-                'wait_session_id': wait_session_id,
-                'market_evidence_deadline_ms': wait_deadline_ms,
-                'last_refresh_seq': refresh_seq,
-                'authorized_convergence_requests': auth_conv_map,
-                'manual_close_requests': manual_close_map,
-                'recovery_deferred_by_disposal': False,
-                'last_disposal': prev_rec.get('last_disposal'),
-                'last_disposals': prev_rec.get('last_disposals'),
-            }
-            row['external_open_count'] = res['external_open_count']
-            row['external_net_loss'] = res['external_net_loss']
-            row['target_count'] = int(res['target_count'])
-            row['net_loss'] = res['net_loss']
-            row['stop_streak'] = int(res['stop_streak'])
-            row['day_stop'] = bool(res['day_stop'])
-            row['day_stop_reason'] = res['day_stop_reason']
-            row['last_signal_bar'] = res['last_signal_bar']
-            row['night_had_open_fill'] = bool(res.get('night_had_open_fill'))
-            proved = res.get('proved_position')
-            if proved is not None and row['position'] is None:
-                qty = int(proved['quantity'])
-                pos_id = f'planb-{uuid4().hex[:12]}'
-                position = {
-                    'id': pos_id,
-                    'target_id': f'target-{uuid4().hex[:12]}',
-                    'target_revision': 1,
-                    'target_reason': 'STARTUP_PLAN_B_PROVED',
-                    'target_fact_sequence': frame['sequence'],
-                    'contract_id': contract,
-                    'direction': proved['direction'],
-                    'quantity': qty,
-                    'owned': qty,
-                    'entry_filled': qty,
-                    'legacy_owned': qty,
-                    'entry_notional': decimal_text(Decimal(proved['entry_avg']) * qty),
-                    'theory': proved['theory'],
-                    'cap': proved['theory'],
-                    'stop': proved['stop'],
-                    'profit': proved['profit'],
-                    'mode': 'ACTIVE',
-                    'order_ms': proved['entry_ms'],
-                    'submitted_at': proved['entry_at'],
-                    'context_at': proved['entry_at'],
-                    'children': [],
-                    'entry_stopped': True,
-                    'preserve_open_on_stop': False,
-                    'entry_slip_checked': True,
-                    'inferred_from_startup': True,
-                    'awaiting_start_arm': not accepted,
-                    'activated_in_boot': accepted,
-                    'peak': proved['peak'],
-                    'protected': bool(proved['protected']),
-                    'half_stage': int(proved['half_stage']),
-                    'exit_target': None,
-                    'open_day': day,
-                    'fills': [],
-                    'entry_kind': 'STARTUP_PLAN_B_PROVED',
-                    'multiplier': market.get('multiplier'),
-                }
-                if self._sdk_port is not None and market.get('multiplier') is not None:
-                    position['sdk_multiplier'] = market['multiplier']
-                row['position'] = position
-            if changed:
+            if row['trade_statistics_pending']:
                 self._diag().emit(
-                    'STARTUP_TARGET_INFERENCE',
-                    contract_id=contract,
+                    'ACCOUNT_TRADE_STATISTICS_INCOMPLETE',
+                    contract_id=code,
                     trading_day=day,
-                    verdict=verdict,
-                    actual_long=res['actual_long'],
-                    actual_short=res['actual_short'],
-                    target_long=res['target_long'],
-                    target_short=res['target_short'],
-                    target_count=res['target_count'],
-                    day_stop=res['day_stop'],
-                    unconfirmed_trade_count=res.get('unconfirmed_trade_count', 0),
-                    reason=res['reason'],
-                    missing_evidence=list(res.get('pending_reasons') or ()),
-                    market_evidence_deadline_ms=wait_deadline_ms,
+                    invalid_trade_count=int(evidence.get('invalid_trade_count') or 0),
+                    unconfirmed_trade_count=stats['unconfirmed_trade_count'],
                 )
-        state['startup_inferred'] = bool(self._symbols) and all(
-            (recovery.get(c) or {}).get('status') in {STARTUP_VERDICT_PROVED, STARTUP_VERDICT_UNPROVED}
-            for c in self._symbols
-        )
-
-    def _sync_disarmed_inferred_positions(self, state, frame):
-        market_rows = {m['contract_id']: m for m in frame['market']}
-        inferred = state.setdefault('startup_inference', {})
-        for contract, row in state['symbols'].items():
-            pos = row.get('position')
-            if pos is None or not pos.get('awaiting_start_arm') or pos.get('children'):
                 continue
-            market = market_rows.get(contract) or {}
-            own_key = 'long_qty' if pos['direction'] == 'LONG' else 'short_qty'
-            if not market or market.get('position_known') is False or market.get(own_key) is None:
-                continue
-            actual_own = int(market.get(own_key))
-            if actual_own <= 0:
-                row['position'] = None
-                row.pop('ownership_conflict', None)
-                if contract in inferred:
-                    inferred[contract] = dict(inferred[contract], target_long=0, target_short=0, has_proved_position=False)
-                continue
-            if actual_own < pos['owned']:
-                avg_px = Decimal(pos['entry_notional']) / Decimal(pos['entry_filled']) if pos.get('entry_filled') else Decimal(pos['theory'])
-                pos.update(
-                    owned=actual_own,
-                    legacy_owned=actual_own,
-                    quantity=actual_own,
-                    entry_filled=actual_own,
-                    entry_notional=decimal_text(avg_px * actual_own),
+            if row.get('statistics_day') != day:
+                row['statistics_day'] = day
+                row['target_count'] = int(stats['target_count'])
+                row['net_loss'] = stats['net_loss']
+                row['stop_streak'] = int(stats['stop_streak'])
+                row['external_open_count'] = int(stats['external_open_count'])
+                row['external_net_loss'] = stats['external_net_loss']
+            else:
+                row['target_count'] += int(stats['external_open_count']) - int(row.get('external_open_count', 0))
+                row['net_loss'] = decimal_text(
+                    Decimal(row['net_loss'])
+                    + Decimal(stats['external_net_loss'])
+                    - Decimal(row.get('external_net_loss', '0'))
                 )
-                row.pop('ownership_conflict', None)
-            # Read-only incremental protection review during DISARMED wait so that
-            # price moves before ARM update peak/protected/half_stage/exit status
-            # without emitting any order or cancel effects.
-            ticks = market.get('ticks') or ()
-            tick = market.get('tick') or (ticks[-1] if ticks else None)
-            spec = self._symbols.get(contract)
-            if tick is not None and spec is not None and price_value(tick.get('last')) is not None:
-                sim_pos = {
-                    'direction': pos['direction'],
-                    'theory': pos['theory'],
-                    'stop': pos['stop'],
-                    'profit': pos['profit'],
-                    'owned': pos['owned'],
-                    'peak': pos.get('peak', '0'),
-                    'protected': bool(pos.get('protected', False)),
-                    'half_stage': int(pos.get('half_stage', 0)),
-                    'exit_target': None,
-                }
-                sim_pos, events = protect(sim_pos, tick, self._trade, spec)
-                pos['peak'] = sim_pos['peak']
-                pos['protected'] = bool(sim_pos['protected'])
-                pos['half_stage'] = int(sim_pos['half_stage'])
-                exited = False
-                for ev in events:
-                    if ev.get('remaining') == 0:
-                        row['position'] = None
-                        row.pop('ownership_conflict', None)
-                        reason = ev.get('reason')
-                        if (
-                            (reason == 'TAKE_PROFIT' and bool(self._trade.get('stop_day_on_profit', True)))
-                            or (reason == 'TRAILING_STOP' and bool(self._trade.get('stop_day_on_trailing')))
-                            or (reason in {'PROTECTION_ACTIVATED', 'PROTECTED_FLOOR'} and bool(self._trade.get('protect_stop_day')))
-                        ):
-                            row['day_stop'] = True
-                            row['day_stop_reason'] = reason
-                        if contract in inferred:
-                            inferred[contract] = dict(
-                                inferred[contract],
-                                target_long=0,
-                                target_short=0,
-                                has_proved_position=False,
-                                verdict=STARTUP_VERDICT_UNPROVED,
-                                reason='PROVED_SHOULD_HAVE_EXITED',
-                            )
-                        recovery = state.setdefault('startup_recovery', {})
-                        if contract in recovery and not recovery[contract].get('locked_by_boot'):
-                            recovery[contract] = dict(
-                                recovery[contract],
-                                status=STARTUP_VERDICT_UNPROVED,
-                                reason='PROVED_SHOULD_HAVE_EXITED',
-                            )
-                        exited = True
-                        break
-                    if 'remaining' in ev and int(ev['remaining']) < pos['owned']:
-                        new_qty = max(0, int(ev['remaining']))
-                        if new_qty == 0:
-                            row['position'] = None
-                            exited = True
-                            break
-                        avg_px = Decimal(pos['entry_notional']) / Decimal(pos['entry_filled']) if pos.get('entry_filled') else Decimal(pos['theory'])
-                        pos.update(
-                            owned=new_qty,
-                            legacy_owned=new_qty,
-                            quantity=new_qty,
-                            entry_filled=new_qty,
-                            entry_notional=decimal_text(avg_px * new_qty),
-                        )
-                if not exited and contract in inferred:
-                    t_long = pos['owned'] if pos['direction'] == 'LONG' else 0
-                    t_short = pos['owned'] if pos['direction'] == 'SHORT' else 0
-                    inferred[contract] = dict(
-                        inferred[contract],
-                        target_long=t_long,
-                        target_short=t_short,
-                        has_proved_position=True,
-                    )
+                row['external_open_count'] = int(stats['external_open_count'])
+                row['external_net_loss'] = stats['external_net_loss']
+            row['night_had_open_fill'] = bool(
+                row.get('night_had_open_fill') or stats['night_had_open_fill']
+            )
+            if stats['day_stop']:
+                row.update(day_stop=True, day_stop_reason=row.get('day_stop_reason') or stats['day_stop_reason'])
+            self._diag().emit(
+                'ACCOUNT_TRADE_STATISTICS_UPDATED',
+                contract_id=code,
+                trading_day=day,
+                target_count=row['target_count'],
+                net_loss=row['net_loss'],
+                stop_streak=row['stop_streak'],
+                day_stop=row['day_stop'],
+            )
 
     @staticmethod
     def _compute_convergence_preview(state, configured_markets, unconfigured_markets, non_strategy_orders,

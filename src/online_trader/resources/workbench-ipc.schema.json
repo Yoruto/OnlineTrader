@@ -480,7 +480,7 @@
                       "required": [
                         "state", "protected_lots_total", "unresolved_children",
                         "unresolved_convergence_cancels", "conflict_contracts",
-                        "preview_only_contracts", "blockers", "maintenance_allowed"
+                        "blockers", "maintenance_allowed"
                       ],
                       "additionalProperties": false,
                       "properties": {
@@ -489,10 +489,6 @@
                         "unresolved_children": {"type": "integer", "minimum": 0},
                         "unresolved_convergence_cancels": {"type": "integer", "minimum": 0},
                         "conflict_contracts": {
-                          "type": "array", "maxItems": 64,
-                          "items": {"type": "string", "maxLength": 128}
-                        },
-                        "preview_only_contracts": {
                           "type": "array", "maxItems": 64,
                           "items": {"type": "string", "maxLength": 128}
                         },
@@ -623,9 +619,9 @@
                       "type": ["object", "null"],
                       "additionalProperties": false,
                       "properties": {
-                        "configured_mode": {"enum": ["TQ_ONLY", "DUAL_OBSERVE", "DUAL_SELECTED"]},
-                        "effective_mode": {"enum": ["TQ_ONLY", "DUAL_OBSERVE", "DUAL_SELECTED"]},
-                        "selected_source": {"enum": ["TQ", "CTP"]},
+                        "configured_mode": {"enum": ["TQ_ONLY", "DUAL_OBSERVE"]},
+                        "effective_mode": {"enum": ["TQ_ONLY", "DUAL_OBSERVE"]},
+                        "selected_source": {"enum": ["TQ"]},
                         "config_source": {"type": "string", "maxLength": 64},
                         "config_status": {"type": "string", "maxLength": 64},
                         "config_detail": {"type": ["string", "null"], "maxLength": 512},
@@ -695,7 +691,7 @@
                             "type": "object",
                             "additionalProperties": false,
                             "properties": {
-                              "selected_source": {"enum": ["TQ", "CTP"]},
+                              "selected_source": {"enum": ["TQ"]},
                               "tq_source_epoch": {"type": ["integer", "null"], "minimum": 0},
                               "tq_last": {"type": ["string", "null"], "maxLength": 64},
                               "tq_source_time_utc": {"type": ["string", "null"], "maxLength": 64},

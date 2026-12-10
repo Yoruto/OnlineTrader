@@ -309,12 +309,16 @@ class WorkbenchMaintenanceCoordinator:
             host._runtime_shutdown_verified = True
             return True
         if view is None:
-            message_box.warning(
+            answer = message_box.warning(
                 host,
                 '交易服务仍在运行',
-                f'{inspect_error or "无法读取后台交易服务状态。"}\n\n为确保账户安全，桌面工作台未关闭；请恢复连接后再试。',
+                f'{inspect_error or "无法读取后台交易服务状态。"}\n\n'
+                '为确保账户安全，桌面工作台默认保持打开；请恢复连接后再试。\n\n'
+                '若确认需立即关闭桌面界面（不会强杀后台交易服务，既有保护继续生效），请选择「Yes」。',
+                message_box.StandardButton.Yes | message_box.StandardButton.No,
+                message_box.StandardButton.No,
             )
-            return False
+            return answer == message_box.StandardButton.Yes
 
         open_cycles = [row for row in view.get('cycles', ()) if row.get('remaining_quantity', 0) > 0]
         active_orders = [row for row in view.get('orders', ()) if row.get('potential_remaining', 0) > 0]
@@ -352,12 +356,16 @@ class WorkbenchMaintenanceCoordinator:
             label='正在停止后台交易服务并等待进程完全退出…',
         )
         if not ok:
-            message_box.critical(
+            answer = message_box.critical(
                 host,
                 '交易服务仍在运行，未完成退出',
-                f'{stop_error or "未能确认后台交易服务退出。"}\n\n为确保账户和持仓安全，桌面工作台保持打开，请检查实时持仓与状态后再试。',
+                f'{stop_error or "未能确认后台交易服务退出。"}\n\n'
+                '为确保账户和持仓安全，桌面工作台默认保持打开，请检查实时持仓与状态后再试。\n\n'
+                '若确认需立即关闭桌面界面（不会强杀后台交易服务，既有保护继续生效），请选择「Yes」。',
+                message_box.StandardButton.Yes | message_box.StandardButton.No,
+                message_box.StandardButton.No,
             )
-            return False
+            return answer == message_box.StandardButton.Yes
         host._runtime_shutdown_verified = True
         return True
 

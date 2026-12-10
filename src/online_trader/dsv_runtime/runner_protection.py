@@ -174,7 +174,6 @@ class RunnerProtectionMixin:
         state['running'] = False
         state.pop('cross_day_cleanup', None)
         state.pop('sync_pending_by_contract', None)
-        inferred = state.get('startup_inference')
         recovery = state.get('startup_recovery')
         is_standalone = bool(getattr(self, '_standalone_convergence', False))
         journal = getattr(self, '_journal', None)
@@ -214,15 +213,8 @@ class RunnerProtectionMixin:
                 for key in ('close_started', 'close_refresh', 'close_mode'):
                     position.pop(key, None)
             else:
-                if isinstance(inferred, dict):
-                    inferred.pop(contract, None)
                 if isinstance(recovery, dict):
                     recovery.pop(contract, None)
-        if 'startup_inferred' in state:
-            state['startup_inferred'] = bool(state['symbols']) and isinstance(recovery, dict) and all(
-                (recovery.get(c) or {}).get('status') in {'PROVED', 'UNPROVED'}
-                for c in state['symbols']
-            )
 
     def _observe_market(self, row, market, frame):
         session, opening = frame['session_id'], market['session_open']

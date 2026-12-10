@@ -145,7 +145,6 @@ class WorkbenchLayout:
         panel.setProperty('strategyRunning', False)
         window.setCentralWidget(panel)
         self.panel = panel
-        self._strategy_running_theme: bool | None = False
         shell = QVBoxLayout(panel)
         shell.setContentsMargins(8, 0, 10, 6)
         shell.setSpacing(7)
@@ -669,11 +668,18 @@ class WorkbenchLayout:
         self.settings.setValue('font_size', size)
 
     def _set_strategy_running_theme(self, running: bool) -> None:
-        if self._strategy_running_theme is running:
+        if self.panel.property('strategyRunning') == running:
             return
-        self._strategy_running_theme = running
         self.panel.setProperty('strategyRunning', running)
-        self.panel.setStyleSheet(style_for_font_size(self.accounts.font_size.value()))
+        # Refresh only the widgets targeted by the running-state color rules.
+        themed_names = {'tradingWorkspace', 'workspaceTop', 'workspaceFunds', 'workspacePage', 'workbenchScroll'}
+        for widget in (self.panel, *self.panel.findChildren(QWidget)):
+            if not isinstance(widget, QTabWidget) and widget.objectName() not in themed_names:
+                continue
+            style = widget.style()
+            style.unpolish(widget)
+            style.polish(widget)
+            widget.update()
 
     def shortcuts(self):
         QMessageBox.information(self.window, '快捷键', 'F5 启动策略或打开模拟连接\nF6 停止策略')

@@ -32,7 +32,6 @@ from online_trader.desktop.workbench_ui.tables import configure_table, populate
 _MODE_TEXT = {
     'TQ_ONLY': 'TQ_ONLY（仅天勤权威，CTP 旁路关闭）',
     'DUAL_OBSERVE': 'DUAL_OBSERVE（天勤权威 · CTP 只读旁路对照）',
-    'DUAL_SELECTED': 'DUAL_SELECTED（P1/P2 暂未开放主源切换，维持天勤权威）',
 }
 _RAW_CLOCK_RE = re.compile(r'^(?P<hms>\d{2}:\d{2}:\d{2})(?:\.(?P<frac>\d+))?$')
 

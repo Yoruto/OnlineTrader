@@ -27,11 +27,7 @@ def evaluate_responsibility(
 ) -> dict:
     """Compute a serializable ResponsibilitySummary and maintenance blockers.
 
-    This is strictly read-only and never touches SDK or disk.  Preview-only
-    positions created by startup Plan B (``awaiting_start_arm=True`` with no
-    children and not activated in this boot) are excluded from activated
-    protection responsibility so an idle MONITORING account can still enter
-    maintenance for account switching or updates.
+    This is strictly read-only and never touches SDK or disk.
     """
     orders = snapshot.get('orders') or {}
     symbols = snapshot.get('symbols') or {}
@@ -52,7 +48,6 @@ def evaluate_responsibility(
     )
 
     protected_lots: dict[str, int] = {}
-    preview_only_contracts: list[str] = []
     conflict_contracts: list[str] = []
 
     for contract, row in sorted(symbols.items()):
@@ -64,14 +59,7 @@ def evaluate_responsibility(
         if not isinstance(position, dict):
             continue
         owned = int(position.get('owned') or 0)
-        is_preview_only = bool(
-            position.get('awaiting_start_arm')
-            and not position.get('activated_in_boot')
-            and not position.get('children')
-        )
-        if is_preview_only:
-            preview_only_contracts.append(contract)
-        elif owned > 0 or bool(position.get('children')):
+        if owned > 0 or bool(position.get('children')):
             if owned > 0:
                 protected_lots[contract] = protected_lots.get(contract, 0) + owned
 
@@ -122,7 +110,6 @@ def evaluate_responsibility(
         'strategy_intent': strategy_intent,
         'protected_lots': protected_lots,
         'protected_lots_total': sum(protected_lots.values()),
-        'preview_only_contracts': preview_only_contracts,
         'unresolved_child_ids': unresolved_children,
         'unresolved_convergence_cancel_ids': unresolved_convergence_cancels,
         'conflict_contracts': conflict_contracts,

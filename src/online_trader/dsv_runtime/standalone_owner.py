@@ -580,7 +580,7 @@ class StandaloneDsvOwner:
             receipt = self._save_parameters(command)
         else:
             receipt = self.adapter.command(self.session, command)
-        if command['action'] in {'RECONCILE', 'REFRESH_STARTUP_EVIDENCE'}:
+        if command['action'] == 'RECONCILE':
             self._history_sync_requested = True
         if command['action'] == 'START':
             self.strategy_intent = 'RUNNING'
@@ -1079,22 +1079,6 @@ class StandaloneDsvOwner:
             decision_reasons = {item.get('reason') for item in decisions if isinstance(item, dict)}
             if 'CLOCK_RECOVERED' in decision_reasons:
                 receipt_reason = '时钟异常核对已完成（策略保持停开，请核对行情与持仓后再决定是否启动）。'
-            elif 'STARTUP_EVIDENCE_REFRESHED' in decision_reasons:
-                recovery = state.get('startup_recovery') or {}
-                symbols = state.get('symbols') or {}
-                pending = [code for code in sorted(symbols)
-                           if recovery.get(code, {}).get('status') not in {'PROVED', 'UNPROVED'}]
-                unproved = [code for code in sorted(symbols) if recovery.get(code, {}).get('status') == 'UNPROVED']
-                if not state.get('synchronized') or not symbols:
-                    receipt_status = 'COMMITTED'
-                    receipt_reason = '刷新请求已受理，正在等待柜台快照同步。'
-                elif pending:
-                    receipt_status = 'COMMITTED'
-                    receipt_reason = '刷新请求已受理，仍待核对的合约为 ' + '、'.join(pending)
-                elif unproved:
-                    receipt_reason = '已核对，以下合约的非人工仓未能证明策略目标：' + '、'.join(unproved)
-                else:
-                    receipt_reason = '已核对，当前配置合约的启动证据均已就绪。'
             else:
                 receipt_reason = '柜台事实核对完成。'
         elif 'INVENTORY_CLOSE_ACCEPTED' in {item.get('reason') for item in decisions}:

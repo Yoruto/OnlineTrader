@@ -207,25 +207,9 @@ def translate_workbench_command(body, snapshot, *, runtime_boot_id, configuratio
         _account_scope(scope)
         allowed_params = {
             'requested_scope', 'position_cycle_id', 'clock_recovery_id',
-            'startup_recovery_refresh', 'startup_pending_dispose',
         }
         if set(parameters) - allowed_params:
             raise TraderError('E_AUTH', 'Legacy evidence import is not a target-owner reconciliation command')
-        startup_refresh = parameters.get('startup_recovery_refresh')
-        if startup_refresh is not None:
-            if type(startup_refresh) is not dict:
-                raise TraderError('E_SCHEMA', 'Startup recovery refresh requires an object payload')
-            if set(startup_refresh) - {'contract_ids'}:
-                raise TraderError('E_SCHEMA', 'Startup recovery refresh contains unexpected fields')
-            raw_cids = startup_refresh.get('contract_ids')
-            cids: list[str] = []
-            if raw_cids is not None:
-                if type(raw_cids) is not list or len(set(raw_cids)) != len(raw_cids):
-                    raise TraderError('E_SCHEMA', 'Startup recovery refresh requires unique contract_ids')
-                cids = [identifier(cid) for cid in raw_cids]
-            return common | {'action': 'REFRESH_STARTUP_EVIDENCE', 'contract_ids': cids}
-        if 'startup_pending_dispose' in parameters:
-            raise TraderError('E_REVISION_CONFLICT', '待核对处置命令已退役，请刷新工作台后选择实际持仓平仓')
         return common | {'action': 'RECONCILE'}
     raise TraderError('E_AUTH', 'The target-execution owner does not support this Workbench operation')
 

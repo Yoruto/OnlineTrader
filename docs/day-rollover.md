@@ -32,7 +32,7 @@
 
 1. **结算旧日业务统计（幂等）**：使用 `old_day` 的净亏损与止损状态调用 `observe_month_stop()`；该函数保证同一 `trading_day` 最多结算一次，防止重复换日或重放事件导致止损天数重复累加。
 2. **撤销授权并重置执行态**：强制置 `auth_mode = 'NOT_STARTED'`、`running = False`，标记 `synchronized = False`（`_mark_unsynchronized`）。
-3. **重置合约日内状态**：清空活动策略周期（`row['position'] = None`）、日内计数、日停状态、到期天数缓存（`expiry_days_checked`）与进程内冷却计时器（`stop_cooldown`），并清空上一日的启动推断缓存（`startup_inference` / `startup_recovery`）。
+3. **重置合约日内状态**：清空活动策略周期（`row['position'] = None`）、日内计数、日停状态、到期天数缓存（`expiry_days_checked`）与进程内冷却计时器（`stop_cooldown`）；账户人工平仓责任按现有日界规则结案，不保留历史策略推断状态。
 4. **等待新日完整柜台快照**：在新交易日首个 `synchronized = True` 且委/成快照完整的轮次，基于最新柜台持仓与活跃挂单重新构建当前状态。
 
 ---
@@ -45,7 +45,7 @@
 | **活动策略周期 `row['position']`** | 置为 `None` | 不继承昨日策略持仓、保护线或退出目标 |
 | **已归档周期 `retired_positions` / `detached_positions`** | **保留历史记录，禁止恢复执行** | 保留订单与成交的审计关联及去重依据，不靠“删记录”防误平 |
 | **昨日未终结本地子单** | **禁止仅凭日期作废；以柜台查询为准** | 详见第 4.2 节 |
-| **月度止损统计 `stop_days` / `month_stop`** | **保留（幂等结算、跨月清零）**；仅进程内存，重启后由结算单缓存尽力恢复 | `month_stop` 在跨自然月时自动解除；同日只结算一次；重启恢复口径与保守原则见 [ownership.md](ownership.md) 第 4.2 节 |
+| **月度止损统计 `stop_days` / `month_stop`** | **保留（幂等结算、跨月清零）**；仅当前 Runtime boot 内存与 Journal，完整重启后不从结算单缓存恢复 | `month_stop` 在跨自然月时自动解除；同日只结算一次；重启边界见 [ownership.md](ownership.md) 第 4.2 节 |
 | **止损冷却 `stop_cooldown`** | **清零重置** | 分钟级日内冷却不跨交易日延续，避免跨日继承进程内单调时钟计时器内部态 |
 | **合约到期检查 `expiry_days_checked`** | **按交易日失效重算** | 换日后剩余到期天数已变化，不得跨日永久缓存 |
 | **日内计数（`target_count`、`net_loss`、`day_stop`、`last_signal_bar` 等）** | **清零重置** | 严格限定在单交易日内有效 |

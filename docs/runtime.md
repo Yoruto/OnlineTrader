@@ -41,9 +41,9 @@ Standalone 通过 `manual_inventory.py` 与 `dsv_storage/manual_origins.py` 将�
 
 | 场景 | Standalone 现行合同 |
 | --- | --- |
-| **尚未启动策略（`NOT_STARTED` / `DISARMED`）** | 同步柜台事实、对配置合约执行 Plan B 推算目标、为有仓非配置合约设定目标 `0` 并在 Workbench 预览差异；**严禁任何自动开仓、自动平仓或自动撤单**（仅响应用户显式发起的人工操作）。 |
+| **尚未启动策略（`NOT_STARTED` / `DISARMED`）** | 新 Boot 策略目标为 `0`，同步并预览柜台实仓与当日可证明的本机人工保护仓；**严禁任何自动开仓、自动平仓或自动撤单**（仅响应用户显式发起的人工操作）。 |
 | **用户停止策略后（`USER_STOPPED` / `DISARMED`）** | 停止新开仓与自动账户收敛（撤销残留自动收敛单），保留既有在手策略持仓的止损/止盈/强平保护退出。 |
-| **启动策略后（`TRADING` / `ARMED`）** | 开仓侧宽松（能买到就买，买不到作罢）、平仓侧严格（到点位及时平）；买卖点优先于目标持仓：若合约已有同向非人工持仓（含启动前人工减仓后剩余仓或未识别同向仓）且当前恰好满足有效开仓点位，直接按策略手数补买差额（如 2→5 买 3 手），不在开仓点位时绝不强追补仓；非开仓点位的未识别/隔夜/超额非人工仓及非配置合约仍由单一 `_plan_side_close()` 统一执行 Actual → Target 收敛；优先撤销交叉非人工挂单；按优先级分配退出与开仓额度。 |
+| **启动策略后（`TRADING` / `ARMED`）** | 开仓侧宽松（能成交就成交，未成或部分成交属正常结果）、平仓侧严格（到点位及时平）；同合约遗留非人工持仓及相关未终态责任先由统一 `_plan_side_close()` 路径收敛，完成以柜台实仓和委托终态为准，之后只评估当前信号；不将旧仓接管为新策略仓，也不回放等待期间的信号。不同合约独立处理。 |
 | **非配置合约存在持仓** | `DsvSdkAdapter._capture_account_positions()` 统一抓取全账户持仓快照并复用于非配置合约订阅与收敛，策略目标为 `0`（保留本机当日人工仓），`ARMED` 后以激进限价平掉超额仓位。 |
 | **实际持仓与目标方向相反 / 同向多余** | 先撤销交叉非人工挂单并激进限价平清反向/多余持仓，再按策略规则维护目标方向。 |
 | **存在活动挂单与在途占量** | `target_execution.py` 统一核算 `Actual / Desired / Pending`；当某侧收敛差额归零但仍有在途收敛平仓单时立即提交撤单（`CANCELLING_EXCESS_CLOSE`）。 |
@@ -51,19 +51,16 @@ Standalone 通过 `manual_inventory.py` 与 `dsv_storage/manual_origins.py` 将�
 
 ---
 
-## 3. 日内交易边界、Plan B 启动推算与跨交易日处理
+## 3. 冷启动统计与跨交易日处理
 
-1. **日内定位与权威交易日**：现阶段仅支持日内交易，不延续上一交易日策略持仓与旧报单意图。交易日由权威交易日历与柜台事实确定，不以自然日 00:00 切分；同交易日凌晨重启不执行跨日清仓，当日成交次数与止损统计在连接账号后通过柜台数据查询重建（见 [ownership.md](ownership.md) 第 4 节）。
+1. **日内定位与权威交易日**：现阶段仅支持日内交易，不延续上一交易日策略持仓与旧报单意图。交易日由权威交易日历与柜台事实确定，不以自然日 00:00 切分；同交易日重启后策略目标仍从零开始，当日成交统计从已确认的柜台成交重建（见 [ownership.md](ownership.md) 第 4 节）。
 2. **跨交易日换日与零自动操作原则（`runner_protection.py` / `controller_reconciliation.py`，完整规范见 [day-rollover.md](day-rollover.md)）**：
    - 连续运行进入新交易日时，仅在 `synchronized=True` 且 `broker_order_snapshot_complete=True` 后，`_expire_prior_day_local_orders()` 对柜台快照中已不存在的上一交易日未决本机子单记录显式本地交易日过期事实（`cross_day_local_expiry`，记录 `CROSS_DAY_ORDER_AUTO_EXPIRED`），保留原始 `send_state`/`broker_state`/`native_id`/`filled_qty` 绝不伪造 `DEFINITELY_NOT_SENT`；若柜台仍返回 `ALIVE` 则继续保留占量，遇到 `day < old_day` 倒退则忽略并记录 `TRADING_DAY_REGRESSION_IGNORED`；
    - 重置上一交易日策略持仓记录、到期天数缓存与日内冷却计时器，并将 `auth_mode` 重置为 `NOT_STARTED`（`running=False`）；历史交易日迟到成交仅记账（`PRIOR_DAY_LATE_TRADE_RECORDED`）绝不恢复旧策略周期；在用户显式点击启动策略前**不执行任何自动平仓或自动撤单**；用户点击启动后由统一收敛（`plan_convergence`）一并清理隔夜昨仓与非策略挂单。
    - 已移除独立 `cross_day_cleanup` 自动平仓状态机、跨日人工处置按钮、确认弹窗与 `RESOLVE_CROSS_DAY_ORDERS` 命令入口。
-3. **Plan B 启动推算（`startup_inference.py` / `runner_preview.py`）**：
-   - 通过唯一权威交易日历（`gateway/native_days.py`）与日历驱动覆盖的分钟 K 线（`sdk_adapter.py` 动态订阅当日完整跨度，移除 400 根截断）对配置合约做启动推算：
-     - **`PROVED`**：完整证据下当日成交与 K 线信号匹配策略规则且未触发止损/全平/强平（或空仓基线），保留策略目标并建立均价/`peak`/`half_stage` 基线；进入本 boot 正常执行（`ACTIVE_IN_BOOT`）后不再被 Plan B 覆盖。
-     - **`UNPROVED`**：非信号点位、昨仓（`UNPROVED_OVERNIGHT_POSITION`）、已触日停/止损残仓，或 Standalone 证据不完整但持有非人工实仓时的立即降级结论，目标设为 `0`（`ARMED` 后清仓）。
-   - **取消 `STARTUP_EVIDENCE_PENDING` 阻塞**：Standalone 下 `runner_preview.py` 永不置 `trade_statistics_pending=True`，不再设置 30 秒行情等待孤立期；遇到证据不全时立即按当前实仓降级为 `PROVED`（空仓）或 `UNPROVED`（有非人工持仓），确保不阻塞正常交易。
-4. **日内目标归并与热新增**：同一开仓目标的多次撤改子单归并为 1 次策略目标；区分 `DAILY_TARGET_LIMIT` / `NET_LOSS_STOP`（禁开新仓，不强平合法在手仓）与已实现止盈日停。运行中 `SAVE_DSV_PARAMETERS` 通过异步非阻塞探测（`probe_added_contract_quotes` / `advance_pending_control_tasks`）热增合约，不阻塞风控主循环。
+3. **冷启动策略目标与成交统计**：新 Boot 不读取历史分钟线推断旧策略入场、保护阶段或止损价，不恢复策略 position；冷启动策略目标为零。柜台成交只用于重建当日开仓目标数、净亏、连续止损、日停和夜盘开仓标记，不用于接管实仓。成交日期未确认的记录不计入今日统计。统计缺项通过现有事实与诊断展示，不新增全局交易门禁。
+4. **启动后遗留仓收敛**：启动策略前只同步和预览，不自动报单或撤单。启动后，保留的当日可证明本机人工仓计入目标，其余方向实仓按现有账户目标和预算收敛。实仓未知时不按零仓放行该合约开仓；收敛结束须以柜台事实及相关委托终态确认。当前 Boot 断线重连、重开工作台或用户停止后重新启动均保留该 Boot 已有目标和责任。
+5. **日内目标归并与热新增**：同一开仓目标的多次撤改子单归并为 1 次策略目标；区分 `DAILY_TARGET_LIMIT` / `NET_LOSS_STOP`（禁开新仓，不强平合法在手仓）与已实现止盈日停。运行中 `SAVE_DSV_PARAMETERS` 通过异步非阻塞探测（`probe_added_contract_quotes` / `advance_pending_control_tasks`）热增合约，不阻塞风控主循环。
 
 ---
 
@@ -90,7 +87,7 @@ Runtime 按合约独立计算市场阶段与权限（`market_phase`、`can_open`
   - 因 `QUOTE_REVISION_CHANGED`、`NATIVE_QUOTE_NOT_CURRENT` 或 `QUOTE_AGE` 暂缓的未发送开仓单不计入失败，保持 `AWAITING_FRESH_QUOTE` 并在收到更新鲜报价后自动重试。
 - **无效/过期合约校验**：`configuration/rollover.py` 过滤过期/非法合约；`runtime/startup_metadata.py` 启动时聚合全部无效合约并在单次 `E_STARTUP_METADATA` 中完整列出；日历续展（`sdk_calendar_refresh.py`）在 Standalone 下仅跳过单个过期合约，不因单合约过期或节假日缺口中断全部合约续展。
 - **可选只读辅源行情（CTP `MdApi` 旁路对照，P0–P2 已落地）**：
-  - 配置文件 `<runtime-root>/market-data.json`（`ONLINE_TRADER_MARKET_DATA/1`，默认 `mode='TQ_ONLY'`，当前有效模式收敛为 `TQ_ONLY` / `DUAL_OBSERVE`；`DUAL_SELECTED` 与 `auto_failover_enabled` 预留未开放），关键字段含 `compare_tolerance_ms`（默认 `500`）、`summary_interval_seconds`（默认 `10`）、`ctp`（`enabled`、`front_profile_id`、`front_url`、`broker_id`、`credential_reference`、`isolation_mode`、`reconnect_backoff_seconds=(1,2,5,10,30)`、`max_queue_size=512`）及 `recording`（默认 `enabled=False`，配额 `8 MiB/文件`、`64 MiB/总计`、`8 文件`、`14400 秒`、`2048 缓冲`）；
+  - 配置文件 `<runtime-root>/market-data.json`（`ONLINE_TRADER_MARKET_DATA/1`，有效模式为 `TQ_ONLY` / `DUAL_OBSERVE`，TQ 始终权威；读取旧 `DUAL_SELECTED`、`preferred_source`、`auto_failover_enabled` 与 `IN_PROCESS_EXPERIMENTAL` 配置时按当前旁路能力归一，不产生选源效果），关键字段含 `compare_tolerance_ms`（默认 `500`）、`summary_interval_seconds`（默认 `10`）、`ctp`（`enabled`、`front_profile_id`、`front_url`、`broker_id`、`credential_reference`、固定 `SUBPROCESS` 隔离、`reconnect_backoff_seconds=(1,2,5,10,30)`、`max_queue_size=512`）及 `recording`（默认 `enabled=False`，配额 `8 MiB/文件`、`64 MiB/总计`、`8 文件`、`14400 秒`、`2048 缓冲）；
   - 独立只读子进程 `gateway/ctp_worker.py`（`--ctp-md-worker`，stdin/stdout JSON-lines IPC、0.4s 退出看门狗、`>= 1e100` `DBL_MAX` 哨兵过滤）仅接收行情；Owner 侧 `dsv_runtime/market_feed.py` 按条数与时间预算非阻塞排空并做对称窗口匹配、P50/P95/P99 延迟/价差统计与有界录制；CTP 任何异常绝不影响主行情与交易链。
 
 ---

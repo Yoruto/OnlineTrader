@@ -1,6 +1,6 @@
 # CTP + 天勤双行情源接入与交易安全设计
 
-- 状态：**PARTIALLY_IMPLEMENTED**（P0–P2 已落地：独立只读 CTP `MdApi` 子进程、`TQ_ONLY`/`DUAL_OBSERVE` 旁路对照、对称延迟/价差统计、配额有界录制与 `MarketFeedMonitorPanel` 已合入 [architecture.md](../architecture.md)、[runtime.md](../runtime.md)、[storage.md](../storage.md) 与 [workbench.md](../workbench.md)；P3 主源切换 `DUAL_SELECTED` 与 P4 自动故障转移仍为待验收提案，未开放启用）
+- 状态：**SUPERSEDED**（仅保留历史设计记录。当前产品固定使用 TQ 权威和 CTP 只读观察，不实施 `DUAL_SELECTED` 主源切换或自动故障转移。）
 - 日期：2026-11-29（状态同步：2026-12-06）
 - 适用路径：Standalone Trading Runtime；不改造 Legacy、Replacement 或在线 QA 边界。
 - 目标：同一 Runtime 同时订阅 CTP 原生行情与 TqSdk 行情；先实现旁路采集、对照验证（已完成），再经独立验收允许主源选择与受控故障转移（待验收）。
