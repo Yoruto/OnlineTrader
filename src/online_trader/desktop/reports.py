@@ -9,9 +9,6 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QToolTip, QWidget
 
 
-_DISPLAY_LIMIT = 5000
-
-
 class EquityChart(QWidget):
     """Small native chart: unknown observations break lines rather than become zero."""
 
