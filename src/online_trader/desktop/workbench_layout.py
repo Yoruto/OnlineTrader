@@ -1193,7 +1193,6 @@ class WorkbenchLayout:
             layout,
             history_status=self.account_history.equity_history_status,
             refresh_history=lambda: self.account_history.request_account_history(force=True),
-            reports_button=self.window.reports_button,
             open_daily_report=self.open_daily_report,
             sync_today_trades=lambda: self.account_history.sync_today_trades(trigger='manual'),
         )
@@ -1242,7 +1241,6 @@ class WorkbenchLayout:
 
     def _history_updated(self) -> None:
         self.equity_display.render_equity_chart()
-        self.window.refresh_history_reports()
 
     def export_grid_table(self, grid, headers, *, title, default_name, sheet_name, numeric_columns=(), visible_only=True):
         rows = []
