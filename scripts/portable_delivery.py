@@ -79,6 +79,9 @@ def update_build_manifest(bundle, directory, names, *, deliverable):
         document = json.loads(path.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError, TypeError):
         raise ValueError('The base bundle is missing a readable build manifest.') from None
+    version = document.get('version') if isinstance(document, dict) else None
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError('The base build manifest is missing a valid version.')
     document.update({
         'artifact_class': 'DELIVERY' if deliverable else 'TEST-ONLY',
         'deliverable': deliverable,
@@ -89,6 +92,7 @@ def update_build_manifest(bundle, directory, names, *, deliverable):
         },
     })
     path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    return version
 
 
 def _runtime_files(directory, kind):
@@ -189,7 +193,11 @@ def verify_bundle(bundle, directory, runtime_kind=None):
     validate_config(bundle)
 
 
-def build_archive(bundle, destination, *, configured, output=None, important_members=(), metrics=None):
+def build_archive(
+    bundle, destination, *, configured, output=None, important_members=(), metrics=None, expected_version=None
+):
+    if configured and expected_version is None:
+        raise ValueError('Configured ZIP verification requires the base build version.')
     scan_bundle_security(bundle)
     if destination.exists():
         raise ValueError('Choose a new archive file.')
@@ -214,6 +222,18 @@ def build_archive(bundle, destination, *, configured, output=None, important_mem
         with ZipFile(staging) as archive:
             if set(archive.namelist()) != source_files.keys() or archive.testzip() is not None:
                 raise ValueError('Portable ZIP content or CRC verification failed.')
+            if configured:
+                member = prefix + 'update-source.json'
+                if member not in source_files:
+                    raise ValueError('Configured ZIP is missing update-source.json.')
+                raw = archive.read(member)
+                ensure_readable_json(raw, member)
+                source = json.loads(raw.decode('utf-8-sig'))
+                actual_version = source.get('portable_version') if isinstance(source, dict) else None
+                if actual_version != expected_version:
+                    raise ValueError(
+                        f'Configured ZIP portable_version mismatch: expected {expected_version!r}, got {actual_version!r}.'
+                    )
             for member in important & source_files.keys():
                 with archive.open(member) as stream:
                     if hashlib.file_digest(stream, 'sha256').hexdigest() != digest(source_files[member]):
@@ -377,19 +397,16 @@ def main():
                         destination = args.bundle / 'runtime' / name
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(args.config_directory / name, destination)
-                    if any(
-                        value is not None
-                        for value in (args.update_host, args.update_project_id, args.update_channel, args.update_read_token_file)
-                    ):
-                        apply_update_source(
-                            args.bundle,
-                            host=args.update_host,
-                            project_id=args.update_project_id,
-                            channel=args.update_channel,
-                            read_token_file=args.update_read_token_file,
-                        )
-                    update_build_manifest(
+                    version = update_build_manifest(
                         args.bundle, args.config_directory, names, deliverable=args.archive is not None
+                    )
+                    apply_update_source(
+                        args.bundle,
+                        version=version,
+                        host=args.update_host,
+                        project_id=args.update_project_id,
+                        channel=args.update_channel,
+                        read_token_file=args.update_read_token_file,
                     )
                 metrics['assembly_seconds'] = round(perf_counter() - assembly_started, 6)
             if args.bundle is None:
@@ -402,7 +419,8 @@ def main():
                 if args.archive is not None:
                     archive_sha256 = build_archive(args.bundle, args.archive, output=args.output,
                                                    configured=args.config_directory is not None,
-                                                   important_members=important or (), metrics=metrics)
+                                                   important_members=important or (), metrics=metrics,
+                                                   expected_version=version)
                     print(f'ZIP SHA-256: {archive_sha256}')
         metrics['result'] = 'PASS'
     except (OSError, ValueError, TraderError, UpdateError) as error:
