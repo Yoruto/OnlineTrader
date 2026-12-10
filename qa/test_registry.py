@@ -384,7 +384,11 @@ def main(argv: list[str] | None = None) -> int:
             }
             args.manifest.parent.mkdir(parents=True, exist_ok=True)
             args.manifest.write_text(serialize_manifest(document), encoding="utf-8")
-            print(f"wrote module profiles for {len(discovered)} modules ({sum(map(len, discovered.values()))} AST-discovered cases) to {args.manifest}")
+            case_count = sum(map(len, discovered.values()))
+            print(
+                f"wrote module profiles for {len(discovered)} modules "
+                f"({case_count} AST-discovered cases) to {args.manifest}"
+            )
             return 0
         if args.refresh:
             manifest = load_manifest(args.manifest)
@@ -401,11 +405,13 @@ def main(argv: list[str] | None = None) -> int:
                 for change in changes:
                     print(change)
                 print(
-                    f"refreshed manifest: {len(discovered)} module profiles; {sum(map(len, discovered.values()))} AST-discovered cases"
+                    f"refreshed manifest: {len(discovered)} module profiles; "
+                    f"{sum(map(len, discovered.values()))} AST-discovered cases"
                 )
             else:
                 print(
-                    f"manifest already up to date: {len(discovered)} module profiles; {sum(map(len, discovered.values()))} AST-discovered cases"
+                    f"manifest already up to date: {len(discovered)} module profiles; "
+                    f"{sum(map(len, discovered.values()))} AST-discovered cases"
                 )
             return 0
         manifest = load_manifest(args.manifest)
@@ -417,7 +423,11 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(f"registry error: {problem}", file=sys.stderr)
         return 2
-    print(f"manifest valid: {len(discovered)} module profiles; {sum(map(len, discovered.values()))} AST-discovered cases")
+    case_count = sum(map(len, discovered.values()))
+    print(
+        f"manifest valid: {len(discovered)} module profiles; "
+        f"{case_count} AST-discovered cases"
+    )
     return 0
 
 
