@@ -54,6 +54,7 @@
     "test_parameter_editing": {"profiles": ["Unit"]},
     "test_parameter_templates": {"profiles": ["Unit"]},
     "test_parameter_tools_desktop": {"profiles": ["Runtime"]},
+    "test_registry_contract": {"profiles": ["Unit"]},
     "test_runtime_attach_and_config_recovery": {"profiles": ["Runtime","Trading"]},
     "test_runtime_client_foundation": {"profiles": ["Runtime"]},
     "test_runtime_consolidation_and_history_sync": {"profiles": ["Runtime"]},
