@@ -1,475 +1,93 @@
 {
   "schema_version": "ONLINE_TRADER_TEST_MANIFEST/2",
   "modules": {
-    "test_account_convergence": {
-      "profiles": [
-        "Runtime",
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_account_providers": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_accounts": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_algo_execution": {
-      "profiles": [
-        "Trading"
-      ]
-    },
-    "test_audit_reconciliation_cancel_cache": {
-      "profiles": [
-        "Runtime",
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_cffex_index_futures_entry": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_clock": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_clock_recovery_contract": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_close_routes": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_configuration": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_configuration_recovery": {
-      "profiles": [
-        "Runtime",
-        "Unit"
-      ]
-    },
-    "test_contract_catalog_cache": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_contracts": {
-      "profiles": [
-        "Quick",
-        "Unit"
-      ]
-    },
-    "test_ctp_settlement_history": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_delivery_security": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_desktop_bootstrap": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_dev45_review_fixes": {
-      "profiles": [
-        "Runtime",
-        "Trading"
-      ]
-    },
-    "test_dev46_rollover_and_pending": {
-      "profiles": []
-    },
-    "test_dev51_special_cases": {
-      "profiles": []
-    },
-    "test_diagnostics_and_log_freeze": {
-      "profiles": [
-        "Runtime",
-        "Trading"
-      ]
-    },
-    "test_diagnostics_redaction": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_diagnostics_reporting": {
-      "profiles": [
-        "Runtime",
-        "Trading"
-      ]
-    },
-    "test_dsv_activation_evidence_runtime": {
-      "profiles": [
-        "Runtime",
-        "Trading"
-      ]
-    },
-    "test_dsv_clock_input_chain": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_entry_evidence": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_execution_policy": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_half_pullback_parity": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_live_log_comparison": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_live_log_strict": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_minute_consumption_state": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_month_stop_runtime": {
-      "profiles": [
-        "Runtime",
-        "Trading"
-      ]
-    },
-    "test_dsv_new_requirements": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_profit_stop_config": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_profit_stop_runtime": {
-      "profiles": [
-        "Runtime",
-        "Trading"
-      ]
-    },
-    "test_dsv_refactor_repairs": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_round_replay": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dsv_schedule_comparator": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_dual_market_feed": {
-      "profiles": []
-    },
-    "test_history_cache_sync_consistency": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_instrument_rules": {
-      "profiles": []
-    },
-    "test_invalid_contract_handling": {
-      "profiles": []
-    },
-    "test_maintenance_policy": {
-      "profiles": [
-        "Runtime",
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_market_freshness_recovery": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_market_permissions_and_auction": {
-      "profiles": [
-        "Runtime",
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_marketdata": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_offset_calculator": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_offset_cli": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_online_kq_probe": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_opening_filters_config": {
-      "profiles": []
-    },
-    "test_order_execution_invariants": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_parameter_editing": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_parameter_templates": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_parameter_tools_desktop": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_runtime_attach_and_config_recovery": {
-      "profiles": [
-        "Runtime",
-        "Trading"
-      ]
-    },
-    "test_runtime_client_foundation": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_runtime_consolidation_and_history_sync": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_runtime_control_config": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_runtime_fault_isolation": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_runtime_market_continuity": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_runtime_operator": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_runtime_shutdown": {
-      "profiles": [
-        "Runtime",
-        "Unit"
-      ]
-    },
-    "test_runtime_workbench": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_sdk_adapter_market_channel": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_self_recovery_ui_closure": {
-      "profiles": [
-        "Trading"
-      ]
-    },
-    "test_settings_desktop": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_standalone_attribution_and_cross_day": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_standalone_report": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_standalone_subtraction_contracts": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_startup_environment": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_startup_inference": {
-      "profiles": [
-        "Runtime",
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_startup_metadata": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_stdio_safety": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_symbol_csv": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_symbol_editor": {
-      "profiles": []
-    },
-    "test_symbol_editor_layout": {
-      "profiles": []
-    },
-    "test_sync_and_render_optimizations": {
-      "profiles": [
-        "Quick",
-        "Runtime",
-        "Unit"
-      ]
-    },
-    "test_target_owner_runtime": {
-      "profiles": [
-        "Runtime",
-        "Trading"
-      ]
-    },
-    "test_tqkq_snapshot_trading_day": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_trading_calendar": {
-      "profiles": [
-        "Quick",
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_transport": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_unfilled_order_stalls": {
-      "profiles": [
-        "Runtime",
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_update_install": {
-      "profiles": [
-        "Unit"
-      ]
-    },
-    "test_user_recovery": {
-      "profiles": [
-        "Trading",
-        "Unit"
-      ]
-    },
-    "test_values": {
-      "profiles": [
-        "Quick",
-        "Unit"
-      ]
-    },
-    "test_view_perf_and_invariants": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_workbench_dingtalk": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_workbench_sounds": {
-      "profiles": [
-        "Runtime"
-      ]
-    },
-    "test_workbench_tray": {
-      "profiles": [
-        "Runtime"
-      ]
-    }
+    "test_account_convergence": {"profiles": ["Runtime","Trading","Unit"]},
+    "test_account_providers": {"profiles": ["Runtime"]},
+    "test_accounts": {"profiles": ["Runtime"]},
+    "test_algo_execution": {"profiles": ["Trading"]},
+    "test_audit_reconciliation_cancel_cache": {"profiles": ["Runtime","Trading","Unit"]},
+    "test_cffex_index_futures_entry": {"profiles": ["Trading","Unit"]},
+    "test_clock": {"profiles": ["Trading","Unit"]},
+    "test_clock_recovery_contract": {"profiles": ["Trading","Unit"]},
+    "test_close_routes": {"profiles": ["Unit"]},
+    "test_configuration": {"profiles": ["Unit"]},
+    "test_configuration_recovery": {"profiles": ["Runtime","Unit"]},
+    "test_contract_catalog_cache": {"profiles": ["Unit"]},
+    "test_contracts": {"profiles": ["Quick","Unit"]},
+    "test_ctp_settlement_history": {"profiles": ["Unit"]},
+    "test_delivery_security": {"profiles": ["Unit"]},
+    "test_desktop_bootstrap": {"profiles": ["Runtime"]},
+    "test_dev45_review_fixes": {"profiles": ["Runtime","Trading"]},
+    "test_dev46_rollover_and_pending": {"profiles": []},
+    "test_dev51_special_cases": {"profiles": []},
+    "test_diagnostics_and_log_freeze": {"profiles": ["Runtime","Trading"]},
+    "test_diagnostics_redaction": {"profiles": ["Runtime"]},
+    "test_diagnostics_reporting": {"profiles": ["Runtime","Trading"]},
+    "test_dsv_activation_evidence_runtime": {"profiles": ["Runtime","Trading"]},
+    "test_dsv_clock_input_chain": {"profiles": ["Trading","Unit"]},
+    "test_dsv_entry_evidence": {"profiles": ["Trading","Unit"]},
+    "test_dsv_execution_policy": {"profiles": ["Trading","Unit"]},
+    "test_dsv_half_pullback_parity": {"profiles": ["Trading","Unit"]},
+    "test_dsv_live_log_comparison": {"profiles": ["Trading","Unit"]},
+    "test_dsv_live_log_strict": {"profiles": ["Trading","Unit"]},
+    "test_dsv_minute_consumption_state": {"profiles": ["Trading","Unit"]},
+    "test_dsv_month_stop_runtime": {"profiles": ["Runtime","Trading"]},
+    "test_dsv_new_requirements": {"profiles": ["Trading","Unit"]},
+    "test_dsv_profit_stop_config": {"profiles": ["Trading","Unit"]},
+    "test_dsv_profit_stop_runtime": {"profiles": ["Runtime","Trading"]},
+    "test_dsv_refactor_repairs": {"profiles": ["Trading","Unit"]},
+    "test_dsv_round_replay": {"profiles": ["Trading","Unit"]},
+    "test_dsv_schedule_comparator": {"profiles": ["Trading","Unit"]},
+    "test_dual_market_feed": {"profiles": []},
+    "test_history_cache_sync_consistency": {"profiles": ["Unit"]},
+    "test_instrument_rules": {"profiles": []},
+    "test_invalid_contract_handling": {"profiles": []},
+    "test_maintenance_policy": {"profiles": ["Runtime","Trading","Unit"]},
+    "test_market_freshness_recovery": {"profiles": ["Trading","Unit"]},
+    "test_market_permissions_and_auction": {"profiles": ["Runtime","Trading","Unit"]},
+    "test_marketdata": {"profiles": ["Unit"]},
+    "test_offset_calculator": {"profiles": ["Unit"]},
+    "test_offset_cli": {"profiles": ["Unit"]},
+    "test_online_kq_probe": {"profiles": ["Trading","Unit"]},
+    "test_opening_filters_config": {"profiles": []},
+    "test_order_execution_invariants": {"profiles": ["Unit"]},
+    "test_parameter_editing": {"profiles": ["Unit"]},
+    "test_parameter_templates": {"profiles": ["Unit"]},
+    "test_parameter_tools_desktop": {"profiles": ["Runtime"]},
+    "test_runtime_attach_and_config_recovery": {"profiles": ["Runtime","Trading"]},
+    "test_runtime_client_foundation": {"profiles": ["Runtime"]},
+    "test_runtime_consolidation_and_history_sync": {"profiles": ["Runtime"]},
+    "test_runtime_control_config": {"profiles": ["Runtime"]},
+    "test_runtime_fault_isolation": {"profiles": ["Runtime"]},
+    "test_runtime_market_continuity": {"profiles": ["Runtime"]},
+    "test_runtime_operator": {"profiles": ["Runtime"]},
+    "test_runtime_shutdown": {"profiles": ["Runtime","Unit"]},
+    "test_runtime_workbench": {"profiles": ["Runtime"]},
+    "test_sdk_adapter_market_channel": {"profiles": ["Unit"]},
+    "test_self_recovery_ui_closure": {"profiles": ["Trading"]},
+    "test_settings_desktop": {"profiles": ["Runtime"]},
+    "test_standalone_attribution_and_cross_day": {"profiles": ["Unit"]},
+    "test_standalone_report": {"profiles": ["Runtime"]},
+    "test_standalone_subtraction_contracts": {"profiles": ["Unit"]},
+    "test_startup_environment": {"profiles": ["Runtime"]},
+    "test_startup_inference": {"profiles": ["Runtime","Trading","Unit"]},
+    "test_startup_metadata": {"profiles": ["Runtime"]},
+    "test_stdio_safety": {"profiles": ["Unit"]},
+    "test_symbol_csv": {"profiles": ["Unit"]},
+    "test_symbol_editor": {"profiles": []},
+    "test_symbol_editor_layout": {"profiles": []},
+    "test_sync_and_render_optimizations": {"profiles": ["Quick","Runtime","Unit"]},
+    "test_target_owner_runtime": {"profiles": ["Runtime","Trading"]},
+    "test_tqkq_snapshot_trading_day": {"profiles": ["Unit"]},
+    "test_trading_calendar": {"profiles": ["Quick","Trading","Unit"]},
+    "test_transport": {"profiles": ["Runtime"]},
+    "test_unfilled_order_stalls": {"profiles": ["Runtime","Trading","Unit"]},
+    "test_update_install": {"profiles": ["Unit"]},
+    "test_user_recovery": {"profiles": ["Trading","Unit"]},
+    "test_values": {"profiles": ["Quick","Unit"]},
+    "test_view_perf_and_invariants": {"profiles": ["Runtime"]},
+    "test_workbench_dingtalk": {"profiles": ["Runtime"]},
+    "test_workbench_sounds": {"profiles": ["Runtime"]},
+    "test_workbench_tray": {"profiles": ["Runtime"]}
   }
 }

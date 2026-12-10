@@ -323,6 +323,23 @@ def refresh_manifest(manifest: dict[str, object], discovered: dict[str, list[str
     return {"schema_version": SCHEMA, "modules": updated_modules}, changes
 
 
+def serialize_manifest(manifest: dict[str, object]) -> str:
+    modules = manifest["modules"]
+    assert isinstance(modules, dict)
+    lines = [
+        "{",
+        f'  "schema_version": {json.dumps(SCHEMA)},',
+        '  "modules": {',
+    ]
+    entries = sorted(modules.items())
+    for index, (module, policy) in enumerate(entries):
+        profiles = json.dumps(policy["profiles"], ensure_ascii=False)
+        comma = "," if index + 1 < len(entries) else ""
+        lines.append(f'    {json.dumps(module)}: {{"profiles": {profiles}}}{comma}')
+    lines.extend(["  }", "}"])
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check AST-discovered offline unittest modules and profile metadata.")
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
@@ -355,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
                 },
             }
             args.manifest.parent.mkdir(parents=True, exist_ok=True)
-            args.manifest.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            args.manifest.write_text(serialize_manifest(document), encoding="utf-8")
             print(f"wrote module profiles for {len(discovered)} modules ({sum(map(len, discovered.values()))} AST-discovered cases) to {args.manifest}")
             return 0
         if args.refresh:
@@ -368,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             if refreshed != manifest:
                 args.manifest.write_text(
-                    json.dumps(refreshed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                    serialize_manifest(refreshed), encoding="utf-8"
                 )
                 for change in changes:
                     print(change)
