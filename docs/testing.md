@@ -13,12 +13,12 @@
 
 ## 2. 离线仿真与回归 Profile
 
-在获得明确测试授权后，可通过 [scripts/test.ps1](../scripts/test.ps1) 或 [qa/test_runner.py](../qa/test_runner.py) 按风险选择离线验证集（每次运行在 `output/tests/<run_id>/evidence-index.json` 生成 `ONLINE_TRADER_EVIDENCE_BUNDLE/1` 证据索引）：
+在获得明确测试授权后，可通过 [scripts/test.ps1](../scripts/test.ps1) 或 [qa/test_runner.py](../qa/test_runner.py) 按模块 Profile 选择离线验证集（每次运行在 `output/tests/<run_id>/evidence-index.json` 生成 `ONLINE_TRADER_EVIDENCE_BUNDLE/1` 证据索引）：
 
 | Profile | 覆盖范围 | 说明 |
 | --- | --- | --- |
-| `Unit` | 全部 `T1` 纯逻辑与合同单测 | 无工作台、无子进程、零 PySide6 依赖 |
-| `Quick` / `Trading` / `Runtime` / `FullOffline` | 按风险分层的离线 `unittest` 集合 | `Affected` 当前因路径映射未核验而 fail-closed 退回 `FullOffline` |
+| `Unit` | 显式标记为 `Unit` 的模块单测 | 模块选择保持既有集合；具体平台/依赖由 AST 预检判断 |
+| `Quick` / `Trading` / `Runtime` / `FullOffline` | 按模块 Profile 选择离线 `unittest` 集合；`FullOffline` 自动包含全部 AST 发现用例 | `Affected` 当前因路径映射未核验而 fail-closed 退回 `FullOffline` |
 | `SmokeE2E` / `TradingE2E` / `TradingExtended` | 独立 QA Owner 子进程 + `FakeBroker` + `FakeMarket` + `VirtualClock` + `ReferenceOracle` | 分别覆盖 1 / 6 / 9 个离线端到端交易链路仿真场景 |
 | `DesktopE2E` | 真实 Qt 工作台面板 + Runtime/`FakeBroker`（3 个场景） | 校验 UI 操作与后端状态一致性 |
 | `FaultE2E` | 断流（`QUIET`/`FEED_SUSPECTED_STALLED`）、重连同步、SDK 泵阻塞、命令幂等/冲突（5 个场景） | 故障注入与诊断 JSONL 核验 |
@@ -58,11 +58,7 @@ $env:PYTHONPATH = 'src'
 
 ## 4. 测试注册表与静态架构守卫
 
-- 新增、重命名或删除 `unittest` 用例时，必须同步更新 [qa/test_manifest.json](../qa/test_manifest.json)：
-  ```powershell
-  .\.venv\Scripts\python.exe -X utf8 qa\test_registry.py --refresh
-  .\.venv\Scripts\python.exe -X utf8 qa\test_registry.py
-  ```
+- `qa/test_registry.py` 使用 AST 发现 `tests/test*.py` 中的测试方法 ID，方法新增、重命名或删除不再修改 Manifest。Manifest 只保存模块级 Profile；新增或删除测试模块时运行 `qa/test_registry.py --refresh`，随后运行 `qa/test_registry.py`。`FullOffline` / `ReleaseGate` 自动包含所有 AST 发现的离线测试。
 - [scripts/static_gate.py](../scripts/static_gate.py) 为只读静态检查唯一规则来源，涵盖字节码编译、禁止导入边界（禁用 `v7_trader`/`vnpy`/`wt9_v7`/`pickle`/`qa`/`tests`、受控白名单外的 `tqsdk`、核心对 `optional`/`online_trader_algo_execution` 的静态导入，以及 `WORKBENCH_SHELL_MODULES` 禁止 `workbench_ui/*` 反向导入壳层）、`dsv_core` 纯净性、Standalone 核心链异常吞噬检查及只读 `ruff check --no-fix`（规则见 [pyproject.toml](../pyproject.toml)，工具版本锁定于 [requirements-dev.lock](../requirements-dev.lock)）。
 - [qa/check.py](../qa/check.py) 复用 `scripts/static_gate.py` 并强制要求 `ruff` 可用，同时核验 [spec-source.json](spec-source.json) / `docs/spec-extension-*.json` 与 `src/online_trader/resources/` 之间的 SHA-256 一致性及完整离线 `unittest` 证据。注：[docs/dependencies.json](dependencies.json) 为第三方包版本与许可证清单，不参与 `qa/check.py` 架构规则校验。
 

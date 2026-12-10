@@ -1,4 +1,4 @@
-"""Risk-oriented offline unittest runner driven by the static manifest."""
+"""Profile-based offline unittest runner with AST-discovered test IDs."""
 
 from __future__ import annotations
 
@@ -158,15 +158,9 @@ def _changed_paths(base_ref: str | None) -> list[str]:
 def _selected_modules(profile: str, manifest: dict[str, object]) -> tuple[list[str], dict[str, object]]:
     modules = manifest["modules"]
     assert isinstance(modules, dict)
-    if profile == "Unit":
-        selected = sorted(
-            module for module, policy in modules.items()
-            if policy.get("tier") == "T1"
-        )
-        reason: dict[str, object] = {"policy": "ALL_T1_UNIT_MODULES", "tier": "T1"}
-    elif profile == "FullOffline":
+    if profile == "FullOffline":
         selected = sorted(modules)
-        reason = {"policy": "ALL_REGISTERED_OFFLINE_CASES"}
+        reason: dict[str, object] = {"policy": "ALL_AST_DISCOVERED_OFFLINE_CASES"}
     elif profile == "Affected":
         # The checked-in path-to-suite map is not yet independently verified.
         # Fail closed to the full offline suite until that evidence exists.
@@ -182,31 +176,33 @@ def _selected_modules(profile: str, manifest: dict[str, object]) -> tuple[list[s
             module for module, policy in modules.items()
             if profile in policy.get("profiles", [])
         )
-        reason = {"policy": "REGISTERED_PROFILE_TAGS", "profile": profile}
+        reason = {"policy": "REGISTERED_MODULE_PROFILES", "profile": profile}
     return selected, reason
 
 
-def _records(manifest: dict[str, object], selected_modules: list[str]) -> list[dict[str, object]]:
+def _records(
+    manifest: dict[str, object],
+    selected_modules: list[str],
+    discovered: dict[str, list[str]],
+    static_policies: dict[str, dict[str, object]],
+) -> list[dict[str, object]]:
     modules = manifest["modules"]
     assert isinstance(modules, dict)
     rows: list[dict[str, object]] = []
     for module in selected_modules:
         policy = modules[module]
-        for case in policy["cases"]:
-            override = policy.get("case_overrides", {}).get(case, {})
+        source_policy = static_policies[module]
+        overrides = source_policy.get("case_overrides", {})
+        for test_id in discovered[module]:
+            case = test_id[len(module) + 1:]
+            override = overrides.get(case, {})
             rows.append({
-                "test_id": f"{module}.{case}",
+                "test_id": test_id,
                 "module": module,
                 "case": case,
-                "tier": policy["tier"],
-                "domains": policy["domains"],
-                "risk": policy["risk"],
                 "profiles": policy["profiles"],
-                "platform": override.get("platform", policy["platform"]),
-                "broker_mode": policy["broker_mode"],
-                "legacy": policy["legacy"],
-                "requirements": override.get("requirements", policy["requirements"]),
-                "timeout_seconds": policy["timeout_seconds"],
+                "platform": override.get("platform", ["Windows", "Linux"]),
+                "requirements": override.get("requirements", source_policy["requirements"]),
             })
     return sorted(rows, key=lambda row: str(row["test_id"]))
 
@@ -573,11 +569,11 @@ def _run_release_gate(args) -> int:
     try:
         discovered, static_policies = discover_case_data()
         manifest = load_manifest()
-        problems = validate_manifest(manifest, discovered, static_policies)
+        problems = validate_manifest(manifest, discovered)
         if problems:
             raise RegistryError("; ".join(problems))
         selected_modules, _ = _selected_modules("FullOffline", manifest)
-        records = _records(manifest, selected_modules)
+        records = _records(manifest, selected_modules, discovered, static_policies)
         blocked_cases = _preflight_blocked(records)
     except RegistryError as error:
         print(f"release gate blocked: {error}", file=sys.stderr)
@@ -854,15 +850,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         discovered, static_policies = discover_case_data()
         manifest = load_manifest()
-        problems = validate_manifest(manifest, discovered, static_policies)
+        problems = validate_manifest(manifest, discovered)
         if problems:
             raise RegistryError("; ".join(problems))
         selected_modules, selection_reason = _selected_modules(args.profile, manifest)
-        records = _records(manifest, selected_modules)
+        records = _records(manifest, selected_modules, discovered, static_policies)
         if not records:
             raise RegistryError(f"Profile {args.profile} selects no registered cases")
-        if any(row["broker_mode"] != "OFFLINE" for row in records):
-            raise RegistryError("PR1 runner refuses online broker modes")
         blocked_cases = _preflight_blocked(records)
         if args.profile == "Affected" and args.base_ref:
             selection_reason["base_ref"] = args.base_ref
