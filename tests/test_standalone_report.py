@@ -1,27 +1,20 @@
-"""Unit tests for Standalone account report math, missing-day coverage, and GUI caching."""
+"""Unit tests for Standalone account report math and missing-day coverage."""
 
 from __future__ import annotations
 
 from contextlib import closing
 import json
-import os
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-from PySide6.QtWidgets import QApplication
-
-from online_trader.desktop.reports import StandaloneReportsWindow
 from online_trader.runtime.account_cache import initialize_cache
 from online_trader.runtime.export import (
     build_standalone_report,
     load_standalone_report_from_cache,
     slice_standalone_report,
 )
-from tests.qt_lifecycle import dispose_widget
 
 
 class StandaloneReportMathAndCoverageTests(unittest.TestCase):
@@ -352,54 +345,6 @@ class StandaloneReportMathAndCoverageTests(unittest.TestCase):
         self.assertEqual(len(synced_report["trades"]), 1)
         self.assertEqual(synced_report["trades"][0]["source_label"], "官方结算单")
 
-
-class StandaloneReportsWindowCacheTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_window_caches_full_report_across_filter_changes(self):
-        funds_records = [
-            {
-                "trading_day": "2026-11-09",
-                "observed_at_utc": "2026-11-09T07:00:00Z",
-                "status": "OBSERVED",
-                "fact": {"pre_balance": "100000", "balance": "105000", "available": "80000", "margin": "25000"},
-            },
-            {
-                "trading_day": "2026-11-10",
-                "observed_at_utc": "2026-11-10T07:00:00Z",
-                "status": "OBSERVED",
-                "fact": {"pre_balance": "105000", "balance": "110000", "available": "85000", "margin": "25000"},
-            },
-        ]
-        calls = []
-
-        def provider(from_day, to_day):
-            calls.append((from_day, to_day))
-            return build_standalone_report(
-                "DEV:ui-cache", funds_records=funds_records, from_day=from_day, to_day=to_day,
-            )
-
-        window = StandaloneReportsWindow(provider)
-        try:
-            # Initial load calls provider once for full report
-            self.assertEqual(calls, [(None, None)])
-            self.assertEqual(len(window._report["daily"]), 2)
-
-            # Changing date filter slices cached full report without calling provider again
-            idx = window.from_day.findData("2026-11-10")
-            window.from_day.setCurrentIndex(idx)
-            self.assertEqual(calls, [(None, None)])
-            self.assertEqual(len(window._report["daily"]), 1)
-            self.assertEqual(window._report["daily"][0]["trading_day"], "2026-11-10")
-
-            # Explicit refresh reloads the full report once
-            window.refresh(reload_full=True)
-            self.assertEqual(calls, [(None, None), (None, None)])
-        finally:
-            dispose_widget(window)
-            self.app.processEvents()
 
 
 if __name__ == "__main__":

@@ -336,10 +336,6 @@ class WorkbenchSessionToolsCoordinator:
         host.dashboard.reset_account_view()
         host._enable_commands(False)
         host._tray.set_status('idle')
-        # Child report windows are account-bound and must not silently follow.
-        if host._reports_window is not None:
-            host._reports_window.close()
-            host._reports_window = None
         host.refresh()
 
     def open_reports(self) -> None:
@@ -347,22 +343,8 @@ class WorkbenchSessionToolsCoordinator:
         if not host._runtime_mode:
             host._open_status_reports()
             return
-        from online_trader.desktop.reports import StandaloneReportsWindow
-
         host.dashboard.account_history.request_live_account_snapshot()
-        if host._reports_window is None or not isinstance(host._reports_window, StandaloneReportsWindow):
-            if host._reports_window is not None:
-                host._reports_window.close()
-            host._reports_window = StandaloneReportsWindow(
-                host.dashboard.account_history.standalone_report_data,
-                refresh_history=lambda: host.dashboard.account_history.request_account_history(force=True),
-                refresh_live=host.dashboard.account_history.request_live_account_snapshot,
-            )
-        else:
-            host._reports_window.refresh()
-        host._reports_window.show()
-        host._reports_window.raise_()
-        host._reports_window.activateWindow()
+        host.dashboard.show_details(host.dashboard.reports_tab)
 
     def open_data(self) -> None:
         host = self._host

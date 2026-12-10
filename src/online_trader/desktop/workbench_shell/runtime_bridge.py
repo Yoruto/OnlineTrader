@@ -498,13 +498,6 @@ class WorkbenchRuntimeBridge:
         elif kind == 'account':
             host.dashboard.account_history.fail_live_account_snapshot(response)
 
-    def refresh_history_reports(self) -> None:
-        from online_trader.desktop.reports import StandaloneReportsWindow
-
-        reports = self._host._reports_window
-        if isinstance(reports, StandaloneReportsWindow) and reports.isVisible():
-            reports.refresh()
-
     def runtime_observed(self, stamp: int) -> None:
         host = self._host
         if host._closing or host.view is None:
