@@ -155,23 +155,43 @@ def _changed_paths(base_ref: str | None) -> list[str]:
     return sorted(path.replace("\\", "/") for path in paths if path)
 
 
-def _selected_modules(profile: str, manifest: dict[str, object]) -> tuple[list[str], dict[str, object]]:
-    modules = manifest["modules"]
-    assert isinstance(modules, dict)
+def _effective_policy(
+    module: str,
+    manifest: dict[str, object],
+    static_policies: dict[str, dict[str, object]],
+) -> dict[str, object]:
+    policy = dict(static_policies[module])
+    configured = manifest["modules"].get(module, {})
+    if isinstance(configured, dict):
+        configured_overrides = configured.get("case_overrides")
+        policy.update(configured)
+        if isinstance(configured_overrides, dict):
+            case_overrides = dict(static_policies[module].get("case_overrides", {}))
+            case_overrides.update(configured_overrides)
+            policy["case_overrides"] = case_overrides
+    return policy
+
+
+def _selected_modules(
+    profile: str,
+    manifest: dict[str, object],
+    static_policies: dict[str, dict[str, object]],
+) -> tuple[list[str], dict[str, object]]:
+    available = sorted(static_policies)
     if profile == "Unit":
         selected = sorted(
-            module for module, policy in modules.items()
-            if policy.get("tier") == "T1"
+            module for module in available
+            if _effective_policy(module, manifest, static_policies).get("tier") == "T1"
         )
         reason: dict[str, object] = {"policy": "ALL_T1_UNIT_MODULES", "tier": "T1"}
     elif profile == "FullOffline":
-        selected = sorted(modules)
-        reason = {"policy": "ALL_REGISTERED_OFFLINE_CASES"}
+        selected = available
+        reason = {"policy": "ALL_STATICALLY_DISCOVERED_OFFLINE_CASES"}
     elif profile == "Affected":
         # The checked-in path-to-suite map is not yet independently verified.
         # Fail closed to the full offline suite until that evidence exists.
         changed = _changed_paths(None)
-        selected = sorted(modules)
+        selected = available
         reason = {
             "policy": "AFFECTED_MAP_UNVERIFIED_FULL_OFFLINE",
             "changed_paths": changed,
@@ -179,34 +199,32 @@ def _selected_modules(profile: str, manifest: dict[str, object]) -> tuple[list[s
         }
     else:
         selected = sorted(
-            module for module, policy in modules.items()
-            if profile in policy.get("profiles", [])
+            module for module in available
+            if profile in _effective_policy(module, manifest, static_policies).get("profiles", [])
         )
         reason = {"policy": "REGISTERED_PROFILE_TAGS", "profile": profile}
     return selected, reason
 
 
-def _records(manifest: dict[str, object], selected_modules: list[str]) -> list[dict[str, object]]:
-    modules = manifest["modules"]
-    assert isinstance(modules, dict)
+def _records(
+    manifest: dict[str, object],
+    selected_modules: list[str],
+    discovered: dict[str, list[str]],
+    static_policies: dict[str, dict[str, object]],
+) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for module in selected_modules:
-        policy = modules[module]
-        for case in policy["cases"]:
+        policy = _effective_policy(module, manifest, static_policies)
+        for test_id in discovered[module]:
+            case = test_id.removeprefix(f"{module}.")
             override = policy.get("case_overrides", {}).get(case, {})
             rows.append({
                 "test_id": f"{module}.{case}",
                 "module": module,
                 "case": case,
                 "tier": policy["tier"],
-                "domains": policy["domains"],
-                "risk": policy["risk"],
-                "profiles": policy["profiles"],
                 "platform": override.get("platform", policy["platform"]),
-                "broker_mode": policy["broker_mode"],
-                "legacy": policy["legacy"],
                 "requirements": override.get("requirements", policy["requirements"]),
-                "timeout_seconds": policy["timeout_seconds"],
             })
     return sorted(rows, key=lambda row: str(row["test_id"]))
 
@@ -573,11 +591,11 @@ def _run_release_gate(args) -> int:
     try:
         discovered, static_policies = discover_case_data()
         manifest = load_manifest()
-        problems = validate_manifest(manifest, discovered, static_policies)
+        problems = validate_manifest(manifest, discovered)
         if problems:
             raise RegistryError("; ".join(problems))
-        selected_modules, _ = _selected_modules("FullOffline", manifest)
-        records = _records(manifest, selected_modules)
+        selected_modules, _ = _selected_modules("FullOffline", manifest, static_policies)
+        records = _records(manifest, selected_modules, discovered, static_policies)
         blocked_cases = _preflight_blocked(records)
     except RegistryError as error:
         print(f"release gate blocked: {error}", file=sys.stderr)
@@ -854,15 +872,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         discovered, static_policies = discover_case_data()
         manifest = load_manifest()
-        problems = validate_manifest(manifest, discovered, static_policies)
+        problems = validate_manifest(manifest, discovered)
         if problems:
             raise RegistryError("; ".join(problems))
-        selected_modules, selection_reason = _selected_modules(args.profile, manifest)
-        records = _records(manifest, selected_modules)
+        selected_modules, selection_reason = _selected_modules(args.profile, manifest, static_policies)
+        records = _records(manifest, selected_modules, discovered, static_policies)
         if not records:
             raise RegistryError(f"Profile {args.profile} selects no registered cases")
-        if any(row["broker_mode"] != "OFFLINE" for row in records):
-            raise RegistryError("PR1 runner refuses online broker modes")
         blocked_cases = _preflight_blocked(records)
         if args.profile == "Affected" and args.base_ref:
             selection_reason["base_ref"] = args.base_ref

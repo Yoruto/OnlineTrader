@@ -58,10 +58,10 @@ $env:PYTHONPATH = 'src'
 
 ## 4. 测试注册表与静态架构守卫
 
-- 新增、重命名或删除 `unittest` 用例时，必须同步更新 [qa/test_manifest.json](../qa/test_manifest.json)：
+- `qa/test_registry.py` 通过 AST 发现 `unittest` 用例，不导入或执行测试模块。既有模块新增、重命名或删除用例时，无需维护逐方法清单；新增测试模块默认进入 `FullOffline`。仅测试模块需要改变 Profile、平台或依赖要求时，才更新 [qa/test_manifest.json](../qa/test_manifest.json) 中对应模块策略。校验与查看发现数量可运行：
   ```powershell
-  .\.venv\Scripts\python.exe -X utf8 qa\test_registry.py --refresh
   .\.venv\Scripts\python.exe -X utf8 qa\test_registry.py
+  .\.venv\Scripts\python.exe -X utf8 qa\test_registry.py --list
   ```
 - [scripts/static_gate.py](../scripts/static_gate.py) 为只读静态检查唯一规则来源，涵盖字节码编译、禁止导入边界（禁用 `v7_trader`/`vnpy`/`wt9_v7`/`pickle`/`qa`/`tests`、受控白名单外的 `tqsdk`、核心对 `optional`/`online_trader_algo_execution` 的静态导入，以及 `WORKBENCH_SHELL_MODULES` 禁止 `workbench_ui/*` 反向导入壳层）、`dsv_core` 纯净性、Standalone 核心链异常吞噬检查及只读 `ruff check --no-fix`（规则见 [pyproject.toml](../pyproject.toml)，工具版本锁定于 [requirements-dev.lock](../requirements-dev.lock)）。
 - [qa/check.py](../qa/check.py) 复用 `scripts/static_gate.py` 并强制要求 `ruff` 可用，同时核验 [spec-source.json](spec-source.json) / `docs/spec-extension-*.json` 与 `src/online_trader/resources/` 之间的 SHA-256 一致性及完整离线 `unittest` 证据。注：[docs/dependencies.json](dependencies.json) 为第三方包版本与许可证清单，不参与 `qa/check.py` 架构规则校验。

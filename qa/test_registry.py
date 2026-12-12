@@ -61,15 +61,18 @@ def _is_testcase_base(base: ast.expr, modules: set[str], names: set[str]) -> boo
 def _case_methods(tree: ast.Module, modules: set[str], names: set[str]) -> dict[str, list[str]]:
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
     class_by_name = {node.name: node for node in classes}
+    if len(class_by_name) != len(classes):
+        raise RegistryError("Duplicate test class name in module")
     testcase_classes: set[str] = set()
-    methods: dict[str, set[str]] = {
-        node.name: {
+    methods: dict[str, set[str]] = {}
+    for node in classes:
+        case_methods = [
             child.name for child in node.body
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and child.name.startswith("test")
-        }
-        for node in classes
-    }
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test")
+        ]
+        if len(set(case_methods)) != len(case_methods):
+            raise RegistryError(f"Duplicate test method in class {node.name}")
+        methods[node.name] = set(case_methods)
 
     changed = True
     while changed:
@@ -213,30 +216,11 @@ def _module_policy(module: str, path: Path, tree: ast.Module, classes: dict[str,
                 requirements.add(root)
     high_cost = any(part in name for part in ("process", "desktop", "workbench", "qt", "visible")) or "PySide6" in requirements
     tier = "T2" if high_cost or "runtime" in domains or module in runtime_modules else "T1"
-    legacy_modules = {
-        "test_kernel", "test_ledger", "test_control", "test_online_dsv",
-        "test_online_dsv_multi", "test_online_dsv_processes", "test_online_simulation",
-        "test_online_simulation_boundary", "test_simulation_recovery",
-        "test_simulation_status", "test_simulation_status_processes",
-        "test_manual_workbench", "test_workbench_processes", "test_visible_console",
-    }
-    if module in legacy_modules:
-        legacy: bool | None = True
-    elif module == "test_target_owner_runtime":
-        legacy = False
-    else:
-        legacy = None
     return {
         "tier": tier,
-        "domains": sorted(set(domains)),
-        "risk": "UNTRIAGED",
         "profiles": sorted(set(profiles)),
         "platform": ["Windows", "Linux"],
-        "broker_mode": "OFFLINE",
-        "legacy": legacy,
         "requirements": sorted(requirements),
-        "timeout_seconds": 120 if high_cost else 30,
-        "cases": sorted(f"{class_name}.{method}" for class_name, methods in classes.items() for method in methods),
         "case_overrides": _case_overrides(tree, classes),
     }
 
@@ -283,123 +267,51 @@ def load_manifest(path: Path = MANIFEST) -> dict[str, object]:
     return value
 
 
-def validate_manifest(manifest: dict[str, object], discovered: dict[str, list[str]],
-                      static_policies: dict[str, dict[str, object]] | None = None) -> list[str]:
+def validate_manifest(manifest: dict[str, object], discovered: dict[str, list[str]]) -> list[str]:
     problems: list[str] = []
     modules = manifest["modules"]
     assert isinstance(modules, dict)
-    discovered_ids = {test_id for ids in discovered.values() for test_id in ids}
-    registered_ids: set[str] = set()
+    allowed_fields = {"tier", "profiles", "platform", "requirements", "case_overrides"}
     for module, rows in modules.items():
         if not isinstance(rows, dict):
             problems.append(f"{module}: module metadata must be an object")
             continue
-        cases = rows.get("cases")
-        if not isinstance(cases, list) or any(not isinstance(case, str) for case in cases):
-            problems.append(f"{module}: cases must be a string array")
-            continue
-        if len(cases) != len(set(cases)):
-            problems.append(f"{module}: duplicate case IDs")
-        for case in cases:
-            if not case or len(case.split(".")) != 2:
-                problems.append(f"{module}: case must be Class.method: {case}")
-        for case in cases:
-            test_id = f"{module}.{case}"
-            registered_ids.add(test_id)
         if module not in discovered:
             problems.append(f"{module}: stale module entry")
-    for module, rows in discovered.items():
-        if module not in modules:
-            problems.append(f"{module}: missing module entry")
-            continue
-        registered = {f"{module}.{case}" for case in modules[module].get("cases", [])}
-        actual = set(rows)
-        for test_id in sorted(actual - registered):
-            problems.append(f"{module}: unregistered case {test_id}")
-        for test_id in sorted(registered - actual):
-            problems.append(f"{module}: stale case {test_id}")
-        policy = modules[module]
-        required_fields = ("tier", "domains", "risk", "profiles", "platform", "broker_mode", "legacy", "requirements", "timeout_seconds")
-        for field in required_fields:
-            if field not in policy:
-                problems.append(f"{module}: missing metadata field {field}")
-        if not isinstance(policy.get("tier"), str) or policy.get("tier") not in {"T1", "T2", "T3", "T4", "T5", "T6"}:
+        if set(rows) - allowed_fields:
+            problems.append(f"{module}: unsupported module metadata {', '.join(sorted(set(rows) - allowed_fields))}")
+        policy = rows
+        if "tier" in policy and (not isinstance(policy["tier"], str) or policy["tier"] not in {"T1", "T2", "T3", "T4", "T5", "T6"}):
             problems.append(f"{module}: invalid tier")
-        if not isinstance(policy.get("domains"), list) or not policy.get("domains") or any(not isinstance(value, str) for value in policy.get("domains", [])):
-            problems.append(f"{module}: domains must be a non-empty string array")
-        if not isinstance(policy.get("risk"), str) or policy.get("risk") not in {"P0", "P1", "P2", "P3", "UNTRIAGED"}:
-            problems.append(f"{module}: invalid risk tag")
         allowed_profiles = {"Quick", "Affected", "Trading", "Runtime", "FullOffline"}
-        if not isinstance(policy.get("profiles"), list) or any(not isinstance(value, str) or value not in allowed_profiles for value in policy.get("profiles", [])):
+        if "profiles" in policy and (not isinstance(policy["profiles"], list) or any(not isinstance(value, str) or value not in allowed_profiles for value in policy["profiles"])):
             problems.append(f"{module}: contains unsupported PR1 profile")
-        if not isinstance(policy.get("platform"), list) or any(not isinstance(value, str) or value not in {"Windows", "Linux"} for value in policy.get("platform", [])):
+        if "platform" in policy and (not isinstance(policy["platform"], list) or any(not isinstance(value, str) or value not in {"Windows", "Linux"} for value in policy["platform"])):
             problems.append(f"{module}: invalid platform metadata")
-        if not (policy.get("legacy") is True or policy.get("legacy") is False or policy.get("legacy") is None):
-            problems.append(f"{module}: legacy must be true, false or null when unreviewed")
-        for field in ("requirements",):
-            if not isinstance(policy.get(field), list) or any(not isinstance(value, str) for value in policy.get(field, [])):
-                problems.append(f"{module}: {field} must be a string array")
-        timeout = policy.get("timeout_seconds")
-        if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
-            problems.append(f"{module}: timeout_seconds must be a positive integer")
-        if policy.get("risk") == "UNTRIAGED" and "FullOffline" not in policy.get("profiles", []):
-            problems.append(f"{module}: untriaged cases must remain in FullOffline")
-        if policy.get("broker_mode") != "OFFLINE":
-            problems.append(f"{module}: PR1 profiles only accept OFFLINE cases")
+        if "requirements" in policy and (not isinstance(policy["requirements"], list) or any(not isinstance(value, str) for value in policy["requirements"])):
+            problems.append(f"{module}: requirements must be a string array")
         case_overrides = policy.get("case_overrides", {})
-        registered_cases = set(policy.get("cases", []))
-        if not isinstance(case_overrides, dict) or set(case_overrides) - registered_cases:
-            problems.append(f"{module}: case overrides must refer to registered cases")
-        elif any(not isinstance(value, dict) or set(value) - {"platform", "requirements"} for value in case_overrides.values()):
-            problems.append(f"{module}: case override contains unsupported metadata")
-        if static_policies is not None and module in static_policies:
-            expected_overrides = static_policies[module].get("case_overrides", {})
-            if case_overrides != expected_overrides:
-                problems.append(f"{module}: per-case platform/requirement metadata differs from static source decorators")
-    for test_id in sorted(registered_ids - discovered_ids):
-        problems.append(f"manifest: stale test ID {test_id}")
+        discovered_cases = {test_id.removeprefix(f"{module}.") for test_id in discovered.get(module, [])}
+        if not isinstance(case_overrides, dict) or set(case_overrides) - discovered_cases:
+            problems.append(f"{module}: case overrides must refer to discovered cases")
+        else:
+            for case, override in case_overrides.items():
+                if not isinstance(override, dict) or set(override) - {"platform", "requirements"}:
+                    problems.append(f"{module}.{case}: case override contains unsupported metadata")
+                    continue
+                platform = override.get("platform")
+                if platform is not None and (
+                    not isinstance(platform, list)
+                    or any(not isinstance(value, str) or value not in {"Windows", "Linux"} for value in platform)
+                ):
+                    problems.append(f"{module}.{case}: override platform must contain supported operating systems")
+                requirements = override.get("requirements")
+                if requirements is not None and (
+                    not isinstance(requirements, list)
+                    or any(not isinstance(value, str) for value in requirements)
+                ):
+                    problems.append(f"{module}.{case}: override requirements must be a string array")
     return problems
-
-
-def refresh_manifest(manifest: dict[str, object], discovered: dict[str, list[str]],
-                     static_policies: dict[str, dict[str, object]]) -> tuple[dict[str, object], list[str]]:
-    """Incrementally sync manifest cases/modules while preserving existing triage metadata."""
-    old_modules = manifest["modules"]
-    assert isinstance(old_modules, dict)
-    updated_modules: dict[str, object] = {}
-    changes: list[str] = []
-
-    for module in sorted(set(old_modules) | set(discovered)):
-        if module not in discovered:
-            old_cases = old_modules[module].get("cases", []) if isinstance(old_modules[module], dict) else []
-            changes.append(
-                f"REMOVED MODULE {module} ({len(old_cases)} cases; if renamed, review the new module manually)"
-            )
-            continue
-        if module not in old_modules:
-            policy = dict(static_policies[module])
-            updated_modules[module] = policy
-            changes.append(f"ADDED MODULE {module} (risk={policy['risk']}, {len(policy['cases'])} cases)")
-            continue
-
-        entry = dict(old_modules[module])
-        old_cases = list(entry.get("cases", [])) if isinstance(entry.get("cases"), list) else []
-        new_cases = list(static_policies[module]["cases"])
-        added_cases = sorted(set(new_cases) - set(old_cases))
-        removed_cases = sorted(set(old_cases) - set(new_cases))
-        entry["cases"] = new_cases
-        new_overrides = dict(static_policies[module].get("case_overrides", {}))
-        if new_overrides or "case_overrides" in entry:
-            entry["case_overrides"] = new_overrides
-        updated_modules[module] = entry
-        for case in added_cases:
-            changes.append(f"ADDED CASE {module}.{case}")
-        for case in removed_cases:
-            changes.append(f"REMOVED CASE {module}.{case}")
-
-    refreshed = dict(manifest)
-    refreshed["modules"] = updated_modules
-    return refreshed, changes
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -408,9 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="print static inventory counts")
     parser.add_argument("--show-ids", action="store_true", help="print statically discovered test IDs")
     parser.add_argument("--write-initial-manifest", action="store_true",
-                        help="write a baseline inventory; all risks remain UNTRIAGED")
-    parser.add_argument("--refresh", action="store_true",
-                        help="incrementally sync added/removed cases and new UNTRIAGED modules into existing manifest")
+                        help="write module-level defaults without a per-method inventory")
     args = parser.parse_args(argv)
     try:
         discovered, policies = discover_case_data()
@@ -431,42 +341,24 @@ def main(argv: list[str] | None = None) -> int:
                 "inventory_method": "AST unittest TestCase class/method discovery; test modules are not imported",
                 "baseline_commit": "483ee21",
                 "selection_policy": {
-                    "FullOffline": "all registered offline test cases",
+                    "FullOffline": "all statically discovered offline test cases",
                     "Quick": "curated static contract set; runtime target must be measured before relying on its time budget",
                     "Trading": "registered cases tagged with trading/recovery/clock domains",
                     "Runtime": "registered cases tagged with runtime domain; includes legacy/component coverage where tagged",
                     "Affected": "FullOffline until the path-to-suite dependency map has verified coverage",
                 },
-                "modules": policies,
+                "modules": {
+                    module: {key: value for key, value in policy.items()
+                             if key in {"tier", "profiles", "platform", "requirements"}}
+                    for module, policy in policies.items()
+                },
             }
             args.manifest.parent.mkdir(parents=True, exist_ok=True)
             args.manifest.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             print(f"wrote {sum(map(len, discovered.values()))} case IDs in {len(discovered)} modules to {args.manifest}")
             return 0
-        if args.refresh:
-            manifest = load_manifest(args.manifest)
-            refreshed, changes = refresh_manifest(manifest, discovered, policies)
-            problems = validate_manifest(refreshed, discovered, policies)
-            if problems:
-                for problem in problems:
-                    print(f"registry error: {problem}", file=sys.stderr)
-                return 2
-            if refreshed != manifest:
-                args.manifest.write_text(
-                    json.dumps(refreshed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-                )
-                for change in changes:
-                    print(change)
-                print(
-                    f"refreshed manifest: {sum(map(len, discovered.values()))} cases in {len(discovered)} modules"
-                )
-            else:
-                print(
-                    f"manifest already up to date: {sum(map(len, discovered.values()))} cases in {len(discovered)} modules"
-                )
-            return 0
         manifest = load_manifest(args.manifest)
-        problems = validate_manifest(manifest, discovered, policies)
+        problems = validate_manifest(manifest, discovered)
     except RegistryError as error:
         print(f"registry error: {error}", file=sys.stderr)
         return 2

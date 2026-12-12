@@ -26,7 +26,7 @@ from online_trader.desktop.market_feed_panel import MarketFeedMonitorPanel
 from online_trader.desktop.settings import SettingsDialog
 from online_trader.desktop.trade_parameters_panel import TradeParametersPanel
 from online_trader.desktop.preferences import workbench_preferences
-from online_trader.desktop.reports import EquityChart
+from online_trader.desktop.reports import EquityChart, StandaloneReportsPanel
 from online_trader.desktop.runtime_logs import JsonLogTail
 from online_trader.desktop.workbench_shell import WorkbenchMarketCoordinator
 from online_trader.desktop.workbench_ui.account_history import AccountHistoryPanel
@@ -199,6 +199,12 @@ class WorkbenchLayout:
             on_updated=self._history_updated,
             run_export=self.export_manager.submit,
             get_sync_context=window.resolve_history_sync_context,
+        )
+        self.reports_panel = StandaloneReportsPanel(
+            self.account_history.standalone_report_data,
+            run_export=self.export_manager.submit,
+            refresh_history=lambda: self.account_history.request_account_history(force=True),
+            refresh_live=self.account_history.request_live_account_snapshot,
         )
         self.add_page(self.order_sections, '账号成交历史', self.account_history.build_trades)
         self.equity_display = EquityPanel(
@@ -920,6 +926,7 @@ class WorkbenchLayout:
             self.log_source.reset()
             self.log_worker.request_reset(self._log_generation)
         self.account_history.reset()
+        self.reports_panel.clear()
         self.equity_display.reset()
         self.market_overview.reset()
         self._position_warnings = ()
@@ -1193,10 +1200,11 @@ class WorkbenchLayout:
             layout,
             history_status=self.account_history.equity_history_status,
             refresh_history=lambda: self.account_history.request_account_history(force=True),
-            reports_button=self.window.reports_button,
+            reports_button=None,
             open_daily_report=self.open_daily_report,
             sync_today_trades=lambda: self.account_history.sync_today_trades(trigger='manual'),
         )
+        layout.addWidget(self.reports_panel, 2)
         if self.equity_display.sync_today_trades_button is not None:
             self.account_history.register_today_sync_button(
                 self.equity_display.sync_today_trades_button,

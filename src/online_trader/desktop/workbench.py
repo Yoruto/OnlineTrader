@@ -106,7 +106,6 @@ class WorkbenchWindow(QMainWindow):
         self.settings_button = QPushButton('DSV参数', self)
         self.reports_button = QPushButton('盈亏报表', self)
         self._settings_dialog = None
-        self._reports_window = None
         self._account_key = None
         self.refresh_button.clicked.connect(self.refresh)
         self.pause_button.clicked.connect(self.pause_entries)
@@ -1140,8 +1139,6 @@ class WorkbenchWindow(QMainWindow):
             self.hide()
             event.ignore()
             return
-        if self._reports_window is not None:
-            self._reports_window.close()
         self._finalize_diagnostic_sink(clean_shutdown=True)
         if self._worker is not None:
             self._closing = True

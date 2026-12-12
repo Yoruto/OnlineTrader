@@ -3,7 +3,7 @@
   "inventory_method": "AST unittest TestCase class/method discovery; test modules are not imported",
   "baseline_commit": "483ee21",
   "selection_policy": {
-    "FullOffline": "all registered offline test cases",
+    "FullOffline": "all statically discovered offline test cases",
     "Quick": "curated static contract set; runtime target must be measured before relying on its time budget",
     "Trading": "registered cases tagged with trading/recovery/clock domains",
     "Runtime": "registered cases tagged with runtime domain; includes legacy/component coverage where tagged",
@@ -11,3482 +11,1100 @@
   },
   "modules": {
     "test_account_convergence": {
-      "tier": "T1",
-      "domains": [
-        "trading",
-        "runtime",
-        "desktop"
+      "platform": [
+        "Windows"
       ],
-      "risk": "P1",
+      "requirements": [
+        "PySide6"
+      ],
       "profiles": [
         "FullOffline",
         "Trading",
         "Runtime"
       ],
-      "platform": [
-        "Windows"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 180,
-      "cases": [
-        "AccountConvergenceTests.test_convergence_does_not_flatten_when_actual_matches_target_during_open_fill_lag",
-        "AccountConvergenceTests.test_convergence_unknown_send_reserves_capacity_without_duplicate_close",
-        "AccountConvergenceTests.test_dispose_startup_pending_manual_close_and_authorize_convergence_keep_unconfirmed_evidence",
-        "AccountConvergenceTests.test_excess_convergence_close_order_cancelled_when_excess_drops_to_zero",
-        "AccountConvergenceTests.test_hot_add_rejects_in_flight_convergence_and_roll_day_clears_stale_startup_metadata",
-        "AccountConvergenceTests.test_late_kline_serial_ready_isolated_pending_does_not_flatten_or_cancel_ext_and_recovers",
-        "AccountConvergenceTests.test_long_night_session_uses_calendar_kline_length_without_tail_400_truncation",
-        "AccountConvergenceTests.test_opposite_short_flattens_before_opening_long_on_arm",
-        "AccountConvergenceTests.test_partial_open_fill_reports_desired_and_pending_not_aligned",
-        "AccountConvergenceTests.test_pending_shared_risk_accounting_in_opening_limit_and_open_symbols",
-        "AccountConvergenceTests.test_plastic_30_lot_external_holding_previews_disarmed_then_flattens_on_arm",
-        "AccountConvergenceTests.test_roll_day_resets_clean_prior_position_and_flat_active_boot_for_intraday_flattening",
-        "AccountConvergenceTests.test_same_round_strategy_stop_loss_and_convergence_share_shfe_buckets",
-        "AccountConvergenceTests.test_sdk_adapter_plan_b_startup_retains_proved_and_flattens_excess_only_on_arm",
-        "AccountConvergenceTests.test_shfe_ine_convergence_defers_instead_of_guessing_closetoday_when_buckets_unproved",
-        "AccountConvergenceTests.test_standalone_ui_hides_external_banner_and_displays_account_target_delta",
-        "AccountConvergenceTests.test_stopped_convergence_reconciles_cancels_and_cancels_working_conv_order",
-        "AccountConvergenceTests.test_unconfigured_contract_and_external_order_cancel_with_closed_session_isolation",
-        "AccountConvergenceTests.test_unknown_position_facts_isolate_contract_instead_of_faking_zero"
-      ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_account_providers": {
-      "tier": "T2",
-      "domains": [
-        "account"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "SimulationAccountTests.test_account_dialog_saves_simnow_and_clears_all_secrets",
-        "SimulationAccountTests.test_active_provider_owner_blocks_import_before_any_vault_write",
-        "SimulationAccountTests.test_import_reuses_existing_kq_identity_alias_and_selection",
-        "SimulationAccountTests.test_import_saves_two_masked_profiles_and_defaults_to_simnow_without_connection",
-        "SimulationAccountTests.test_invalid_input_writes_neither_catalogue_nor_credentials",
-        "SimulationAccountTests.test_packaged_defaults_fill_missing_slots_without_replacing_existing_credentials",
-        "SimulationAccountTests.test_packaged_defaults_respect_unrelated_selected_account_and_active_owner",
-        "SimulationAccountTests.test_partial_vault_failure_restores_previous_credentials_and_keeps_catalogue",
-        "SimulationAccountTests.test_provider_identity_keeps_legacy_kq_hash_and_separates_same_login",
-        "SimulationAccountTests.test_provider_references_resolve_only_their_own_vault_fields",
-        "SimulationAccountTests.test_repeat_import_reuses_profiles_and_preserves_explicit_kq_selection",
-        "SimulationAccountTests.test_simnow_forget_removes_both_slots_and_preserves_kq"
+      "profiles": [
+        "FullOffline",
+        "Runtime"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_accounts": {
-      "tier": "T2",
-      "domains": [
-        "account"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "AccountsTests.test_active_owner_blocks_edit_forget_delete_and_switch",
-        "AccountsTests.test_catalogue_contains_masked_identity_only_and_never_credentials",
-        "AccountsTests.test_corrupt_history_fails_closed",
-        "AccountsTests.test_duplicate_account_identity_is_rejected",
-        "AccountsTests.test_forget_and_delete_remove_vault_but_retain_ledger_directory",
-        "AccountsTests.test_real_windows_vault_roundtrip_and_forget_synthetic_values_only",
-        "AccountsTests.test_safe_switch_preserves_both_account_identities",
-        "AccountsTests.test_saved_credential_cannot_be_used_for_another_identity",
-        "AccountsTests.test_selected_id_persists_without_creating_a_ledger",
-        "AccountsTests.test_stale_revision_cannot_overwrite_another_change"
+      "profiles": [
+        "FullOffline",
+        "Runtime"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_algo_execution": {
-      "tier": "T2",
-      "domains": [
-        "trading",
-        "algo-execution"
-      ],
-      "risk": "P1",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "AdaptivePricingAndValidationTests.test_adaptive_tiers_across_tick_sizes_and_directions",
-        "AdaptivePricingAndValidationTests.test_adaptive_velocity_does_not_use_stale_sample_after_feed_gap",
-        "AdaptivePricingAndValidationTests.test_aggressive_zero_offset_and_strategy_price_cap_clamp",
-        "AdaptivePricingAndValidationTests.test_core_validator_enforces_safety_invariants",
-        "AdaptivePricingAndValidationTests.test_invalid_tick_size_is_rejected_and_never_guesses_one",
-        "AdaptivePricingAndValidationTests.test_legacy_aggr1_close_rule_remains_1_tick",
-        "AlgoControllerAndRuntimeIntegrationTests.test_adaptive_sampling_flat_run_preserves_pre_jump_anchor_across_window_boundary",
-        "AlgoControllerAndRuntimeIntegrationTests.test_adaptive_sampling_ignores_stale_or_non_continuous_quotes",
-        "AlgoControllerAndRuntimeIntegrationTests.test_adaptive_sampling_multi_contract_repeated_quote_does_not_evict_velocity_anchor",
-        "AlgoControllerAndRuntimeIntegrationTests.test_adaptive_sampling_retains_more_than_32_price_changes_within_window",
-        "AlgoControllerAndRuntimeIntegrationTests.test_directional_slippage_metrics_handles_missing_inputs_as_none",
-        "AlgoControllerAndRuntimeIntegrationTests.test_engine_runtime_exception_isolates_plan_and_falls_back",
-        "AlgoControllerAndRuntimeIntegrationTests.test_malformed_proposal_and_metrics_error_are_fully_isolated",
-        "AlgoControllerAndRuntimeIntegrationTests.test_restart_partial_fill_uses_baseline_for_metrics_and_slippage",
-        "AlgoControllerAndRuntimeIntegrationTests.test_runner_multi_fill_cumulative_slippage_abort_is_idempotent",
-        "AlgoControllerAndRuntimeIntegrationTests.test_sdk_adapter_passive_price_intent_pre_send_revision_check",
-        "AlgoControllerAndRuntimeIntegrationTests.test_twap_controller_slices_wait_and_metrics_completion",
-        "AlgoControllerAndRuntimeIntegrationTests.test_unknown_and_cancel_pending_do_not_duplicate_or_clear_algo_active",
-        "AlgoExecutionPanelTests.test_panel_only_exposes_implemented_algorithms_and_persists_config",
-        "AlgoOptionalityAndConfigTests.test_config_roundtrip_and_contract_override_precedence",
-        "AlgoOptionalityAndConfigTests.test_disabled_loader_never_imports_optional_package",
-        "AlgoOptionalityAndConfigTests.test_incompatible_api_and_init_error_are_isolated",
-        "AlgoOptionalityAndConfigTests.test_missing_package_fails_closed_to_native_without_exception",
-        "AlgoOptionalityAndConfigTests.test_pyinstaller_spec_excludes_optional_algo_by_default",
-        "AlgoOptionalityAndConfigTests.test_reserved_unimplemented_vwap_pov_and_invalid_config_fail_closed",
-        "Dev50AlgoSafetyBoundaryTests.test_continuation_entry_and_startup_plan_b_bypass_algo_execution",
-        "Dev50AlgoSafetyBoundaryTests.test_disabled_or_missing_algo_clears_stale_algo_execution_active_flag",
-        "Dev50AlgoSafetyBoundaryTests.test_grant_risk_budget_max_target_qty_not_bypassed_by_algo_split",
-        "Dev50AlgoSafetyBoundaryTests.test_max_child_qty_below_min_order_qty_stops_with_conflict_reason",
-        "Dev50AlgoSafetyBoundaryTests.test_non_executable_remainder_below_min_order_qty_stops_without_overfill",
-        "Dev50AlgoSafetyBoundaryTests.test_protocol_fault_reasons_fault_plan_while_market_errors_remain_wait",
-        "Dev50AlgoSafetyBoundaryTests.test_temporary_algo_market_wait_does_not_fallback_or_trigger_native_reprice",
-        "Dev50AlgoSafetyBoundaryTests.test_twap_interaction_with_entry_confirm_timeout",
-        "Dev50AlgoSafetyBoundaryTests.test_twap_large_target_exceeding_max_order_qty_splits_safely",
-        "Dev50AlgoSafetyBoundaryTests.test_twap_mid_flight_exception_stops_remaining_cancels_working_and_preserves_exit",
-        "TwapScheduleTests.test_twap_release_progression_and_pause_resume",
-        "TwapScheduleTests.test_twap_respects_exchange_min_order_qty"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_audit_reconciliation_cancel_cache": {
-      "tier": "T1",
-      "domains": [
-        "trading",
-        "runtime",
-        "recovery",
-        "account"
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "UNTRIAGED",
+      "requirements": [],
       "profiles": [
         "FullOffline",
         "Trading",
         "Runtime"
       ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "TestAccountHistoryCheckpointConsistency.test_broker_report_and_standalone_report_read_official_v2_settlement_consistently",
-        "TestAccountHistoryCheckpointConsistency.test_multithreaded_wal_writer_and_report_readers_remain_mutually_consistent",
-        "TestCancelFeedbackAndRetryAuditFixes.test_cancel_feedback_reflects_exact_effect_dispatch_and_batch_partial_outcomes",
-        "TestCancelFeedbackAndRetryAuditFixes.test_manual_cancel_exceeds_auto_12_limit_but_enforces_min_interval_and_risk_control",
-        "TestCancelFeedbackAndRetryAuditFixes.test_standalone_owner_submit_command_uses_dispatch_cancel_feedback"
-      ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_cffex_index_futures_entry": {
-      "tier": "T1",
-      "domains": [
-        "trading"
+      "platform": [
+        "Windows"
       ],
-      "risk": "UNTRIAGED",
+      "requirements": [],
       "profiles": [
         "FullOffline",
         "Trading"
       ],
-      "platform": [
-        "Windows"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "CffexIndexFuturesEntryTests.test_cffex_broker_rejection_retires_unfilled_open_and_classifies_reason",
-        "CffexIndexFuturesEntryTests.test_cffex_intraday_open_limit_blocks_when_today_trades_plus_request_exceed",
-        "CffexIndexFuturesEntryTests.test_cffex_partial_fill_then_exchange_cancel_stops_entry_and_keeps_protection",
-        "CffexIndexFuturesEntryTests.test_cffex_unfilled_open_times_out_and_cancels_cleanly",
-        "CffexIndexFuturesEntryTests.test_if_ih_ic_im_02_tick_alignment_and_opening_entry",
-        "CffexIndexFuturesEntryTests.test_if_margin_source_distinguishes_quote_internal_vs_15pct_fallback",
-        "CffexIndexFuturesEntryTests.test_open_specific_volume_bounds_block_open_without_blocking_close"
-      ],
-      "case_overrides": {
-        "CffexIndexFuturesEntryTests.test_cffex_broker_rejection_retires_unfilled_open_and_classifies_reason": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "CffexIndexFuturesEntryTests.test_cffex_intraday_open_limit_blocks_when_today_trades_plus_request_exceed": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "CffexIndexFuturesEntryTests.test_cffex_partial_fill_then_exchange_cancel_stops_entry_and_keeps_protection": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "CffexIndexFuturesEntryTests.test_cffex_unfilled_open_times_out_and_cancels_cleanly": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "CffexIndexFuturesEntryTests.test_if_ih_ic_im_02_tick_alignment_and_opening_entry": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "CffexIndexFuturesEntryTests.test_if_margin_source_distinguishes_quote_internal_vs_15pct_fallback": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "CffexIndexFuturesEntryTests.test_open_specific_volume_bounds_block_open_without_blocking_close": {
-          "platform": [
-            "Windows"
-          ]
-        }
-      }
+      "tier": "T1"
     },
     "test_clock": {
-      "tier": "T1",
-      "domains": [
-        "clock"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ClockGuardTests.test_both_regressions_are_reported",
-        "ClockGuardTests.test_drift_boundary_is_inclusive_and_beyond_is_latched",
-        "ClockGuardTests.test_elapsed_is_monotonic_delta_not_the_wall_clock_delta",
-        "ClockGuardTests.test_exact_nanosecond_and_microsecond_drift_is_not_float_rounded",
-        "ClockGuardTests.test_explicit_reset_clears_only_local_measurement_latch",
-        "ClockGuardTests.test_first_and_duplicate_samples_do_not_create_elapsed_time",
-        "ClockGuardTests.test_invalid_record_does_not_reset_or_advance_measurement",
-        "ClockGuardTests.test_large_interval_is_valid_when_both_clocks_agree",
-        "ClockGuardTests.test_later_consistent_observation_does_not_clear_the_first_fault",
-        "ClockGuardTests.test_monotonic_regression_latches_even_when_utc_moves_forward",
-        "ClockGuardTests.test_submillisecond_elapsed_is_floor_and_accepted_baseline_advances",
-        "ClockGuardTests.test_tolerance_is_explicit_bounded_integer_and_zero_is_valid",
-        "ClockGuardTests.test_wall_regression_latches_even_when_drift_within_tolerance",
-        "ClockSampleTests.test_bad_nanoseconds_cannot_use_number_or_exponent_coercion",
-        "ClockSampleTests.test_bad_timestamps_are_not_normalized_into_valid_facts",
-        "ClockSampleTests.test_direct_constructor_has_the_same_validation",
-        "ClockSampleTests.test_sample_preserves_explicit_evidence_and_exposes_exact_types",
-        "ClockSampleTests.test_system_clock_reads_a_sample_without_sleep_or_product_effect",
-        "ClockSampleTests.test_unknown_or_missing_sample_fields_are_refused",
-        "ClockSampleTests.test_zero_monotonic_origin_is_valid"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_clock_recovery_contract": {
-      "tier": "T1",
-      "domains": [
-        "clock",
-        "recovery"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "TimerRecoveryTests.test_monotonic_values_from_another_boot_are_not_compared",
-        "TimerRecoveryTests.test_proved_utc_elapsed_is_rebased_conservatively"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_close_routes": {
-      "tier": "T1",
-      "domains": [
-        "close-routes"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "CrossDayCloseTests.test_cancel_request_and_terminal_detail_mismatch_never_release",
-        "CrossDayCloseTests.test_confirmed_zero_fill_cancel_releases_exact_remainder",
-        "CrossDayCloseTests.test_duplicate_future_and_foreign_fills_fail_closed",
-        "CrossDayCloseTests.test_foreign_native_lots_and_bucket_mismatch_are_not_adopted",
-        "CrossDayCloseTests.test_invalid_original_offset_cannot_consume_any_other_bucket",
-        "CrossDayCloseTests.test_mixed_yesterday_today_lots_use_distinct_native_offsets",
-        "CrossDayCloseTests.test_night_label_not_civil_open_date_determines_today",
-        "CrossDayCloseTests.test_partial_close_consumes_proved_historical_bucket_only",
-        "CrossDayCloseTests.test_previous_day_unknown_close_today_cannot_reserve_a_new_days_today_bucket",
-        "CrossDayCloseTests.test_requested_reduction_is_not_silently_clamped_to_owned_quantity",
-        "CrossDayCloseTests.test_reservation_cannot_exceed_its_native_bucket",
-        "CrossDayCloseTests.test_unknown_keeps_its_exact_offset_reservation"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_configuration": {
-      "tier": "T1",
-      "domains": [
-        "configuration"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "DsvProfileTests.test_canonical_record_and_summary_use_no_float_and_restore_exactly",
-        "DsvProfileTests.test_canonical_record_refuses_noncanonical_numbers_and_extra_metadata",
-        "DsvProfileTests.test_dates_times_and_coefficients_reject_invalid_inputs",
-        "DsvProfileTests.test_dsv_legacy_import_applies_one_time_markers_and_supplies_original_defaults",
-        "DsvProfileTests.test_duplicate_keys_and_nonfinite_json_tokens_are_rejected",
-        "DsvProfileTests.test_entire_confirmed_snapshot_round_trips_without_new_defaults",
-        "DsvProfileTests.test_every_boolean_requires_an_actual_boolean",
-        "DsvProfileTests.test_explicit_full_dsv_import_discards_private_and_ui_sections",
-        "DsvProfileTests.test_export_retains_exact_large_decimal_instead_of_silently_rounding",
-        "DsvProfileTests.test_four_configured_symbols_and_silver_are_diagnosed_without_enabling_them",
-        "DsvProfileTests.test_global_and_symbol_half_parameters_are_not_merged",
-        "DsvProfileTests.test_inactive_parameters_still_change_the_content_hash",
-        "DsvProfileTests.test_legacy_rollover_ignores_blank_candidate_and_preserves_same_contract",
-        "DsvProfileTests.test_missing_or_unknown_business_fields_are_not_defaulted_or_ignored",
-        "DsvProfileTests.test_nonfinite_values_excess_precision_and_huge_exponents_are_rejected",
-        "DsvProfileTests.test_numbers_reject_boolean_string_and_negative_coercion",
-        "DsvProfileTests.test_profiles_are_immutable_and_all_exports_are_detached",
-        "DsvProfileTests.test_source_json_is_bounded_unicode_strict_and_handles_dsv_bom",
-        "DsvProfileTests.test_symbol_shape_duplicate_identity_and_capacity_are_bounded",
-        "DsvProfileTests.test_zero_and_disabled_values_remain_distinct_and_preserved"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_configuration_recovery": {
-      "tier": "T1",
-      "domains": [
-        "runtime",
-        "configuration"
-      ],
-      "risk": "P1",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
       "requirements": [],
-      "timeout_seconds": 60,
-      "cases": [
-        "ConfigurationRecoveryTests.test_owner_tick_blocks_auto_arm_when_config_apply_pending_without_diagnostics",
-        "ConfigurationRecoveryTests.test_repository_evaluates_all_pending_marker_states",
-        "ConfigurationRecoveryTests.test_run_target_owner_auto_recovers_all_marker_cases_disarmed_without_diagnostics",
-        "ConfigurationRecoveryTests.test_standalone_owner_start_confirmed_refuses_when_config_apply_pending"
+      "profiles": [
+        "FullOffline",
+        "Runtime"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_contract_catalog_cache": {
-      "tier": "T1",
-      "domains": [
-        "contract-catalog-cache"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ContractCatalogCacheTests.test_empty_or_all_expired_catalog_is_not_saved",
-        "ContractCatalogCacheTests.test_expired_contracts_are_dropped_on_load",
-        "ContractCatalogCacheTests.test_missing_damaged_or_foreign_cache_is_treated_as_absent",
-        "ContractCatalogCacheTests.test_round_trip_keeps_only_active_sorted_contracts_and_saved_time",
-        "ContractCatalogCacheTests.test_second_save_atomically_replaces_first"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_contracts": {
-      "tier": "T1",
-      "domains": [
-        "contracts"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Quick"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "CodecTests.test_canonical_golden_vectors",
-        "CodecTests.test_depth_limit",
-        "CodecTests.test_header_rejected_before_large_body_and_decoder_stays_invalid",
-        "CodecTests.test_invalid_json_is_rejected_without_numeric_coercion",
-        "CodecTests.test_non_object_frame_rejected",
-        "CodecTests.test_payload_hash_preserves_business_and_ignores_transport",
-        "CodecTests.test_python_values_cannot_bypass_json_rules",
-        "CodecTests.test_scalars_keep_unicode_and_escape_all_c0",
-        "CodecTests.test_split_and_coalesced_frames_preserve_utf8",
-        "ContextTests.test_capacity_is_bounded_and_expired_entries_reclaimed",
-        "ContextTests.test_deadline_is_server_monotonic_and_not_transferred",
-        "ContextTests.test_peer_scope_boot_epoch_and_revisions_bound",
-        "ContextTests.test_returned_revisions_cannot_mutate_internal_context",
-        "ContextTests.test_revoke_peer_and_restart_invalidate_contexts",
-        "SchemaTests.test_command_and_internal_ack_boundary",
-        "SchemaTests.test_plan_does_not_accept_unknown_or_missing_contract",
-        "SchemaTests.test_unknown_fields_revision_zero_and_overflow"
+      "profiles": [
+        "FullOffline",
+        "Quick"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_ctp_settlement_history": {
-      "tier": "T1",
-      "domains": [
-        "ctp-settlement-history"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "CtpSettlementParserTests.test_aggregates_positions_detail_when_summary_absent",
-        "CtpSettlementParserTests.test_empty_statement_returns_empty_sections",
-        "CtpSettlementParserTests.test_funds_section_header_with_numeric_account_id_is_parsed",
-        "CtpSettlementParserTests.test_parses_bilingual_cfmmc_statement_and_canonical_json_types",
-        "CtpSettlementParserTests.test_rejects_mismatched_client_id_fail_closed",
-        "CtpSettlementParserTests.test_settlement_date_and_commission_follow_statement_contract",
-        "CtpSettlementParserTests.test_wrong_or_missing_settlement_date_rejects_all_rows",
-        "SimNowCtpHistorySyncIntegrationTests.test_ctp_settlement_module_is_strictly_read_only",
-        "SimNowCtpHistorySyncIntegrationTests.test_distinguishes_empty_failed_and_unavailable_states",
-        "SimNowCtpHistorySyncIntegrationTests.test_single_batch_fetch_shared_across_three_categories_and_persisted",
-        "SimNowCtpHistorySyncIntegrationTests.test_startup_history_source_builder_only_enables_for_real_simnow_port",
-        "SimNowCtpHistorySyncIntegrationTests.test_subprocess_worker_handles_empty_days_without_network",
-        "SimNowCtpHistorySyncIntegrationTests.test_wrong_statement_date_marks_complete_empty_and_keeps_cached_day"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_delivery_security": {
-      "tier": "T1",
-      "domains": [
-        "delivery-security"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "PortableDeliverySecurityScanTests.test_prepare_update_payload_strips_optional_user_configs",
-        "PortableDeliverySecurityScanTests.test_scan_blocks_privileged_write_token_in_update_source_and_allows_read_token",
-        "PortableDeliverySecurityScanTests.test_scan_rejects_forbidden_directories_and_secret_files",
-        "UpdatePayloadForbiddenMembersTests.test_extract_bundle_rejects_algo_market_and_local_members"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_desktop_bootstrap": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 120,
-      "cases": [
-        "DesktopBootstrapTests.test_bootstrap_controller_shutdown_detaches_stuck_worker_within_timeout",
-        "DesktopBootstrapTests.test_friday_night_metadata_compiles_one_monday_cabinet_day_without_rollover_authority",
-        "DesktopBootstrapTests.test_invalid_calendar_and_multiplier_facts_never_create_a_scope",
-        "DesktopBootstrapTests.test_request_is_offline_selected_account_snapshot_without_plaintext_credentials",
-        "DesktopBootstrapTests.test_scheduled_bootstrap_uses_same_confirmed_request_and_checks_session",
-        "DesktopBootstrapTests.test_scope_uses_live_multipliers_per_contract_limits_and_original_zero_repair",
-        "DesktopBootstrapTests.test_user_selected_account_change_invalidates_prepared_request"
+      "profiles": [
+        "FullOffline",
+        "Runtime"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_dev45_review_fixes": {
-      "tier": "T2",
-      "domains": [
-        "trading",
-        "runtime",
-        "recovery"
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "P0",
+      "requirements": [
+        "PySide6"
+      ],
       "profiles": [
         "FullOffline",
         "Trading",
         "Runtime"
       ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "BrokerPhaseStaleStatusBackoffTests.test_stale_continuous_status_preserves_progressive_backoff_until_real_transition",
-        "ConvergenceCancelRecoveryAndPhaseTests.test_convergence_broker_market_phase_does_not_penalize_failures_and_uses_5s_backoff",
-        "ConvergenceCancelRecoveryAndPhaseTests.test_convergence_order_stale_cancel_recovers_in_armed_and_disarmed",
-        "ConvergenceCancelRecoveryAndPhaseTests.test_external_order_stale_cancel_recovers_and_preserves_prior_status_on_local_refusal",
-        "ConvergenceCancelRecoveryAndPhaseTests.test_first_cancel_local_rejection_does_not_consume_cancel_attempt",
-        "MultiContractCombinationTests.test_late_fill_after_stop_updates_owned_position_without_duplicate_open",
-        "MultiContractCombinationTests.test_limit_down_on_contract_a_does_not_block_contract_b",
-        "TradeParametersDraftAndSavedStateTests.test_arm_prompts_when_trade_parameters_have_unsaved_changes",
-        "TradeParametersDraftAndSavedStateTests.test_manual_edit_back_to_active_while_next_boot_saved_is_still_unsaved",
-        "TradeParametersDraftAndSavedStateTests.test_next_boot_saved_profile_is_distinguished_from_unsaved_edits",
-        "TradeParametersDraftAndSavedStateTests.test_offset_apply_blocked_while_trade_panel_has_invalid_input",
-        "TradeParametersDraftAndSavedStateTests.test_portable_store_init_error_is_caught_on_revert_and_save",
-        "TradeParametersDraftAndSavedStateTests.test_revert_trade_parameters_respects_saved_next_boot_and_cancels_cleanly",
-        "TradeParametersDraftAndSavedStateTests.test_runtime_profile_sync_conflict_prompts_user",
-        "TradeParametersDraftAndSavedStateTests.test_store_none_blocks_clearing_next_boot_on_revert_and_save",
-        "TradeParametersDraftAndSavedStateTests.test_trade_panel_draft_survives_symbol_edit_runtime_sync_and_invalid_mid_typing",
-        "UiHangMonitorAsyncRecoveryTests.test_heartbeat_recovery_writes_on_monitor_thread_not_caller_thread",
-        "UiHangMonitorAsyncRecoveryTests.test_workbench_hang_diagnostic_directory_falls_back_to_runtime_root"
-      ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_dev46_rollover_and_pending": {
-      "tier": "T2",
-      "domains": [
-        "dev46-rollover-and-pending"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "PendingCommandRecoveryTests.test_10_scope_expired_projection_disables_arm_and_surfaces_block",
-        "PendingCommandRecoveryTests.test_6_two_same_operation_pending_commands_unlocks_only_targeted_command",
-        "PendingCommandRecoveryTests.test_7_save_parameters_acknowledge_unknown_does_not_trigger_failure_modal",
-        "PendingCommandRecoveryTests.test_8_e2e_overnight_rollover_clears_day_stop_accepts_day2_quotes_and_allows_start",
-        "PendingCommandRecoveryTests.test_9_control_server_maps_precommit_errors_so_command_bus_never_locks",
-        "StandaloneCalendarRolloverTests.test_1_expired_grant_rollover_forces_disarm_and_preserves_position",
-        "StandaloneCalendarRolloverTests.test_2_sdk_calendar_generic_exception_does_not_crash_and_emits_rate_limited_diag",
-        "StandaloneCalendarRolloverTests.test_3_failed_rollover_then_subsequent_success_recovers_without_auto_arming",
-        "StandaloneCalendarRolloverTests.test_4_day_rollover_preserves_open_position_and_reconciles_unfilled_order",
-        "StandaloneCalendarRolloverTests.test_5_sqlite_failure_during_rollover_propagates_fail_stop_and_blocks_trading",
-        "StandaloneCalendarRolloverTests.test_5b_post_cutoff_off_session_rollover_runs_step_and_rejects_pre_cutoff"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_dev51_special_cases": {
-      "tier": "T2",
-      "domains": [
-        "dev51-special-cases"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "Dev51ContractIdentityAndImportEdgeCases.test_csv_and_xlsx_import_enforce_expiry_and_exchange_ownership",
-        "Dev51ContractIdentityAndImportEdgeCases.test_extended_varieties_aliases_and_czce_normalization",
-        "Dev51ContractIdentityAndImportEdgeCases.test_startup_metadata_rejects_expired_contract_for_injected_now",
-        "Dev51ContractIdentityAndImportEdgeCases.test_wrong_exchange_and_out_of_horizon_contracts_rejected",
-        "Dev51ExecutionAndProbeInvariantsTests.test_exhausted_and_sync_missing_cancels_do_not_mask_cancellable_excess",
-        "Dev51Fake30MinFullMarketUiE2ETests.test_30min_6exchange_fake_market_drives_real_workbench_ui_end_to_end",
-        "Dev51WorkbenchUiAndUserHabitsTests.test_symbol_editor_three_state_catalog_never_fabricates_offline_months",
-        "Dev51WorkbenchUiAndUserHabitsTests.test_workbench_merged_monitor_tab_candle_toggle_and_related_orders"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_diagnostics_and_log_freeze": {
-      "tier": "T2",
-      "domains": [
-        "runtime",
-        "workbench"
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "P1",
+      "requirements": [
+        "PySide6"
+      ],
       "profiles": [
         "FullOffline",
         "Runtime",
         "Trading"
       ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 60,
-      "cases": [
-        "LogTailAndUiHangMonitorTests.test_json_log_tail_stat_fast_path_and_version_increment",
-        "LogTailAndUiHangMonitorTests.test_ui_hang_monitor_detects_stall_and_recovery",
-        "LogTailAndUiHangMonitorTests.test_ui_hang_monitor_still_dumps_when_logger_raises",
-        "OrderDiagnosticsDedupeTests.test_dedupe_signature_suppresses_dynamic_detail_spam",
-        "OrderDiagnosticsDedupeTests.test_default_observe_block_still_tracks_detail_changes",
-        "RunnerDiagnosticKeyIsolationTests.test_disarmed_ticks_do_not_oscillate_session_gate",
-        "RunnerDiagnosticKeyIsolationTests.test_synchronize_uses_separate_keys_for_orders_and_positions",
-        "WorkbenchTableBatchPerformanceTests.test_populate_and_fill_selectable_with_resize_to_contents_stay_fast"
-      ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_diagnostics_redaction": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "P2",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "DiagnosticsRedactionTests.test_account_pseudonym_is_deterministic_and_hides_account_key",
-        "DiagnosticsRedactionTests.test_collect_view_log_redacts_messages",
-        "DiagnosticsRedactionTests.test_sanitize_diagnostic_mapping_drops_sensitive_keys_and_preserves_trading_fields",
-        "DiagnosticsRedactionTests.test_scrubs_passwords_tokens_urls_accounts_and_paths_while_keeping_trading_facts"
+      "profiles": [
+        "FullOffline",
+        "Runtime"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_diagnostics_reporting": {
-      "tier": "T2",
-      "domains": [
-        "runtime",
-        "trading"
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "UNTRIAGED",
+      "requirements": [],
       "profiles": [
         "FullOffline",
         "Runtime",
         "Trading"
       ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "MarketCloseTriggerTests.test_market_close_skips_historical_and_unobserved_calendar_days",
-        "MarketCloseTriggerTests.test_triggers_even_when_started_after_calendar_coverage_without_seeing_active_session",
-        "MarketCloseTriggerTests.test_triggers_with_microseconds_and_past_calendar_coverage_with_10s_throttle",
-        "ReporterEndToEndAndBudgetTests.test_budget_prioritizes_newest_segments_preserves_head_key_events_and_workbench_reserve",
-        "ReporterEndToEndAndBudgetTests.test_controlled_exit_produces_complete_local_bundle",
-        "ReporterEndToEndAndBudgetTests.test_historical_workbench_logs_do_not_consume_runtime_budget",
-        "ReporterEndToEndAndBudgetTests.test_key_event_priority_keeps_order_market_anomaly_and_command_events",
-        "ReporterEndToEndAndBudgetTests.test_market_close_open_stream_is_partial_and_keeps_latest_event_coverage",
-        "ReporterEndToEndAndBudgetTests.test_oversized_single_segment_reads_tail_instead_of_head"
-      ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_dsv_activation_evidence_runtime": {
-      "tier": "T2",
-      "domains": [
-        "runtime",
-        "trading"
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "UNTRIAGED",
+      "requirements": [],
       "profiles": [
         "FullOffline",
         "Runtime",
         "Trading"
       ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ActivationEvidenceRuntimeTests.test_direction_minute_and_durable_reopen",
-        "ActivationEvidenceRuntimeTests.test_disabled_chase_filter_does_not_consume_minute",
-        "ActivationEvidenceRuntimeTests.test_generated_geometry_uses_rule_d02",
-        "ActivationEvidenceRuntimeTests.test_long_activation_equality_is_inclusive",
-        "ActivationEvidenceRuntimeTests.test_short_activation_equality_is_inclusive"
-      ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_dsv_clock_input_chain": {
-      "tier": "T1",
-      "domains": [
-        "clock",
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "DsvClockInputChainTests.test_arriving_partial_fill_precedes_the_old_zero_fill_timeout",
-        "DsvClockInputChainTests.test_close_without_quote_is_durable_without_a_nominal_price_and_stays_closed",
-        "DsvClockInputChainTests.test_entry_timeout_advances_on_duplicate_quote_and_keeps_strict_boundary",
-        "DsvClockInputChainTests.test_first_old_snapshot_does_not_pass_a_two_second_age_limit",
-        "DsvClockInputChainTests.test_leading_quote_keeps_original_timestamp_and_uses_independent_decision_time",
-        "DsvClockInputChainTests.test_passive_wait_is_inclusive_even_if_market_time_does_not_advance",
-        "DsvClockInputChainTests.test_required_cancel_does_not_need_a_quote",
-        "DsvClockInputChainTests.test_wall_jump_disarms_without_advancing_monotonic_entry_timeout"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {
-        "DsvClockInputChainTests.test_arriving_partial_fill_precedes_the_old_zero_fill_timeout": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvClockInputChainTests.test_close_without_quote_is_durable_without_a_nominal_price_and_stays_closed": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvClockInputChainTests.test_entry_timeout_advances_on_duplicate_quote_and_keeps_strict_boundary": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvClockInputChainTests.test_first_old_snapshot_does_not_pass_a_two_second_age_limit": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvClockInputChainTests.test_leading_quote_keeps_original_timestamp_and_uses_independent_decision_time": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvClockInputChainTests.test_passive_wait_is_inclusive_even_if_market_time_does_not_advance": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvClockInputChainTests.test_required_cancel_does_not_need_a_quote": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvClockInputChainTests.test_wall_jump_disarms_without_advancing_monotonic_entry_timeout": {
-          "platform": [
-            "Windows"
-          ]
-        }
-      }
+      "tier": "T1"
     },
     "test_dsv_entry_evidence": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "EntryComparisonTests.test_different_minute_state_is_detected",
-        "EntryComparisonTests.test_extra_rejection_is_detected",
-        "EntryComparisonTests.test_matching_no_trade_evidence_passes",
-        "EntryComparisonTests.test_missing_activation_metadata_is_invalid",
-        "EntryComparisonTests.test_missing_candidate_decisions_fails_closed",
-        "EntryComparisonTests.test_missing_minute_state_is_not_equal_to_unused",
-        "EntryComparisonTests.test_missing_reference_minute_state_fails_closed",
-        "EntryComparisonTests.test_missing_rejection_is_detected_even_with_zero_orders",
-        "EntryComparisonTests.test_nan_metadata_is_invalid_not_equal",
-        "EntryComparisonTests.test_noncovered_reasons_do_not_claim_full_reason_parity",
-        "EntryComparisonTests.test_old_reference_without_trace_is_not_reported_equal",
-        "EntryComparisonTests.test_old_target_difference_is_still_checked",
-        "EntryComparisonTests.test_price_format_is_not_a_behavior_difference",
-        "EntryComparisonTests.test_reordered_rejections_are_detected",
-        "EntryComparisonTests.test_wrong_activation_is_detected",
-        "EntryComparisonTests.test_wrong_consumed_bar_is_detected",
-        "EntryComparisonTests.test_wrong_direction_is_detected",
-        "EntryComparisonTests.test_wrong_trigger_is_detected",
-        "FrozenObservationTests.test_long_priority_uses_executed_source_flags",
-        "FrozenObservationTests.test_missing_frozen_site_is_refused",
-        "FrozenObservationTests.test_no_direction_is_an_evidence_error",
-        "FrozenObservationTests.test_observer_ignores_other_frames",
-        "FrozenObservationTests.test_same_text_throttle_does_not_hide_next_minute",
-        "FrozenObservationTests.test_short_direction_and_level",
-        "FrozenObservationTests.test_source_geometry_uses_computed_flag",
-        "FrozenObservationTests.test_source_state_is_not_mutated",
-        "FrozenObservationTests.test_text_logging_locals_are_not_required_or_trusted",
-        "FrozenObservationTests.test_trace_error_escapes_source_exception_handlers",
-        "FrozenObservationTests.test_uncommitted_minute_does_not_get_recorded",
-        "FrozenObservationTests.test_unreached_line_is_not_a_decision",
-        "FrozenObservationTests.test_wrong_contract_row_does_not_get_recorded"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_dsv_execution_policy": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "DsvExecutionPricingTests.test_active_side_and_missing_opponent_fallback",
-        "DsvExecutionPricingTests.test_aggressive_and_market_have_distinct_inclusive_ttls",
-        "DsvExecutionPricingTests.test_aggressive_one_tick_mirrors_buy_and_sell",
-        "DsvExecutionPricingTests.test_cap_minimum_buy_and_maximum_sell_keep_theory_bound",
-        "DsvExecutionPricingTests.test_close_refresh_gate_is_three_seconds_inclusive_and_first_is_due",
-        "DsvExecutionPricingTests.test_close_steps_are_seconds_remaining_not_attempt_counts",
-        "DsvExecutionPricingTests.test_context_for_opposite_order_side_does_not_apply",
-        "DsvExecutionPricingTests.test_exact_context_priority_is_passive_aggressive_market_cap",
-        "DsvExecutionPricingTests.test_invalid_scalar_or_context_identity_cannot_be_coerced",
-        "DsvExecutionPricingTests.test_manual_direct_modes_have_distinct_prices_without_automatic_chasing",
-        "DsvExecutionPricingTests.test_manual_four_second_limit_fallback_uses_relative_distance_with_equality",
-        "DsvExecutionPricingTests.test_manual_missing_side_price_does_not_immediately_use_last",
-        "DsvExecutionPricingTests.test_market_uses_actual_exchange_limit_with_equality_legal",
-        "DsvExecutionPricingTests.test_missing_market_limit_retains_raw_ten_tick_fallback_but_refuses_send",
-        "DsvExecutionPricingTests.test_passive_and_cap_have_inclusive_ninety_second_ttl",
-        "DsvExecutionPricingTests.test_pure_price_calls_do_not_mutate_facts",
-        "DsvExecutionPricingTests.test_source_price_is_not_silently_clamped_or_rounded",
-        "DsvExecutionPricingTests.test_stale_incomplete_or_nontrading_facts_cannot_price_an_order",
-        "DsvOrderActionTests.test_action_rejects_coerced_or_impossible_quantities",
-        "DsvOrderActionTests.test_cancel_return_and_unknown_cancel_keep_quantity_reserved",
-        "DsvOrderActionTests.test_cancelled_without_reprice_evidence_or_rejected_stops",
-        "DsvOrderActionTests.test_equal_or_improving_quotes_do_not_cancel",
-        "DsvOrderActionTests.test_inconsistent_terminal_or_unknown_send_is_not_reusable",
-        "DsvOrderActionTests.test_missing_price_waits_for_a_real_new_legal_price",
-        "DsvOrderActionTests.test_no_send_proof_may_be_replaced_but_full_fill_or_covered_target_cannot",
-        "DsvOrderActionTests.test_price_worsening_cancels_only_and_never_replaces_same_action",
-        "DsvOrderActionTests.test_proven_reprice_terminal_uses_fills_and_other_pending_once",
-        "DsvOrderActionTests.test_revoking_increase_does_not_disable_needed_protection",
-        "DsvOrderActionTests.test_target_reduction_requests_cancel_without_releasing_old_order",
-        "DsvOrderActionTests.test_timeout_cancels_open_then_stops_instead_of_resurrecting_target",
-        "DsvOrderActionTests.test_unknown_or_not_yet_proven_send_never_replays"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_dsv_half_pullback_parity": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "HalfPullbackParityTests.test_between_thresholds_does_not_reduce",
-        "HalfPullbackParityTests.test_completed_stage_does_not_repeat",
-        "HalfPullbackParityTests.test_does_not_mutate_input_position",
-        "HalfPullbackParityTests.test_existing_protection_takes_precedence",
-        "HalfPullbackParityTests.test_first_stage_is_not_a_pullback_rule",
-        "HalfPullbackParityTests.test_full_exit_target_cannot_be_reopened",
-        "HalfPullbackParityTests.test_half_close_disabled",
-        "HalfPullbackParityTests.test_missing_optional_switch_preserves_old_profile_behavior",
-        "HalfPullbackParityTests.test_odd_lots_keep_source_round_half_even",
-        "HalfPullbackParityTests.test_one_remaining_lot_is_not_halved",
-        "HalfPullbackParityTests.test_pending_first_reduction_uses_single_virtual_remaining_target",
-        "HalfPullbackParityTests.test_pullback_disabled",
-        "HalfPullbackParityTests.test_pullback_threshold_is_inclusive",
-        "HalfPullbackParityTests.test_second_stage_disabled_disables_pullback_too",
-        "HalfPullbackParityTests.test_second_upward_threshold_still_works",
-        "HalfPullbackParityTests.test_short_direction_has_same_profit_thresholds",
-        "HalfPullbackParityTests.test_stage_two_pullback_reduces_four_to_two",
-        "HalfPullbackParityTests.test_stop_loss_tightens_same_round_partial_target_to_zero",
-        "HalfPullbackParityTests.test_updated_stage_prevents_repeat_while_fill_is_pending"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_dsv_live_log_comparison": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "LiveLogReaderTest.test_cli_matches_activation_only_in_its_native_contract_date_and_minute",
-        "LiveLogReaderTest.test_writer_can_commit_while_observer_processes_a_record"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_dsv_live_log_strict": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "StrictLiveLogTests.test_boolean_price_is_invalid_even_when_decimal_would_accept_it",
-        "StrictLiveLogTests.test_candle_evidence_cannot_carry_across_feed_session",
-        "StrictLiveLogTests.test_consumed_bar_must_match_actual_market_candle",
-        "StrictLiveLogTests.test_decimal_formatting_without_value_change_matches",
-        "StrictLiveLogTests.test_duplicate_candidate_without_reference_still_reported",
-        "StrictLiveLogTests.test_invalid_price_is_reported_not_silently_discarded",
-        "StrictLiveLogTests.test_missing_candidate_notice_returns_nonzero_unless_report_only",
-        "StrictLiveLogTests.test_missing_market_evidence_is_not_a_match",
-        "StrictLiveLogTests.test_native_candle_can_carry_forward_within_same_feed_session",
-        "StrictLiveLogTests.test_no_reference_notices_are_insufficient_not_pass",
-        "StrictLiveLogTests.test_precise_candidate_price_is_not_rounded_into_a_match",
-        "StrictLiveLogTests.test_repeated_same_minute_is_not_a_set_membership_match",
-        "StrictLiveLogTests.test_right_direction_then_wrong_direction_is_also_a_conflict",
-        "StrictLiveLogTests.test_single_consumption_matches_at_explicitly_limited_precision",
-        "StrictLiveLogTests.test_window_can_match_a_single_earlier_observation_in_the_same_minute",
-        "StrictLiveLogTests.test_wrong_direction_then_right_direction_cannot_hide_first_decision"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_dsv_minute_consumption_state": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "MinuteConsumptionStateTests.test_consumption_survives_close_and_reopen_before_other_reason",
-        "MinuteConsumptionStateTests.test_duplicate_input_returns_receipt_without_duplicate_round_or_send",
-        "MinuteConsumptionStateTests.test_next_minute_can_consume_once_without_reusing_previous_minute",
-        "MinuteConsumptionStateTests.test_other_reason_consumption_blocks_same_minute_activation"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_dsv_month_stop_runtime": {
-      "tier": "T2",
-      "domains": [
-        "runtime",
-        "trading"
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "UNTRIAGED",
+      "requirements": [],
       "profiles": [
         "FullOffline",
         "Runtime",
         "Trading"
       ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "MonthRuntimeTests.test_apply_round_sets_month_gate_before_entry_evaluation",
-        "MonthRuntimeTests.test_cross_month_clear_occurs_in_next_observation_not_in_roll",
-        "MonthRuntimeTests.test_current_day_independent_loss_still_stops",
-        "MonthRuntimeTests.test_current_day_loss_updates_month_stop_in_single_reducer",
-        "MonthRuntimeTests.test_disabled_month_rule_does_not_restore_day_stop",
-        "MonthRuntimeTests.test_disabled_rule_does_not_clear_marker_during_roll",
-        "MonthRuntimeTests.test_duplicate_round_uses_original_receipt_without_double_observation",
-        "MonthRuntimeTests.test_existing_stop_reason_is_not_overwritten_by_post_phase",
-        "MonthRuntimeTests.test_failed_required_save_rolls_back_monthly_observation",
-        "MonthRuntimeTests.test_first_new_day_round_records_previous_loss_before_reset",
-        "MonthRuntimeTests.test_journal_reopen_after_day_roll_keeps_month_stop_gate",
-        "MonthRuntimeTests.test_journal_reopen_keeps_same_day_stop_and_month_marker",
-        "MonthRuntimeTests.test_month_marker_does_not_bypass_user_stop",
-        "MonthRuntimeTests.test_month_marker_is_reduced_to_a_day_gate_before_entry_evaluation",
-        "MonthRuntimeTests.test_roll_day_clears_day_stop_but_keeps_month_history",
-        "MonthRuntimeTests.test_roll_does_not_erase_unknown_order_or_owned_exit",
-        "MonthRuntimeTests.test_rolling_stop_window_can_trigger_across_month_boundary",
-        "MonthRuntimeTests.test_subsequent_round_keeps_month_stop_active_until_month_changes"
-      ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_dsv_new_requirements": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "DsvNewRequirementsTests.test_continuation_geometry_filter_blocks_on_exact_equality",
-        "DsvNewRequirementsTests.test_empty_position_reaching_100pct_profit_is_blocked_by_geometry",
-        "DsvNewRequirementsTests.test_geometry_filter_blocks_on_exact_equality",
-        "DsvNewRequirementsTests.test_missing_morning_open_price_waits_without_consuming_bar",
-        "DsvNewRequirementsTests.test_morning_open_gap_not_blocked_after_chase_window",
-        "DsvNewRequirementsTests.test_morning_open_gap_over_3pct_without_night_fill_blocks_entry",
-        "DsvNewRequirementsTests.test_morning_open_gap_uses_real_open_price_not_last_price",
-        "DsvNewRequirementsTests.test_night_opening_session_is_not_blocked_by_morning_open_gap",
-        "DsvNewRequirementsTests.test_startup_inference_sets_night_had_open_fill",
-        "DsvSdkAdapterMorningOpenTests.test_day_only_contract_passes_quote_open_as_morning_open_price",
-        "DsvSdkAdapterMorningOpenTests.test_delayed_night_open_fill_detected_in_morning_and_missing_timestamp_not_forced_true",
-        "DsvSdkAdapterMorningOpenTests.test_night_had_open_fill_ignores_prior_day_carryover_and_tracks_current_night_open_trade",
-        "DsvSdkAdapterMorningOpenTests.test_night_session_contract_uses_morning_first_bar_open_not_night_quote_open"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_dsv_profit_stop_config": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ProfitStopConfigurationTests.test_absent_field_preserves_frozen_configuration_hash",
-        "ProfitStopConfigurationTests.test_business_and_canonical_exports_keep_explicit_false",
-        "ProfitStopConfigurationTests.test_canonical_input_requires_an_explicit_boolean",
-        "ProfitStopConfigurationTests.test_existing_pullback_migration_is_not_bypassed",
-        "ProfitStopConfigurationTests.test_explicit_switch_has_its_own_identity",
-        "ProfitStopConfigurationTests.test_full_dsv_preview_strips_credentials_not_business_switch",
-        "ProfitStopConfigurationTests.test_import_does_not_mutate_original_business_values",
-        "ProfitStopConfigurationTests.test_native_input_requires_an_explicit_boolean",
-        "ProfitStopConfigurationTests.test_old_business_export_round_trips_without_materializing_default",
-        "ProfitStopConfigurationTests.test_old_payload_keeps_identical_canonical_bytes",
-        "ProfitStopConfigurationTests.test_original_explicit_false_is_retained",
-        "ProfitStopConfigurationTests.test_original_explicit_true_is_retained",
-        "ProfitStopConfigurationTests.test_unknown_setting_is_still_rejected"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_dsv_profit_stop_runtime": {
-      "tier": "T2",
-      "domains": [
-        "runtime",
-        "trading"
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "UNTRIAGED",
+      "requirements": [],
       "profiles": [
         "FullOffline",
         "Runtime",
         "Trading"
       ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ProfitStopRuntimeTests.test_default_profit_stop_is_set_before_any_fill_confirmation",
-        "ProfitStopRuntimeTests.test_existing_day_stop_reason_is_not_overwritten",
-        "ProfitStopRuntimeTests.test_explicit_false_does_not_block_the_next_ordinary_evaluation",
-        "ProfitStopRuntimeTests.test_explicit_false_keeps_ordinary_profit_stop_disabled",
-        "ProfitStopRuntimeTests.test_explicit_true_stops",
-        "ProfitStopRuntimeTests.test_full_take_profit_after_protection_is_still_take_profit",
-        "ProfitStopRuntimeTests.test_next_ordinary_opportunity_is_blocked_without_consumption",
-        "ProfitStopRuntimeTests.test_normal_profit_stop_clears_on_real_day_transition_not_repeated_quote",
-        "ProfitStopRuntimeTests.test_partial_profit_does_not_trigger_profit_stop",
-        "ProfitStopRuntimeTests.test_protected_floor_is_not_misclassified_as_ordinary_take_profit",
-        "ProfitStopRuntimeTests.test_repeated_quote_does_not_double_book_or_consume_entry",
-        "ProfitStopRuntimeTests.test_short_profit_also_stops",
-        "ProfitStopRuntimeTests.test_statistics_preserves_the_profit_stop",
-        "ProfitStopRuntimeTests.test_stop_loss_does_not_trigger_profit_stop",
-        "ProfitStopRuntimeTests.test_trailing_exit_does_not_use_profit_stop_switch",
-        "ProfitStopRuntimeTests.test_trailing_retains_its_own_stop_switch"
-      ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_dsv_refactor_repairs": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "DispatchBoundaryTests.test_bare_definitely_not_sent_label_without_proof_is_not_terminal",
-        "DispatchBoundaryTests.test_cancel_call_exception_does_not_release_original_order",
-        "DispatchBoundaryTests.test_conflicting_native_evidence_for_unsent_child_is_not_ignored",
-        "DispatchBoundaryTests.test_current_sdk_local_order_allows_cancel_without_claiming_native_acceptance",
-        "DispatchBoundaryTests.test_duplicate_effect_does_not_get_unsent_proof",
-        "DispatchBoundaryTests.test_error_code_from_inside_sdk_does_not_prove_unsent",
-        "DispatchBoundaryTests.test_illegal_price_is_also_local_and_keeps_original_request",
-        "DispatchBoundaryTests.test_local_reduction_refusal_resumes_on_fresh_quote_under_original_target",
-        "DispatchBoundaryTests.test_local_window_refusal_never_calls_sdk_and_is_not_broker_rejection",
-        "DispatchBoundaryTests.test_reopen_local_refusal_syncs_without_invented_native_order",
-        "DispatchBoundaryTests.test_reopen_unknown_still_waits_for_native_evidence",
-        "DispatchBoundaryTests.test_result_for_another_effect_cannot_release_this_child",
-        "DispatchBoundaryTests.test_sdk_oserror_stays_unknown_and_message_is_not_exported",
-        "DispatchBoundaryTests.test_storage_failure_does_not_persist_an_unproved_release",
-        "DispatchBoundaryTests.test_success_is_call_returned_not_a_fill_or_terminal",
-        "ExpiryParityTests.test_expiry_midnight_full_wall_time_boundaries",
-        "ExpiryParityTests.test_threshold_five_blocks_after_midnight_but_not_at_six",
-        "ExpiryParityTests.test_unknown_expiry_remains_unknown",
-        "ProtectedFloorParityTests.test_exact_line_and_zero_ratio_fallback",
-        "ProtectedFloorParityTests.test_journal_restart_keeps_nominal_basis_without_rewriting_native_trade",
-        "ProtectedFloorParityTests.test_jump_beyond_entry_still_books_original_protection_line",
-        "ProtectedFloorParityTests.test_long_and_short_gap_use_line_not_trigger_price",
-        "ProtectedFloorParityTests.test_other_exit_statistics_are_unchanged",
-        "ProtectedFloorParityTests.test_partial_stage_does_not_book_full_exit",
-        "ProtectedFloorParityTests.test_repeat_quote_does_not_book_twice",
-        "WindowsSessionRepairTests.test_public_round_refusal_reopen_and_sync_preserves_consumed_opportunity"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {
-        "WindowsSessionRepairTests.test_public_round_refusal_reopen_and_sync_preserves_consumed_opportunity": {
-          "platform": [
-            "Windows"
-          ]
-        }
-      }
+      "tier": "T1"
     },
     "test_dsv_round_replay": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "DsvActivationReplayTests.test_geometry_block_preserves_first_activation_rejection_in_each_minute",
-        "DsvRoundReplayTests.test_caller_mutation_cannot_turn_cached_non_signal_into_order",
-        "DsvRoundReplayTests.test_disconnect_exit_waits_for_fresh_exchange_quote",
-        "DsvRoundReplayTests.test_terminal_before_late_fill_reserves_original_child_and_replaces_only_remaining"
+      "profiles": [
+        "FullOffline",
+        "Trading"
       ],
-      "case_overrides": {
-        "DsvActivationReplayTests.test_geometry_block_preserves_first_activation_rejection_in_each_minute": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvRoundReplayTests.test_caller_mutation_cannot_turn_cached_non_signal_into_order": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvRoundReplayTests.test_disconnect_exit_waits_for_fresh_exchange_quote": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvRoundReplayTests.test_terminal_before_late_fill_reserves_original_child_and_replaces_only_remaining": {
-          "platform": [
-            "Windows"
-          ]
-        }
-      }
+      "tier": "T1"
     },
     "test_dsv_schedule_comparator": {
-      "tier": "T1",
-      "domains": [
-        "clock",
-        "trading"
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "UNTRIAGED",
+      "requirements": [],
       "profiles": [
         "FullOffline",
         "Trading"
       ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ScheduledComparisonTests.test_extra_or_duplicate_round_cannot_hide_an_order",
-        "ScheduledComparisonTests.test_missing_or_reordered_rounds_fail",
-        "ScheduledComparisonTests.test_only_consecutive_restatements_are_collapsed"
-      ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_dual_market_feed": {
-      "tier": "T2",
-      "domains": [
-        "dual-market-feed"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "BoundedDualFeedRecorderTests.test_recorder_rotates_enforces_quota_and_closes_cleanly",
-        "CtpMailboxAndSubprocessTests.test_latest_slot_mailbox_coalesces_flood_and_caps_contracts",
-        "CtpMailboxAndSubprocessTests.test_resolve_ctp_worker_command_supports_source_and_frozen_exe",
-        "CtpMailboxAndSubprocessTests.test_subprocess_client_ipc_filtering_and_worker_smoke",
-        "DualFeedFaultIsolationAndParityTests.test_epoch_reconnect_and_unsubscribe_invalidate_stale_windows_and_quotes",
-        "DualFeedFaultIsolationAndParityTests.test_faulty_aux_manager_never_breaks_adapter_step_projection_or_owner_close",
-        "DualFeedFaultIsolationAndParityTests.test_hung_ctp_worker_does_not_block_subscribe_or_owner_close",
-        "DualFeedFaultIsolationAndParityTests.test_multi_boot_recorder_enforces_cross_boot_disk_quota",
-        "DualFeedFaultIsolationAndParityTests.test_startup_fault_isolation_and_pre_owner_cleanup",
-        "DualFeedFaultIsolationAndParityTests.test_symmetric_arrival_ctp_before_tq_matches_without_direction_bias",
-        "DualFeedManagerAndComparisonTests.test_p2_matching_quantiles_ambiguity_stale_epoch_and_ipc_schema",
-        "DualFeedManagerAndComparisonTests.test_tq_only_never_starts_aux_or_alters_gates",
-        "DualStreamFakeDataParityTests.test_equidistant_tolerance_tie_is_ambiguous_without_float_timestamp_drift",
-        "DualStreamFakeDataParityTests.test_mixed_lead_lag_asymmetric_loss_and_price_divergence_streaks",
-        "DualStreamFakeDataParityTests.test_oversized_ipc_line_discards_tail_and_worker_crash_auto_reconnects_with_exit_code",
-        "MarketDataNormalizationAndConfigTests.test_clean_decimal_price_filters_ctp_sentinels_and_preserves_precision",
-        "MarketDataNormalizationAndConfigTests.test_config_loading_defaults_and_fail_closed_fallback",
-        "MarketDataNormalizationAndConfigTests.test_normalize_ctp_depth_valid_and_invalid_cases",
-        "MarketDataNormalizationAndConfigTests.test_normalize_utc_z_converts_offsets_and_rejects_naive",
-        "MarketFeedPanelTests.test_panel_renders_tq_only_and_dual_observe_views",
-        "OpenCtpMdDriverOfflineTests.test_ctp_time_to_utc_z_and_trading_day_normalization",
-        "OpenCtpMdDriverOfflineTests.test_openctp_md_driver_spi_lifecycle_resubscribe_reconnect_and_degrade"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_history_cache_sync_consistency": {
-      "tier": "T1",
-      "domains": [
-        "history-cache-sync-consistency"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "OfficialSettlementHistoryV2Tests.test_account_history_refresh_replaces_removed_trades_and_preserves_on_failure",
-        "OfficialSettlementHistoryV2Tests.test_broker_report_uses_one_wal_snapshot_while_writer_commits",
-        "OfficialSettlementHistoryV2Tests.test_contract_id_without_exchange_prefix_is_rejected_and_preserves_cache",
-        "OfficialSettlementHistoryV2Tests.test_duplicate_click_is_rejected_and_full_sync_batches_by_calendar",
-        "OfficialSettlementHistoryV2Tests.test_e2e_runner_persists_missing_evidence_report_json",
-        "OfficialSettlementHistoryV2Tests.test_ended_trading_days_exclude_current_day_and_never_guess_mon_fri",
-        "OfficialSettlementHistoryV2Tests.test_old_trade_cache_upgrades_and_history_table_distinguishes_zero_fee",
-        "OfficialSettlementHistoryV2Tests.test_owner_tick_never_touches_history_writer",
-        "OfficialSettlementHistoryV2Tests.test_range_status_is_partial_when_complete_and_unavailable_are_mixed",
-        "OfficialSettlementHistoryV2Tests.test_readonly_connection_rejects_writes_and_coexists_with_wal_writer",
-        "OfficialSettlementHistoryV2Tests.test_simnow_statement_without_date_is_failed_not_complete_empty",
-        "OfficialSettlementHistoryV2Tests.test_trade_primary_key_allows_cross_exchange_and_direction_offset_coexistence",
-        "OfficialSettlementHistoryV2Tests.test_write_failure_propagates_failed_status_and_recovers_on_retry"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_instrument_rules": {
-      "tier": "T2",
-      "domains": [
-        "instrument-rules"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "InstrumentRulesTests.test_dsv_wrapped_rows_and_distinct_exchange_company_percent_columns",
-        "InstrumentRulesTests.test_live_margin_priority_markup_and_strict_difference",
-        "InstrumentRulesTests.test_malformed_file_and_rows_are_reported",
-        "InstrumentRulesTests.test_qt_pdf_import_previews_then_persists_and_uses_validated_reference"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_invalid_contract_handling": {
-      "tier": "T2",
-      "domains": [
-        "invalid-contract-handling"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "InvalidContractHandlingTests.test_contract_catalog_filters_expired_and_invalid_contracts",
-        "InvalidContractHandlingTests.test_disconnected_workbench_recovers_after_fixing_expired_contract_in_json",
-        "InvalidContractHandlingTests.test_existing_json_config_with_expired_contract_fails_cleanly_with_explicit_diagnostic",
-        "InvalidContractHandlingTests.test_existing_json_config_with_nonexistent_contract_reports_code_without_hanging",
-        "InvalidContractHandlingTests.test_hot_add_expired_or_nonexistent_contract_fast_fails_without_blocking",
-        "InvalidContractHandlingTests.test_running_runtime_restart_failure_clears_pipe_and_allows_immediate_retry",
-        "InvalidContractHandlingTests.test_symbol_editor_rejects_expired_and_invalid_contract_inputs",
-        "InvalidContractHandlingTests.test_workbench_save_parameters_rejects_expired_contract"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_maintenance_policy": {
-      "tier": "T1",
-      "domains": [
-        "runtime",
-        "trading"
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "P1",
+      "requirements": [],
       "profiles": [
         "FullOffline",
         "Runtime",
         "Trading"
       ],
+      "tier": "T1"
+    },
+    "test_market_freshness_recovery": {
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "MaintenancePolicyTests.test_activated_protection_position_blocks_maintenance_and_derives_draining",
-        "MaintenancePolicyTests.test_preview_only_startup_inference_position_allows_maintenance_in_monitoring",
-        "MaintenancePolicyTests.test_running_intent_unsynced_or_fault_blocks_maintenance",
-        "MaintenancePolicyTests.test_uncertain_child_and_detached_conflict_mark_unknown",
-        "MaintenancePolicyTests.test_unresolved_orders_and_convergence_cancels_block_maintenance"
-      ],
-      "case_overrides": {}
-    },
-    "test_market_freshness_recovery": {
-      "tier": "T1",
-      "domains": [
-        "recovery"
-      ],
-      "risk": "UNTRIAGED",
       "profiles": [
         "FullOffline",
         "Trading"
       ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "MarketFreshnessAndRecoveryReplayTests.test_01_ordinary_open_stall_does_not_permanently_stop_target",
-        "MarketFreshnessAndRecoveryReplayTests.test_02_stale_quote_blocks_new_open_across_modes_but_preserves_protective_exit",
-        "MarketFreshnessAndRecoveryReplayTests.test_03_price_jump_during_stall_not_misclassified_as_short_window_velocity",
-        "MarketFreshnessAndRecoveryReplayTests.test_04_first_fresh_quote_after_recovery_sets_new_baseline_and_second_enables_velocity",
-        "MarketFreshnessAndRecoveryReplayTests.test_05_twap_long_stall_recovery_does_not_burst_remaining_slices",
-        "MarketFreshnessAndRecoveryReplayTests.test_06_last_moment_quote_age_at_sdk_dispatch_is_definitely_not_sent_and_recovers",
-        "MarketFreshnessAndRecoveryReplayTests.test_07_recovery_during_auction_does_not_restore_continuous_entry_permission",
-        "MarketFreshnessAndRecoveryReplayTests.test_08_multi_contract_stall_and_recovery_are_isolated",
-        "MarketFreshnessAndRecoveryReplayTests.test_09_velocity_buffer_overflow_marks_incomplete_and_suppresses_aggressive",
-        "MarketFreshnessAndRecoveryReplayTests.test_10_global_feed_health_block_prevents_existing_target_open_but_preserves_exit",
-        "MarketFreshnessAndRecoveryReplayTests.test_11_disconnect_reconnect_resets_adaptive_velocity_baseline",
-        "MarketFreshnessAndRecoveryReplayTests.test_12_asynchronous_feed_recovery_does_not_reuse_pre_stall_adaptive_velocity",
-        "MarketFreshnessAndRecoveryReplayTests.test_13_twap_disconnect_90s_pauses_clock_without_early_slice_release",
-        "MarketFreshnessAndRecoveryReplayTests.test_14_disconnect_partial_fill_order_still_alive_no_duplicate_open",
-        "MarketFreshnessAndRecoveryReplayTests.test_15_disconnect_partial_fill_cancelled_sync_barrier_and_exact_remainder",
-        "MarketFreshnessAndRecoveryReplayTests.test_16_disconnect_trade_report_lags_order_terminal_no_over_open",
-        "MarketFreshnessAndRecoveryReplayTests.test_17_unknown_cancel_disconnect_with_partial_fill_waits_for_convergence",
-        "MarketFreshnessAndRecoveryReplayTests.test_18_order_trade_position_three_way_mismatch_blocks_until_converged",
-        "MarketFreshnessAndRecoveryReplayTests.test_19_unknown_cancel_rejected_while_order_stays_alive_preserves_reservation"
-      ],
-      "case_overrides": {
-        "MarketFreshnessAndRecoveryReplayTests.test_01_ordinary_open_stall_does_not_permanently_stop_target": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_02_stale_quote_blocks_new_open_across_modes_but_preserves_protective_exit": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_03_price_jump_during_stall_not_misclassified_as_short_window_velocity": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_04_first_fresh_quote_after_recovery_sets_new_baseline_and_second_enables_velocity": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_05_twap_long_stall_recovery_does_not_burst_remaining_slices": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_06_last_moment_quote_age_at_sdk_dispatch_is_definitely_not_sent_and_recovers": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_07_recovery_during_auction_does_not_restore_continuous_entry_permission": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_08_multi_contract_stall_and_recovery_are_isolated": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_09_velocity_buffer_overflow_marks_incomplete_and_suppresses_aggressive": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_10_global_feed_health_block_prevents_existing_target_open_but_preserves_exit": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_11_disconnect_reconnect_resets_adaptive_velocity_baseline": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_12_asynchronous_feed_recovery_does_not_reuse_pre_stall_adaptive_velocity": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_13_twap_disconnect_90s_pauses_clock_without_early_slice_release": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_14_disconnect_partial_fill_order_still_alive_no_duplicate_open": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_15_disconnect_partial_fill_cancelled_sync_barrier_and_exact_remainder": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_16_disconnect_trade_report_lags_order_terminal_no_over_open": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_17_unknown_cancel_disconnect_with_partial_fill_waits_for_convergence": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_18_order_trade_position_three_way_mismatch_blocks_until_converged": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "MarketFreshnessAndRecoveryReplayTests.test_19_unknown_cancel_rejected_while_order_stays_alive_preserves_reservation": {
-          "platform": [
-            "Windows"
-          ]
-        }
-      }
+      "tier": "T1"
     },
     "test_market_permissions_and_auction": {
-      "tier": "T1",
-      "domains": [
-        "trading",
-        "runtime",
-        "desktop",
-        "clock"
-      ],
-      "risk": "P1",
-      "profiles": [
-        "FullOffline",
-        "Trading",
-        "Runtime"
-      ],
       "platform": [
         "Windows"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 180,
-      "cases": [
-        "AuctionAndConvergenceRuntimeTests.test_auction_to_open_jump_cancels_external_in_ordering_defers_close_then_flattens_at_210015",
-        "AuctionAndConvergenceRuntimeTests.test_structural_reject_recovers_when_buckets_change_and_transient_never_permanently_locks",
-        "AuctionAndConvergenceRuntimeTests.test_workbench_displays_auction_wait_status_and_remaining_lots",
-        "FakeBrokerAuctionScenarioTests.test_fake_broker_auction_wait_and_recovery_flow",
-        "MarketPermissionsUnitTests.test_calendar_phase_query_preserves_schema_and_identifies_auction_phases",
-        "MarketPermissionsUnitTests.test_layered_permissions_handle_tqsdk_spelling_halt_fallback_and_broker_override",
-        "NativeFactDeadlockAndToleranceTests.test_broker_phase_rejection_backoff_ignores_tick_churn_and_preserves_exit_retry_budget",
-        "NativeFactDeadlockAndToleranceTests.test_controller_tolerates_bounded_ctp_order_timestamp_skew_and_cancelled_to_rejected_transition",
-        "NativeFactDeadlockAndToleranceTests.test_persistent_fact_hold_avoids_crash_loop_refreshes_quotes_and_reconciles",
-        "SdkAdapterAuctionAndPermissionsTests.test_first_minute_2100_allows_convergence_close_while_blocking_ordinary_open_and_unsupported_status_degrades",
-        "SdkAdapterAuctionAndPermissionsTests.test_first_minute_continuous_entry_allowed_when_opening_wait_disabled",
-        "SdkAdapterAuctionAndPermissionsTests.test_presend_and_precancel_market_phase_guard_never_consumes_cancel_budget"
-      ],
-      "case_overrides": {}
-    },
-    "test_marketdata": {
-      "tier": "T1",
-      "domains": [
-        "marketdata"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ReferenceDataTests.test_calendar_identity_cannot_be_replaced_or_activate_running_owner",
-        "ReferenceDataTests.test_calendar_source_gap_and_closed_trading_date_are_rejected",
-        "ReferenceDataTests.test_daily_cache_roundtrip_keeps_exact_dataset_and_creates_no_ledger",
-        "ReferenceDataTests.test_duplicate_daily_import_is_idempotent_and_export_never_overwrites",
-        "ReferenceDataTests.test_expired_future_and_user_reference_remain_explicit",
-        "ReferenceDataTests.test_friday_to_monday_labels_are_explicit_not_weekday_arithmetic",
-        "ReferenceDataTests.test_midnight_inside_night_session_is_not_a_cabinet_day_change",
-        "ReferenceDataTests.test_missing_coverage_never_proves_day_reset",
-        "ReferenceDataTests.test_tampered_history_cannot_be_exported",
-        "ReferenceDataTests.test_valid_reference_keeps_online_source_verification_separate"
-      ],
-      "case_overrides": {}
-    },
-    "test_offset_calculator": {
-      "tier": "T1",
-      "domains": [
-        "offset-calculator"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "OffsetCalculatorTests.test_absent_zero_amplitude_or_zero_ceiling_skips_cap",
-        "OffsetCalculatorTests.test_all_formula_coefficients_and_stops_match_independent_static_dsv_facts",
-        "OffsetCalculatorTests.test_all_six_formula_variants_have_separate_versioned_identity",
-        "OffsetCalculatorTests.test_amplitude_cap_is_bounded_by_configured_open_floor",
-        "OffsetCalculatorTests.test_application_changes_selected_offsets_and_calculator_settings_only",
-        "OffsetCalculatorTests.test_atr20_uses_previous_close_gap_and_arithmetic_mean",
-        "OffsetCalculatorTests.test_bitumen_uses_main_twenty_day_mean_and_038",
-        "OffsetCalculatorTests.test_cap_truncates_final_positive_fraction_after_max_and_min",
-        "OffsetCalculatorTests.test_chinese_coefficient_override_and_zero_follow_dsv_value_fallback",
-        "OffsetCalculatorTests.test_csv_encoding_quoting_size_and_row_count_error",
-        "OffsetCalculatorTests.test_csv_inconsistent_ohlc_negative_nan_and_exponent_rejected_at_line",
-        "OffsetCalculatorTests.test_csv_unknown_duplicate_or_missing_header_whole_batch_refused",
-        "OffsetCalculatorTests.test_duplicate_and_descending_series_date_rejected",
-        "OffsetCalculatorTests.test_exact_ties_even_before_cap_and_profit_uses_unrounded_base",
-        "OffsetCalculatorTests.test_immutable_dataset_cache_does_not_follow_file_rewrites",
-        "OffsetCalculatorTests.test_minrange_preserves_dsv_skipna_short_window_fallback",
-        "OffsetCalculatorTests.test_minrange_uses_smaller_completed_short_and_long_window",
-        "OffsetCalculatorTests.test_missing_main_source_never_uses_contract_series",
-        "OffsetCalculatorTests.test_name_based_bitumen_exception_is_not_guessed_from_contract",
-        "OffsetCalculatorTests.test_negative_or_unknown_ranges_formula_and_dates_refused",
-        "OffsetCalculatorTests.test_repeating_mean_exact_half_does_not_round_through_float",
-        "OffsetCalculatorTests.test_result_export_failure_has_no_partial_file",
-        "OffsetCalculatorTests.test_result_hash_copy_text_and_export_are_precise_and_exclusive",
-        "OffsetCalculatorTests.test_series_bar_capacity_and_missing_file_refused",
-        "OffsetCalculatorTests.test_series_identity_and_future_date_validation_not_silently_skipped",
-        "OffsetCalculatorTests.test_stale_profile_unknown_duplicate_or_unavailable_selected_row_rejected",
-        "OffsetCalculatorTests.test_today_future_excluded_and_never_falls_back_to_incomplete_bars",
-        "OffsetCalculatorTests.test_unfinished_today_cannot_inflate_base",
-        "OffsetCalculatorTests.test_unknown_name_uses_explicit_dsv_035_and_fixed_15_fallback",
-        "OffsetCalculatorTests.test_wilder_mixture_seeds_first_range_and_uses_adjust_false",
-        "OffsetCalculatorTests.test_wilder_one_bar_is_valid_like_dsv_ewm",
-        "OffsetCalculatorTests.test_zero_range_minimum_one_and_floor_above_one_clamps_to_original"
-      ],
-      "case_overrides": {}
-    },
-    "test_offset_cli": {
-      "tier": "T1",
-      "domains": [
-        "offset-cli"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "OffsetCliTests.test_cli_bad_later_csv_row_reports_line_without_echo_and_no_output",
-        "OffsetCliTests.test_cli_bad_range_json_and_missing_file_fail_without_database",
-        "OffsetCliTests.test_cli_export_is_exclusive_and_unavailable_selection_writes_nothing",
-        "OffsetCliTests.test_cli_never_starts_kernel_account_lock_or_qt",
-        "OffsetCliTests.test_cli_range_overrides_and_formula_choices",
-        "OffsetCliTests.test_cli_report_is_preview_only_with_source_hash_and_formula_version",
-        "OffsetCliTests.test_cli_requires_explicit_selection_and_one_output_per_command",
-        "OffsetCliTests.test_cli_saves_selected_business_profile_without_changing_other_symbols"
-      ],
-      "case_overrides": {}
-    },
-    "test_online_kq_probe": {
-      "tier": "T1",
-      "domains": [
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "OnlineProbePolicyTests.test_aggressive_limits_stay_within_daily_limits_and_align_ticks",
-        "OnlineProbePolicyTests.test_cancel_request_or_inconsistent_terminal_does_not_release_close",
-        "OnlineProbePolicyTests.test_close_intent_is_persisted_before_send_and_unknown_send_occupies",
-        "OnlineProbePolicyTests.test_early_or_unowned_or_conflicting_position_never_closes",
-        "OnlineProbePolicyTests.test_exit_fill_only_counted_once_and_no_reopen_or_more_exit",
-        "OnlineProbePolicyTests.test_expired_or_regressing_clock_reference_blocks",
-        "OnlineProbePolicyTests.test_failed_durable_commit_cannot_authorize_send",
-        "OnlineProbePolicyTests.test_fill_not_send_starts_exact_sixty_second_deadline",
-        "OnlineProbePolicyTests.test_invalid_or_regressing_fill_volume_rejected",
-        "OnlineProbePolicyTests.test_missing_trade_consistency_prevents_exit_send",
-        "OnlineProbePolicyTests.test_monotonic_clock_reference_aligns_quote_without_changing_freshness_gate",
-        "OnlineProbePolicyTests.test_no_existing_position_or_active_order_allowed_on_selected_contract",
-        "OnlineProbePolicyTests.test_open_intent_reserved_before_send_and_cannot_be_repeated",
-        "OnlineProbePolicyTests.test_repeated_entry_fill_observation_does_not_extend_deadline",
-        "OnlineProbePolicyTests.test_sqlite_journal_commit_and_hash_chain_are_recoverable",
-        "OnlineProbePolicyTests.test_stale_future_expired_empty_crossed_and_no_volume_quotes_rejected",
-        "OnlineProbePolicyTests.test_verified_zero_fill_terminal_allows_single_remaining_requote"
-      ],
-      "case_overrides": {}
-    },
-    "test_opening_filters_config": {
-      "tier": "T2",
-      "domains": [
-        "opening-filters-config"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "OpeningFiltersConfigTests.test_1a_morning_open_gap_block_enabled_blocks_entry",
-        "OpeningFiltersConfigTests.test_1b_morning_open_gap_block_disabled_allows_entry",
-        "OpeningFiltersConfigTests.test_1c_morning_open_gap_ratio_custom_threshold",
-        "OpeningFiltersConfigTests.test_2a_first_minute_jump_block_enabled_sets_day_stop",
-        "OpeningFiltersConfigTests.test_2b_first_minute_jump_block_disabled_does_not_day_stop",
-        "OpeningFiltersConfigTests.test_2c_first_minute_observation_seconds_custom_window",
-        "OpeningFiltersConfigTests.test_3a_first_minute_hysteresis_enabled_blocks_when_near_line",
-        "OpeningFiltersConfigTests.test_3b_first_minute_hysteresis_disabled_allows_entry_and_clears_lock",
-        "OpeningFiltersConfigTests.test_3c_first_minute_hysteresis_ticks_custom_threshold",
-        "OpeningFiltersConfigTests.test_4a_geometry_filter_enabled_blocks_ordinary_continuation_and_startup_inference",
-        "OpeningFiltersConfigTests.test_4b_geometry_filter_disabled_allows_ordinary_continuation_and_startup_inference",
-        "OpeningFiltersConfigTests.test_5a_near_limit_block_enabled_blocks_when_within_ratio",
-        "OpeningFiltersConfigTests.test_5b_near_limit_block_disabled_and_custom_ratio_allow_entry",
-        "OpeningFiltersConfigTests.test_6a_take_profit_limit_block_enabled_blocks_entry",
-        "OpeningFiltersConfigTests.test_6b_take_profit_limit_block_disabled_allows_entry",
-        "OpeningFiltersConfigTests.test_7_profile_preserves_legacy_hash_and_validates_new_optional_fields",
-        "TradeParametersPanelOpeningFiltersUiTests.test_8_panel_loads_defaults_toggles_each_switch_and_persists_profile",
-        "TradeParametersPanelOpeningFiltersUiTests.test_settings_diff_and_merge_roundtrip_optional_trade_keys"
-      ],
-      "case_overrides": {}
-    },
-    "test_order_execution_invariants": {
-      "tier": "T1",
-      "domains": [
-        "order-execution-invariants"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "OrderExecutionInvariants.test_cancel_coverage_requires_synced_alive_retryable_in_flight_order",
-        "OrderExecutionInvariants.test_external_close_today_reserves_new_and_old_position_buckets_by_proved_order_day",
-        "OrderExecutionInvariants.test_non_crossing_external_close_and_frozen_quantity_share_one_budget",
-        "OrderExecutionInvariants.test_stopped_protective_exit_surfaces_external_order_price_conflict_without_auto_cancel",
-        "OrderExecutionInvariants.test_unidentified_newer_convergence_close_does_not_hide_older_cancellable_close",
-        "SdkExternalOrderTradingDayTests.test_collect_non_strategy_orders_derives_trading_day_from_calendar_and_handles_missing_evidence",
-        "SdkExternalOrderTradingDayTests.test_unconfigured_contract_calendar_missing_then_populated_recovers_trading_day"
-      ],
-      "case_overrides": {}
-    },
-    "test_parameter_editing": {
-      "tier": "T1",
-      "domains": [
-        "parameter-editing"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ParameterEditingTests.test_all_69_trade_fields_and_all_other_sections_roundtrip",
-        "ParameterEditingTests.test_coefficient_and_holiday_json_size_encoding_and_depth_rejected",
-        "ParameterEditingTests.test_coefficient_duplicate_unsafe_key_nonfinite_negative_or_boolean_refused",
-        "ParameterEditingTests.test_complete_edited_profile_exports_and_template_keeps_only_dsv_subset",
-        "ParameterEditingTests.test_disabled_parameters_still_edit_without_enabling_switch",
-        "ParameterEditingTests.test_every_scalar_field_can_be_changed_in_its_own_type",
-        "ParameterEditingTests.test_explicit_booleans_cannot_be_truthy_text_or_integer",
-        "ParameterEditingTests.test_explicit_candidate_empty_removes_preview_field",
-        "ParameterEditingTests.test_form_values_are_fresh_without_mutable_alias",
-        "ParameterEditingTests.test_holiday_addition_and_chinese_coefficient_map_roundtrip",
-        "ParameterEditingTests.test_integer_fraction_overflow_bool_or_missing_refused",
-        "ParameterEditingTests.test_missing_and_unknown_top_or_section_fields_refused",
-        "ParameterEditingTests.test_negative_zero_nonfinite_exponent_blank_and_range_rejected",
-        "ParameterEditingTests.test_precise_decimal_and_trailing_zero_normalization",
-        "ParameterEditingTests.test_symbol_add_remove_empty_list_and_duplicate_batch",
-        "ParameterEditingTests.test_symbol_aliases_candidates_decimal_and_auto_edit",
-        "ParameterEditingTests.test_symbol_invalid_late_row_does_not_return_partial_profile",
-        "ParameterEditingTests.test_symbol_ratio_size_and_unknown_fields_refused",
-        "ParameterEditingTests.test_times_holidays_and_duplicate_dates_validated"
-      ],
-      "case_overrides": {}
-    },
-    "test_parameter_templates": {
-      "tier": "T1",
-      "domains": [
-        "parameter-templates"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ParameterTemplateTests.test_apply_overlay_keeps_current_symbols_protection_and_non_template_fields",
-        "ParameterTemplateTests.test_corrupt_and_oversize_journal_not_treated_as_empty",
-        "ParameterTemplateTests.test_delete_keeps_prior_values_and_can_recreate_same_name",
-        "ParameterTemplateTests.test_disabled_switches_and_precise_large_decimal_survive_restart",
-        "ParameterTemplateTests.test_hash_chain_and_unsupported_record_fields_are_checked",
-        "ParameterTemplateTests.test_invalid_profile_does_not_create_store",
-        "ParameterTemplateTests.test_literal_unicode_and_punctuation_names_are_keys_not_paths",
-        "ParameterTemplateTests.test_missing_apply_overwrite_or_delete_refused",
-        "ParameterTemplateTests.test_names_cannot_be_empty_paths_controls_or_ambiguous_unicode",
-        "ParameterTemplateTests.test_overwrite_is_explicit_and_preserves_immutable_history",
-        "ParameterTemplateTests.test_publication_failure_keeps_previous_revision_and_cleans_temporary",
-        "ParameterTemplateTests.test_read_empty_neither_creates_directory_nor_kernel",
-        "ParameterTemplateTests.test_returned_snapshot_has_no_mutable_alias",
-        "ParameterTemplateTests.test_revision_bool_negative_overflow_and_noninteger_refused",
-        "ParameterTemplateTests.test_revision_gap_prevents_load_and_write",
-        "ParameterTemplateTests.test_save_only_exact_dsv_33_trade_keys_never_symbols_or_authority",
-        "ParameterTemplateTests.test_saved_keys_and_alias_data_match_independent_static_dsv_evidence",
-        "ParameterTemplateTests.test_stale_save_overwrite_and_delete_leave_all_files_unchanged",
-        "ParameterTemplateTests.test_store_file_and_io_failure_have_specific_error",
-        "ParameterTemplateTests.test_template_count_cap_before_publication",
-        "ParameterTemplateTests.test_template_trade_keys_and_values_are_revalidated",
-        "ParameterTemplateTests.test_two_concurrent_writers_claim_one_revision",
-        "ParameterTemplateTests.test_unpublished_temporary_is_ignored_and_retry_can_succeed"
-      ],
-      "case_overrides": {}
-    },
-    "test_parameter_tools_desktop": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "ParameterToolsDesktopTests.test_bad_numeric_amplitude_keeps_cache_but_disables_result",
-        "ParameterToolsDesktopTests.test_batch_edits_two_selected_rows_and_keeps_other_rows",
-        "ParameterToolsDesktopTests.test_cached_recalculation_ignores_source_file_rewrite_until_reload",
-        "ParameterToolsDesktopTests.test_calculator_cancel_load_and_export_dialogs_write_nothing",
-        "ParameterToolsDesktopTests.test_calculator_coefficient_edit_invalidates_and_preserves_original_parent_hash",
-        "ParameterToolsDesktopTests.test_calculator_manual_amplitude_recalculates_with_dsv_floor",
-        "ParameterToolsDesktopTests.test_calculator_needs_loaded_data_explicit_date_and_successful_selection",
-        "ParameterToolsDesktopTests.test_calculator_shows_current_computed_and_missing_source_rows",
-        "ParameterToolsDesktopTests.test_cancel_calculator_never_changes_parent_preview",
-        "ParameterToolsDesktopTests.test_changed_formula_ratios_date_or_amplitude_invalidates_old_result",
-        "ParameterToolsDesktopTests.test_copy_and_exclusive_report_export_do_not_apply_offsets",
-        "ParameterToolsDesktopTests.test_editor_add_and_remove_row_then_validate",
-        "ParameterToolsDesktopTests.test_editor_bad_late_symbol_focuses_row_without_partial_accept",
-        "ParameterToolsDesktopTests.test_editor_batch_is_atomic_and_requires_selection",
-        "ParameterToolsDesktopTests.test_editor_cancel_discards_all_edits",
-        "ParameterToolsDesktopTests.test_editor_contains_every_non_symbol_field_and_nine_symbol_columns",
-        "ParameterToolsDesktopTests.test_editor_invalid_apply_retains_form_without_parent_mutation_or_raw_echo",
-        "ParameterToolsDesktopTests.test_editor_search_hides_only_form_rows_and_does_not_omit_values",
-        "ParameterToolsDesktopTests.test_editor_typed_controls_edit_trade_schedule_coefficients_and_symbols",
-        "ParameterToolsDesktopTests.test_invalid_coefficient_edit_keeps_old_input_and_calculation",
-        "ParameterToolsDesktopTests.test_main_calculator_button_routes_result_without_owner_or_ipc",
-        "ParameterToolsDesktopTests.test_main_editor_button_routes_accepted_result_and_cancel_keeps_previous",
-        "ParameterToolsDesktopTests.test_main_rejects_stale_editor_or_calculator_result",
-        "ParameterToolsDesktopTests.test_section_titles_survive_formula_and_price_mode_choices",
-        "ParameterToolsDesktopTests.test_valid_new_file_invalidates_old_selection_and_result",
-        "ParameterToolsDesktopTests.test_workbench_embedded_calculator_applies_to_current_preview"
-      ],
-      "case_overrides": {}
-    },
-    "test_runtime_attach_and_config_recovery": {
-      "tier": "T2",
-      "domains": [
-        "recovery",
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime",
-        "Trading"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "RuntimeAttachClassificationTests.test_attach_exact_rejects_different_running_account",
-        "RuntimeAttachClassificationTests.test_confirmed_no_runtime_requires_valid_config_before_launch",
-        "RuntimeAttachClassificationTests.test_existing_runtime_attaches_even_when_all_local_startup_configs_corrupted",
-        "RuntimeAttachClassificationTests.test_runtime_unconfirmed_lock_held_waits_without_launching_second_owner",
-        "RuntimeAttachClassificationTests.test_runtime_unconfirmed_lock_probe_failure_fails_closed_without_launch",
-        "ViewConfigRepairAndReattachQtTests.test_attached_runtime_keeps_active_profile_authoritative_while_repairing_overrides",
-        "ViewConfigRepairAndReattachQtTests.test_corrupt_defaults_file_distinguished_and_disables_override_repair_buttons",
-        "ViewConfigRepairAndReattachQtTests.test_disconnected_config_repair_offers_reattach_and_attach_button_works",
-        "ViewConfigRepairAndReattachQtTests.test_home_attention_parameters_target_routes_to_corrupt_banner_or_symbols",
-        "ViewConfigRepairAndReattachQtTests.test_owner_exited_enables_same_account_reattach_and_banner_restart",
-        "ViewConfigRepairAndReattachQtTests.test_startup_failure_binds_runtime_log_context_and_guards_f5",
-        "ViewConfigRepairAndReattachQtTests.test_startup_failure_loads_disk_profile_instead_of_preview_defaults"
-      ],
-      "case_overrides": {}
-    },
-    "test_runtime_client_foundation": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "CommandSafetyGateTests.test_duplicate_user_intent_is_blocked_without_a_second_command",
-        "CommandSafetyGateTests.test_nonterminal_receipt_remains_pending",
-        "CommandSafetyGateTests.test_only_explicit_terminal_receipt_removes_process_pending",
-        "CommandSafetyGateTests.test_receipt_query_transport_failures_keep_original_command_unknown",
-        "CommandSafetyGateTests.test_unknown_command_survives_owner_boot_change_but_not_client_restart",
-        "CoordinatorShutdownGateTests.test_close_cancels_blocked_history_query",
-        "CoordinatorShutdownGateTests.test_close_cancels_blocked_subscription_and_command_before_returning",
-        "CoordinatorShutdownGateTests.test_close_does_not_send_requests_queued_behind_blocked_command",
-        "NativeCancellationGateTests.test_client_close_interrupts_an_active_native_pipe_receive"
-      ],
-      "case_overrides": {
-        "NativeCancellationGateTests.test_client_close_interrupts_an_active_native_pipe_receive": {
-          "platform": [
-            "Windows"
-          ]
-        }
-      }
-    },
-    "test_runtime_consolidation_and_history_sync": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "Stage1LifecycleAndUpdaterTests.test_clock_activity_acl_excludes_authenticated_users",
-        "Stage1LifecycleAndUpdaterTests.test_instance_registration_persists_process_identity_and_phase",
-        "Stage1LifecycleAndUpdaterTests.test_launch_managed_releases_launcher_lock_before_process_wait",
-        "Stage1LifecycleAndUpdaterTests.test_runtime_owner_exists_uses_registry_and_never_acquires_runtime_lock",
-        "Stage2PositionSnapshotTests.test_normalize_position_entry_validates_buckets_and_freezes",
-        "Stage3NamedPipeLifecycleTests.test_listener_close_interrupts_accept_and_connection_close_drains_recv",
-        "Stage4InferredCalendarAndPermissionTests.test_explicit_broker_trading_day_parsing",
-        "Stage4InferredCalendarAndPermissionTests.test_inferred_calendar_allows_live_session_phase_but_blocks_native_day_proof",
-        "Stage5AuthorityAndAsyncHotAddTests.test_journal_allows_monotonic_runtime_receipt_progress_and_blocks_terminal_overwrite",
-        "Stage5AuthorityAndAsyncHotAddTests.test_single_config_revision_authority_and_domain_command_receipt_fallback",
-        "Stage6HistorySyncAndCredentialTests.test_compute_recent_trading_days_strictly_uses_calendar_not_natural_days",
-        "Stage6HistorySyncAndCredentialTests.test_plaintext_and_windows_credential_providers_mask_repr",
-        "Stage6HistorySyncAndCredentialTests.test_single_writer_history_sync_worker_isolation_and_passive_order_dedup",
-        "Stage6HistorySyncAndCredentialTests.test_unavailable_source_marks_unavail_honestly"
-      ],
-      "case_overrides": {
-        "Stage3NamedPipeLifecycleTests.test_listener_close_interrupts_accept_and_connection_close_drains_recv": {
-          "platform": [
-            "Windows"
-          ]
-        }
-      }
-    },
-    "test_runtime_control_config": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "RuntimeControlConfigTests.test_retired_control_and_operator_files_are_ignored_unchanged",
-        "RuntimeControlConfigTests.test_retired_files_cannot_replace_current_runtime_configuration"
-      ],
-      "case_overrides": {}
-    },
-    "test_runtime_fault_isolation": {
-      "tier": "T2",
-      "domains": [
-        "runtime",
-        "desktop"
-      ],
-      "risk": "P1",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "DsvFactAndRecoveryTests.test_adjusted_insert_time_within_60s_skew_accepts_subsequent_trade_and_preserves_bounds",
-        "DsvFactAndRecoveryTests.test_gt_60s_order_skew_and_pre_order_trade_still_fail_closed",
-        "DsvFactAndRecoveryTests.test_post_rollback_close_fill_reconciles_without_duplicate_close_or_reopen",
-        "DsvFactAndRecoveryTests.test_undercovered_position_without_fill_forbids_forged_reconcile",
-        "RuntimeWriteIsolationTests.test_diagnostics_write_failure_records_sink_first_and_even_sink_failure_is_isolated",
-        "RuntimeWriteIsolationTests.test_publish_runtime_file_bytes_error_code_and_cleanup_safety",
-        "RuntimeWriteIsolationTests.test_reporter_collects_both_startup_and_runtime_failure_records",
-        "RuntimeWriteIsolationTests.test_status_write_failure_does_not_exit_or_alter_authority_and_flushes_later",
-        "WorkbenchLifecycleIsolationTests.test_describe_owner_risk_does_not_infer_actual_positions_or_safe_flat_from_target",
-        "WorkbenchLifecycleIsolationTests.test_executor_log_surfaces_diagnostic_detail_and_runtime_failure",
-        "WorkbenchLifecycleIsolationTests.test_subscription_worker_detects_owner_crash_stops_dead_pipe_and_discovers_replacement",
-        "WorkbenchLifecycleIsolationTests.test_subscription_worker_ignores_mismatched_boot_id_crash_file_and_reports_unresponsive",
-        "WorkbenchLifecycleIsolationTests.test_workbench_clears_stale_broker_recovery_and_notifies_once_on_owner_crash"
-      ],
-      "case_overrides": {
-        "DsvFactAndRecoveryTests.test_adjusted_insert_time_within_60s_skew_accepts_subsequent_trade_and_preserves_bounds": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvFactAndRecoveryTests.test_gt_60s_order_skew_and_pre_order_trade_still_fail_closed": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvFactAndRecoveryTests.test_post_rollback_close_fill_reconciles_without_duplicate_close_or_reopen": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "DsvFactAndRecoveryTests.test_undercovered_position_without_fill_forbids_forged_reconcile": {
-          "platform": [
-            "Windows"
-          ]
-        }
-      }
-    },
-    "test_runtime_market_continuity": {
-      "tier": "T2",
-      "domains": [
-        "runtime",
-        "trading"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "MarketHealthClassificationTests.test_quiet_symbol_is_isolated_while_all_active_silence_blocks_feed",
-        "MarketHealthClassificationTests.test_zero_max_quote_age_flags_disabled_but_keeps_feed_health_gate",
-        "OwnerProjectionOffloadAndIdleSkipTests.test_control_server_skips_stream_projection_without_subscribers",
-        "OwnerProjectionOffloadAndIdleSkipTests.test_idle_round_skip_respects_open_positions_orders_timers_and_1s_cadence",
-        "OwnerProjectionOffloadAndIdleSkipTests.test_minute_chart_raw_snapshot_detects_mid_window_bar_correction",
-        "OwnerProjectionOffloadAndIdleSkipTests.test_prepare_workbench_publication_defers_projection_and_formats_bars_in_background",
-        "StaleSnapshotRecheckTests.test_recheck_operations_remain_allowed_when_stale_or_synchronizing",
-        "StaleSnapshotRecheckTests.test_snapshot_age_tiers_and_symbol_quote_labels",
-        "TargetMarketDiagnosticsTests.test_diagnostics_drops_when_queue_full_without_raising",
-        "TargetMarketDiagnosticsTests.test_diagnostics_emits_summary_and_anomaly_jsonl",
-        "TqSdkUpgradeHookRegressionTests.test_pinned_sdk_version_and_wait_timeout_hook_match_installed_tqsdk",
-        "TqSdkUpgradeHookRegressionTests.test_pre_queue_send_and_cancel_refusal_hooks_match_real_tqsdk_frames"
-      ],
-      "case_overrides": {}
-    },
-    "test_runtime_operator": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "RuntimeOperatorContractTests.test_local_workbench_wire_has_no_operator_or_token",
-        "RuntimeOperatorContractTests.test_new_workbench_process_reattaches_and_concurrent_commands_do_not_head_of_line_block",
-        "RuntimeOperatorContractTests.test_query_workbench_receipt_tx1_fallback_enforces_whitelist",
-        "RuntimeOperatorContractTests.test_retired_operator_wire_is_rejected",
-        "RuntimeOperatorContractTests.test_scheduler_capability_is_rejected_on_owner_directly",
-        "RuntimeOperatorContractTests.test_trusted_client_guard_enforces_pid_fails_closed_and_detects_reuse",
-        "RuntimeOperatorContractTests.test_workbench_capabilities_are_a_closed_manual_set"
-      ],
-      "case_overrides": {}
-    },
-    "test_runtime_shutdown": {
-      "tier": "T1",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "P1",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "RuntimeShutdownProofTests.test_aborted_projection_returns_immediately_without_waiting_full_timeout",
-        "RuntimeShutdownProofTests.test_allows_when_no_runtime_is_active",
-        "RuntimeShutdownProofTests.test_rejects_when_process_exits_without_completion_proof",
-        "RuntimeShutdownProofTests.test_rejects_when_submit_fails_even_if_process_dies",
-        "RuntimeShutdownProofTests.test_runtime_failure_file_aborts_wait_immediately",
-        "RuntimeShutdownProofTests.test_succeeds_only_with_matching_completed_proof_after_exit",
-        "RuntimeShutdownProofTests.test_valid_completion_proof_requires_matching_identity_and_completed_state"
-      ],
-      "case_overrides": {}
-    },
-    "test_runtime_workbench": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "RuntimeWorkbenchTests.test_adding_silver_while_live_submits_hot_add_and_focuses_monitor",
-        "RuntimeWorkbenchTests.test_catalog_cache_is_saved_on_success_and_used_when_live_read_fails",
-        "RuntimeWorkbenchTests.test_catalog_load_does_not_queue_behind_another_catalog_read",
-        "RuntimeWorkbenchTests.test_catalog_load_queues_behind_inflight_read_instead_of_failing_with_busy",
-        "RuntimeWorkbenchTests.test_command_bus_rejection_is_shown_without_a_receipt_identity",
-        "RuntimeWorkbenchTests.test_frozen_runtime_account_display_is_used_by_header_and_picker",
-        "RuntimeWorkbenchTests.test_home_attention_preserves_command_issue_when_view_is_none",
-        "RuntimeWorkbenchTests.test_home_attention_shows_generic_recovery_fallback_while_honoring_capability_gate",
-        "RuntimeWorkbenchTests.test_hot_add_rejection_offers_next_boot_overrides_without_interrupting_runtime",
-        "RuntimeWorkbenchTests.test_new_workbench_process_starts_without_legacy_pending_state",
-        "RuntimeWorkbenchTests.test_prepare_update_restart_enforces_maintenance_stop",
-        "RuntimeWorkbenchTests.test_removing_contract_with_silver_while_armed_persists_next_boot_overrides_without_interrupting_runtime",
-        "RuntimeWorkbenchTests.test_replacing_contract_while_disarmed_saves_overrides_and_restarts_runtime_to_monitor",
-        "RuntimeWorkbenchTests.test_runtime_catalog_load_uses_portable_store_when_legacy_store_is_absent",
-        "RuntimeWorkbenchTests.test_runtime_view_syncs_effective_profile_without_overwriting_unsaved_draft",
-        "RuntimeWorkbenchTests.test_submit_delegates_the_current_intent_to_command_bus",
-        "RuntimeWorkbenchTests.test_submit_without_a_current_view_does_not_reach_command_bus",
-        "RuntimeWorkbenchTests.test_switch_runtime_account_aborts_when_maintenance_stop_fails",
-        "RuntimeWorkbenchTests.test_switch_runtime_account_verifies_maintenance_and_boots_monitor_only",
-        "RuntimeWorkbenchTests.test_symbol_editor_apply_exception_clears_hang_dialog_context",
-        "RuntimeWorkbenchTests.test_workbench_renders_config_recovery_notice_and_running_fault_intent"
-      ],
-      "case_overrides": {}
-    },
-    "test_sdk_adapter_market_channel": {
-      "tier": "T1",
-      "domains": [
-        "sdk-adapter-market-channel"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "DsvSdkAdapterMarketChannelTests.test_cross_session_silver_night_active_while_palm_closed",
-        "DsvSdkAdapterMarketChannelTests.test_delayed_quote_reports_exact_source_age_ns",
-        "DsvSdkAdapterMarketChannelTests.test_frozen_quote_accumulates_silence_ns_without_refreshing_distinct_time",
-        "DsvSdkAdapterMarketChannelTests.test_limit_locked_nan_book_converts_to_none_and_triggers_deferred_limit_locked",
-        "DsvSdkAdapterMarketChannelTests.test_malformed_quote_timestamp_fails_closed",
-        "DsvSdkAdapterMarketChannelTests.test_market_channel_one_sided_fault_penetrates_real_sdk_adapter",
-        "DsvSdkAdapterMarketChannelTests.test_out_of_order_time_regression_flagged_as_source_anomaly"
-      ],
-      "case_overrides": {}
-    },
-    "test_self_recovery_ui_closure": {
-      "tier": "T2",
-      "domains": [
-        "recovery"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Trading"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "SelfRecoveryUiClosureTests.test_disconnected_view_shows_reconnect_banner_not_none",
-        "SelfRecoveryUiClosureTests.test_isolated_unknown_order_banner_enables_home_reconcile_button",
-        "SelfRecoveryUiClosureTests.test_standalone_broker_reconnect_triggers_reconcile_when_connected_and_explains_when_disconnected",
-        "SelfRecoveryUiClosureTests.test_standalone_clock_fault_banner_uses_standalone_copy_and_enables_reconcile"
-      ],
-      "case_overrides": {}
-    },
-    "test_settings_desktop": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "SettingsDesktopTests.test_baseline_preserves_disabled_guard_values_zero_and_silver_diagnostic",
-        "SettingsDesktopTests.test_import_file_failure_and_invalid_source_leave_previous_view",
-        "SettingsDesktopTests.test_import_is_only_preview_and_tracks_switch_and_numeric_differences",
-        "SettingsDesktopTests.test_invalid_import_retains_previous_preview_without_echoing_input",
-        "SettingsDesktopTests.test_own_export_reimport_preserves_disabled_schedule_and_rollover_candidate",
-        "SettingsDesktopTests.test_raw_dsv_import_export_discards_credentials_and_does_not_overwrite_source"
-      ],
-      "case_overrides": {}
-    },
-    "test_standalone_attribution_and_cross_day": {
-      "tier": "T1",
-      "domains": [
-        "standalone-attribution-and-cross-day"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ManualOriginNonBlockingTests.test_corrupt_db_and_path_error_never_block_strategy",
-        "ManualOriginNonBlockingTests.test_exact_id_current_day_cleanup_and_corrupt_non_blocking",
-        "ManualOriginNonBlockingTests.test_load_once_per_day_never_flips_attribution_mid_boot",
-        "ManualOriginNonBlockingTests.test_locked_sqlite_never_blocks_send_and_emits_degraded_diagnostic",
-        "StandaloneCrossDayAndNotStartedTests.test_cross_day_rollover_resets_to_not_started_and_emits_zero_auto_actions",
-        "StandaloneCrossDayAndNotStartedTests.test_limit_locked_shfe_bucket_guard_and_night_midnight_no_false_roll"
-      ],
-      "case_overrides": {}
-    },
-    "test_standalone_report": {
-      "tier": "T2",
-      "domains": [
-        "account",
-        "runtime"
-      ],
-      "risk": "P2",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "StandaloneReportMathAndCoverageTests.test_cashflow_adjusted_pnl_and_return_rate_handling",
-        "StandaloneReportMathAndCoverageTests.test_daily_excel_export_merges_live_session_trades_and_orders_before_settlement",
-        "StandaloneReportMathAndCoverageTests.test_load_standalone_report_from_cache_populates_missing_days",
-        "StandaloneReportMathAndCoverageTests.test_period_return_pct_uses_first_day_pre_balance_anchor",
-        "StandaloneReportsWindowCacheTests.test_window_caches_full_report_across_filter_changes"
-      ],
-      "case_overrides": {}
-    },
-    "test_standalone_subtraction_contracts": {
-      "tier": "T1",
-      "domains": [
-        "standalone-subtraction-contracts"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "StandaloneSubtractionContractsTests.test_entry_point_top_up_after_pre_start_manual_reduce_only_at_valid_entry_point",
-        "StandaloneSubtractionContractsTests.test_inconsistent_internal_ledger_allows_view_manual_close_and_strategy_auto_close",
-        "StandaloneSubtractionContractsTests.test_local_ttl_expiry_never_forges_unsent_and_late_open_trade_recovers_after_settle",
-        "StandaloneSubtractionContractsTests.test_manual_inventory_normal_protection_close_degrade_and_force_close",
-        "StandaloneSubtractionContractsTests.test_no_ntp_quote_leads_local_utc_keeps_quote_valid_and_usable",
-        "StandaloneSubtractionContractsTests.test_not_started_manual_partial_close_never_activates_auto_protection_and_start_resumes",
-        "StandaloneSubtractionContractsTests.test_open_only_broker_phase_rejection_never_closes_can_close_or_can_cancel",
-        "StandaloneSubtractionContractsTests.test_overnight_residual_shfe_split_and_manual_attribution_rules",
-        "StandaloneSubtractionContractsTests.test_pending_manual_close_never_double_deducts_strategy_or_convergence_budget",
-        "StandaloneSubtractionContractsTests.test_reduce_lifecycle_manual_isolation_and_broker_zero_retirement",
-        "StandaloneSubtractionContractsTests.test_reduce_lifecycle_shfe_manual_deducted_only_from_today_and_settle_guards",
-        "StandaloneSubtractionContractsTests.test_reduce_ttl_expiry_holds_8s_when_manual_same_side_lots_exist",
-        "StandaloneSubtractionContractsTests.test_runner_preview_external_stats_uses_per_contract_position_known",
-        "StandaloneSubtractionContractsTests.test_unallocated_reduce_buckets_greater_than_owned_never_fabricates_fills",
-        "StandaloneSubtractionContractsTests.test_unallocated_reduce_buckets_less_than_owned_updates_by_real_fill_and_resumes_close",
-        "StandaloneSubtractionContractsTests.test_unallocated_reduce_duplicate_late_trade_deduplicated",
-        "StandaloneSubtractionContractsTests.test_unallocated_reduce_fill_preserves_real_facts_and_routes_from_broker_snapshot",
-        "StandaloneSubtractionContractsTests.test_unallocated_reduce_fill_projects_once_and_never_raises_ownership_on_snapshot_or_close",
-        "StandaloneSubtractionContractsTests.test_unallocated_reduce_offset_mismatch_preserves_native_fact_without_rewriting",
-        "StandaloneSubtractionContractsTests.test_unallocated_reduce_over_owned_qty_never_goes_negative_or_allocates_excess",
-        "StandaloneSubtractionContractsTests.test_unallocated_reduce_position_buckets_error_preserves_real_fill_and_resumes_close",
-        "StandaloneSubtractionContractsTests.test_unproved_same_side_inventory_adopts_and_tops_up_at_entry_point_without_flattening",
-        "StandaloneSubtractionContractsTests.test_workbench_log_classifies_reduce_allocation_unaligned_as_warning_not_block"
-      ],
-      "case_overrides": {}
-    },
-    "test_startup_environment": {
-      "tier": "T2",
-      "domains": [
-        "startup-environment"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "StartupEnvironmentTests.test_bundled_runtime_keeps_sibling_cli_protocol",
-        "StartupEnvironmentTests.test_existing_output_or_log_never_restarts_previous_bootstrap",
-        "StartupEnvironmentTests.test_failed_or_timed_out_probe_exposes_no_subprocess_details_and_never_launches",
-        "StartupEnvironmentTests.test_invalid_pid_cannot_issue_process_queries",
-        "StartupEnvironmentTests.test_launch_uses_only_request_reference_and_leaves_output_creation_to_bootstrap",
-        "StartupEnvironmentTests.test_missing_process_is_distinct_from_access_denied_or_failed_query",
-        "StartupEnvironmentTests.test_missing_source_sdk_refuses_instead_of_using_stale_or_core_python",
-        "StartupEnvironmentTests.test_probe_exercises_same_source_runner_and_checks_resolved_package_identity",
-        "StartupEnvironmentTests.test_process_state_reads_only_and_closes_handle_for_live_or_exited_process",
-        "StartupEnvironmentTests.test_source_resolves_sdk_and_current_source_runner_without_spawning"
-      ],
-      "case_overrides": {}
-    },
-    "test_startup_inference": {
-      "tier": "T1",
-      "domains": [
-        "trading",
-        "runtime"
-      ],
-      "risk": "P1",
       "profiles": [
         "FullOffline",
         "Trading",
         "Runtime"
       ],
+      "tier": "T1"
+    },
+    "test_marketdata": {
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
       "requirements": [],
-      "timeout_seconds": 60,
-      "cases": [
-        "StartupInferencePlanBTests.test_confirmed_other_day_trade_excluded_without_unconfirmed_flag_or_day_stop",
-        "StartupInferencePlanBTests.test_empty_windows_without_calendar_fails_closed_and_calendar_resolves_monday_night",
-        "StartupInferencePlanBTests.test_filters_prior_day_bars_and_preserves_cross_midnight_night_session",
-        "StartupInferencePlanBTests.test_flat_account_reconstructs_day_stop_from_today_trades",
-        "StartupInferencePlanBTests.test_inconsistent_position_buckets_stay_evidence_pending",
-        "StartupInferencePlanBTests.test_malformed_trading_day_fails_closed_to_unconfirmed",
-        "StartupInferencePlanBTests.test_mixed_overnight_and_proved_today_position_retains_today_only",
-        "StartupInferencePlanBTests.test_overnight_historical_position_on_force_close_contract_returns_zero",
-        "StartupInferencePlanBTests.test_prior_day_residual_not_blocked_by_missing_or_truncated_kline_or_force_close",
-        "StartupInferencePlanBTests.test_proved_entry_that_already_hit_stop_loss_returns_zero",
-        "StartupInferencePlanBTests.test_proved_half_close_stage_narrows_target",
-        "StartupInferencePlanBTests.test_proved_long_entry_and_partial_excess_flattening",
-        "StartupInferencePlanBTests.test_repriced_child_orders_count_as_one_target_and_daily_limit_does_not_flatten_proved_position",
-        "StartupInferencePlanBTests.test_sdk_adapter_collect_startup_facts_classifies_zero_today_and_prior_day_timestamps",
-        "StartupInferencePlanBTests.test_startup_metadata_coverage_from_utc_includes_pre_open_auction_window",
-        "StartupInferencePlanBTests.test_today_open_volume_uses_unified_attribution_and_skips_prior_day",
-        "StartupInferencePlanBTests.test_unconfirmed_timeless_trade_alone_yields_evidence_pending_instead_of_unproved_flatten",
-        "StartupInferencePlanBTests.test_unconfirmed_timeless_trade_yields_evidence_pending_without_polluting_day_stop",
-        "StartupInferencePlanBTests.test_unified_attribution_boundaries_auction_exact_close_and_out_of_coverage_prior_day",
-        "StartupInferencePlanBTests.test_unproved_no_today_fill_returns_zero",
-        "StartupInferencePlanBTests.test_unproved_signal_mismatch_returns_zero"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
-    "test_startup_metadata": {
-      "tier": "T2",
-      "domains": [
-        "startup-metadata"
+    "test_offset_calculator": {
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "UNTRIAGED",
+      "requirements": [],
+      "profiles": [
+        "FullOffline"
+      ],
+      "tier": "T1"
+    },
+    "test_offset_cli": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline"
+      ],
+      "tier": "T1"
+    },
+    "test_online_kq_probe": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline",
+        "Trading"
+      ],
+      "tier": "T1"
+    },
+    "test_opening_filters_config": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [
+        "PySide6"
+      ],
+      "profiles": [
+        "FullOffline"
+      ],
+      "tier": "T2"
+    },
+    "test_order_execution_invariants": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline"
+      ],
+      "tier": "T1"
+    },
+    "test_parameter_editing": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline"
+      ],
+      "tier": "T1"
+    },
+    "test_parameter_templates": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline"
+      ],
+      "tier": "T1"
+    },
+    "test_parameter_tools_desktop": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [
+        "PySide6"
+      ],
       "profiles": [
         "FullOffline",
         "Runtime"
       ],
+      "tier": "T2"
+    },
+    "test_runtime_attach_and_config_recovery": {
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "StartupMetadataTests.test_catalog_queries_futures_and_closes_on_success_and_failure",
-        "StartupMetadataTests.test_changed_selection_refuses_before_reading_credentials_or_opening_sdk",
-        "StartupMetadataTests.test_elapsed_budget_closes_reader_and_does_not_return_partial_calendar",
-        "StartupMetadataTests.test_evening_selects_next_trading_day_and_covers_wait_before_night",
-        "StartupMetadataTests.test_market_offset_inputs_use_only_completed_daily_bars_and_same_session_range",
-        "StartupMetadataTests.test_midnight_and_friday_night_preserve_exact_next_trading_day",
-        "StartupMetadataTests.test_no_night_contract_has_only_confirmed_day_periods",
-        "StartupMetadataTests.test_quote_reference_uses_selected_and_main_quotes_and_closes",
-        "StartupMetadataTests.test_read_metadata_rejects_mismatched_exchange_and_uses_now_for_contract_parsing",
-        "StartupMetadataTests.test_reader_closes_on_bad_quote_and_sanitizes_sdk_failure",
-        "StartupMetadataTests.test_reader_uses_only_market_auth_and_closes_before_return",
-        "StartupMetadataTests.test_real_factory_shape_uses_local_account_and_disables_order_methods",
-        "StartupMetadataTests.test_unclosed_metadata_session_prevents_execution_handoff",
-        "StartupMetadataTests.test_weekday_holiday_gap_does_not_fabricate_prior_night"
+      "requirements": [
+        "PySide6"
       ],
-      "case_overrides": {}
+      "profiles": [
+        "FullOffline",
+        "Runtime",
+        "Trading"
+      ],
+      "tier": "T2"
+    },
+    "test_runtime_client_foundation": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [
+        "PySide6"
+      ],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
+    },
+    "test_runtime_consolidation_and_history_sync": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
+    },
+    "test_runtime_control_config": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
+    },
+    "test_runtime_fault_isolation": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [
+        "PySide6"
+      ],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
+    },
+    "test_runtime_market_continuity": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [
+        "PySide6"
+      ],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
+    },
+    "test_runtime_operator": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
+    },
+    "test_runtime_shutdown": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T1"
+    },
+    "test_runtime_workbench": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [
+        "PySide6"
+      ],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
+    },
+    "test_sdk_adapter_market_channel": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline"
+      ],
+      "tier": "T1"
+    },
+    "test_self_recovery_ui_closure": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [
+        "PySide6"
+      ],
+      "profiles": [
+        "FullOffline",
+        "Trading"
+      ],
+      "tier": "T2"
+    },
+    "test_settings_desktop": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [
+        "PySide6"
+      ],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
+    },
+    "test_standalone_attribution_and_cross_day": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline"
+      ],
+      "tier": "T1"
+    },
+    "test_standalone_report": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [
+        "PySide6"
+      ],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
+    },
+    "test_standalone_subtraction_contracts": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline"
+      ],
+      "tier": "T1"
+    },
+    "test_startup_environment": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
+    },
+    "test_startup_inference": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline",
+        "Trading",
+        "Runtime"
+      ],
+      "tier": "T1"
+    },
+    "test_startup_metadata": {
+      "platform": [
+        "Windows",
+        "Linux"
+      ],
+      "requirements": [],
+      "profiles": [
+        "FullOffline",
+        "Runtime"
+      ],
+      "tier": "T2"
     },
     "test_stdio_safety": {
-      "tier": "T1",
-      "domains": [
-        "stdio-safety"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "BrokenStderrProcessTests.test_control_without_guard_fails_on_dead_stderr",
-        "BrokenStderrProcessTests.test_guard_lets_the_process_continue_after_stderr_dies",
-        "InstallResilientStdioTests.test_install_is_idempotent_and_does_not_double_wrap",
-        "InstallResilientStdioTests.test_missing_streams_become_null_streams_and_printing_does_not_raise",
-        "ResilientStreamTests.test_dead_stream_flush_failure_is_recorded",
-        "ResilientStreamTests.test_dead_stream_write_and_flush_are_dropped_and_recorded_once",
-        "ResilientStreamTests.test_live_stream_passes_through",
-        "ResilientStreamTests.test_unknown_attributes_delegate_to_wrapped_stream"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_symbol_csv": {
-      "tier": "T1",
-      "domains": [
-        "symbol-csv"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "SymbolCsvTests.test_all_144_static_dsv_aliases_resolve_without_fuzzy_matching",
-        "SymbolCsvTests.test_baseline_csv_roundtrip_includes_candidate_zero_and_dormant_values",
-        "SymbolCsvTests.test_csv_and_xlsx_import_enforce_contract_expiry_and_horizon",
-        "SymbolCsvTests.test_csv_batch_and_merge_capacity",
-        "SymbolCsvTests.test_csv_formula_and_apostrophe_names_roundtrip_safely",
-        "SymbolCsvTests.test_dsv_eight_column_excel_round_trip_preserves_symbols",
-        "SymbolCsvTests.test_duplicate_normalized_contract_refuses_whole_batch",
-        "SymbolCsvTests.test_empty_and_header_only_csv_refused",
-        "SymbolCsvTests.test_english_columns_and_hyst_alias_fraction_units",
-        "SymbolCsvTests.test_excel_cells_with_formulas_do_not_update_the_symbol_preview",
-        "SymbolCsvTests.test_exchange_and_product_case_normalization",
-        "SymbolCsvTests.test_exclusive_export_never_overwrites",
-        "SymbolCsvTests.test_explicit_empty_candidate_removes_only_preview_candidate",
-        "SymbolCsvTests.test_export_failure_and_missing_import_leave_no_partial_csv",
-        "SymbolCsvTests.test_extended_domestic_futures_and_future_product_normalization",
-        "SymbolCsvTests.test_fraction_out_of_range_does_not_get_silently_reset",
-        "SymbolCsvTests.test_fully_qualified_future_product_requires_explicit_month",
-        "SymbolCsvTests.test_header_unknown_duplicate_alias_and_missing_required_refused",
-        "SymbolCsvTests.test_invalid_mode_or_profile_rejected",
-        "SymbolCsvTests.test_large_precise_decimal_does_not_round_through_float",
-        "SymbolCsvTests.test_later_bad_row_has_physical_line_and_no_partial_result",
-        "SymbolCsvTests.test_main_contract_unknown_alias_and_wrong_exchange_refused",
-        "SymbolCsvTests.test_merge_retains_order_and_other_sections_and_updates_matching_contract",
-        "SymbolCsvTests.test_minimal_legacy_columns_have_only_documented_dsv_defaults",
-        "SymbolCsvTests.test_missing_and_extra_cells_and_blank_rows_are_errors",
-        "SymbolCsvTests.test_missing_optional_column_differs_from_empty_cell",
-        "SymbolCsvTests.test_negative_nan_infinity_scientific_empty_and_signed_zero_refused",
-        "SymbolCsvTests.test_original_eight_chinese_columns_keep_existing_rollover_candidate",
-        "SymbolCsvTests.test_unified_contract_parser_rules_and_cross_module_consistency",
-        "SymbolCsvTests.test_utf8_size_and_broken_quoting_limits",
-        "SymbolCsvTests.test_volume_requires_bounded_integer_or_chinese_auto"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_symbol_editor": {
-      "tier": "T2",
-      "domains": [
-        "symbol-editor"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "SymbolEditorTests.test_add_alias_name_and_parameters_are_applied_atomically",
-        "SymbolEditorTests.test_advanced_editor_new_form_cancel_and_accept_preserve_other_drafts",
-        "SymbolEditorTests.test_cancel_add_and_edit_never_publish_partial_changes",
-        "SymbolEditorTests.test_complete_contract_input_does_not_keep_popup_open",
-        "SymbolEditorTests.test_contract_dropdown_item_activation_selects_and_closes",
-        "SymbolEditorTests.test_contract_dropdown_single_click_selects_and_closes",
-        "SymbolEditorTests.test_contract_dropdown_uses_real_catalog_without_offline_months",
-        "SymbolEditorTests.test_duplicate_and_invalid_values_stay_open_with_inline_errors",
-        "SymbolEditorTests.test_edit_retains_unedited_values_and_custom_name",
-        "SymbolEditorTests.test_empty_catalog_and_failed_catalog_preserve_three_state_across_reopen",
-        "SymbolEditorTests.test_fixed_quantity_needs_positive_integer_and_auto_preserves_zero",
-        "SymbolEditorTests.test_footer_is_inside_small_dialog_with_advanced_fields_and_error",
-        "SymbolEditorTests.test_main_entry_add_edit_cancel_and_saved_file_round_trip",
-        "SymbolEditorTests.test_name_tracks_known_product_until_manually_changed",
-        "SymbolEditorTests.test_open_edit_preview_cancel_reopen_and_duplicate_click_guard",
-        "SymbolEditorTests.test_open_edit_preview_cleans_up_and_notifies_when_apply_callback_raises",
-        "SymbolEditorTests.test_open_edit_preview_reports_config_conflict_to_caller",
-        "SymbolEditorTests.test_runtime_symbol_limit_enforces_max_symbols",
-        "SymbolEditorTests.test_two_level_parameter_editor_async_transactions_and_cancel_isolation"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_symbol_editor_layout": {
-      "tier": "T2",
-      "domains": [
-        "symbol-editor-layout"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "SymbolEditorLayoutTests.test_candidate_list_sits_directly_below_the_hint",
-        "SymbolEditorLayoutTests.test_catalog_error_state_shows_retry_button_without_inflating_the_form",
-        "SymbolEditorLayoutTests.test_initial_state_has_no_blank_gap_between_code_and_name",
-        "SymbolEditorLayoutTests.test_long_error_text_wraps_inside_hint_without_pushing_name_field_out_of_view"
+      "profiles": [
+        "FullOffline"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_sync_and_render_optimizations": {
-      "tier": "T1",
-      "domains": [
-        "runtime",
-        "desktop"
+      "platform": [
+        "Windows"
       ],
-      "risk": "P0",
+      "requirements": [
+        "PySide6"
+      ],
       "profiles": [
         "FullOffline",
         "Runtime",
         "Quick"
       ],
-      "platform": [
-        "Windows"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
-      "requirements": [
-        "PySide6"
-      ],
-      "timeout_seconds": 120,
-      "cases": [
-        "DegradedClosePositionsTests.test_manual_panel_close_bypasses_stale_selection_when_detail_unavailable",
-        "DegradedClosePositionsTests.test_standalone_truncated_close_selected_and_close_all_use_base_records",
-        "DegradedClosePositionsTests.test_standalone_truncated_missing_base_fails_closed_via_action_wrapper",
-        "OwnerAndProjectionHotPathTests.test_lightweight_readers_avoid_session_snapshot_and_preserve_sequence_semantics",
-        "OwnerAndProjectionHotPathTests.test_owner_tick_boundary_and_checkpoint_use_lightweight_readers",
-        "OwnerAndProjectionHotPathTests.test_prepare_workbench_publication_computes_projection_batch_once",
-        "UnifiedAccountAndConditionalIpcTests.test_official_settlement_batch_failure_preserves_prior_good_cache",
-        "UnifiedAccountAndConditionalIpcTests.test_reusable_account_snapshot_and_owner_tick_never_writes_history",
-        "UnifiedAccountAndConditionalIpcTests.test_workbench_publication_conditional_read_and_preencoded_send",
-        "ViewSemanticsAndDeferredRenderTests.test_client_state_store_ignores_observed_time_and_splits_config_subdomains",
-        "ViewSemanticsAndDeferredRenderTests.test_hidden_tabs_defer_repaint_and_flush_on_switch_while_recording_balance"
-      ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_target_owner_runtime": {
-      "tier": "T2",
-      "domains": [
-        "runtime",
-        "trading"
+      "platform": [
+        "Windows",
+        "Linux"
       ],
-      "risk": "UNTRIAGED",
+      "requirements": [],
       "profiles": [
         "FullOffline",
         "Runtime",
         "Trading"
       ],
+      "tier": "T2"
+    },
+    "test_tqkq_snapshot_trading_day": {
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "TargetOwnerExecutionReliabilityTests.test_exit_broker_rejection_classifies_structural_vs_transient_with_backoff",
-        "TargetOwnerExecutionReliabilityTests.test_reduction_route_unavailable_sets_explicit_block_reason_and_diagnostics_log",
-        "TargetOwnerExecutionReliabilityTests.test_sdk_pre_queue_risk_refusal_returns_definitely_not_sent_without_unknown_occupation",
-        "TargetOwnerExecutionReliabilityTests.test_unknown_negative_reconciliation_releases_reduce_target_and_unblocks_sync_after_complete_snapshot",
-        "TargetOwnerMaintenanceTests.test_clock_pause_preserves_strategy_intent_until_resume_or_user_stop",
-        "TargetOwnerMaintenanceTests.test_disarm_clears_strategy_intent_while_temporary_disconnect_preserves_it",
-        "TargetOwnerMaintenanceTests.test_safe_stop_for_maintenance_aborts_and_projects_when_late_position_or_disconnect_occurs",
-        "TargetOwnerMaintenanceTests.test_safe_stop_for_maintenance_bypasses_idle_skip_and_completes",
-        "TargetOwnerPureLogicTests.test_incomplete_calendar_window_holds_current_trading_day_even_when_other_contract_is_active",
-        "TargetOwnerPureLogicTests.test_initial_auto_arm_survives_transient_error_and_confirms_once_while_persistent_disarm_cancels_it",
-        "TargetOwnerPureLogicTests.test_market_break_retains_current_trading_day_until_next_session_is_active",
-        "TargetOwnerPureLogicTests.test_mixed_night_and_day_sessions_advance_trading_day_when_active_contracts_agree_and_fail_closed_on_conflict",
-        "TargetOwnerPureLogicTests.test_owner_tick_error_classification_rules",
-        "TargetOwnerRuntimeTests.test_external_broker_position_is_flattened_only_after_arm_not_claimed",
-        "TargetOwnerRuntimeTests.test_flatten_then_stop_shuts_down_flat_runtime_even_when_unsynchronized",
-        "TargetOwnerRuntimeTests.test_flatten_then_stop_waits_for_original_child_terminal_fact",
-        "TargetOwnerRuntimeTests.test_history_cache_failure_does_not_change_target_authority",
-        "TargetOwnerRuntimeTests.test_incomplete_baseline_stays_disarmed_then_complete_frame_enables_controls",
-        "TargetOwnerRuntimeTests.test_live_save_dsv_parameters_persist_failure_leaves_runtime_unchanged",
-        "TargetOwnerRuntimeTests.test_live_save_dsv_parameters_rejects_open_position",
-        "TargetOwnerRuntimeTests.test_live_save_dsv_parameters_updates_revision_triggers_and_preserves_scope",
-        "TargetOwnerRuntimeTests.test_manual_close_all_requires_and_verifies_per_cycle_target_revisions",
-        "TargetOwnerRuntimeTests.test_manual_close_requires_and_verifies_expected_target_revision",
-        "TargetOwnerRuntimeTests.test_new_boot_uses_a_new_ledger_and_does_not_inherit_runtime_commands",
-        "TargetOwnerRuntimeTests.test_not_started_explicit_manual_close_close_all_and_flatten_then_stop_with_fake_broker",
-        "TargetOwnerRuntimeTests.test_persistent_disarm_blocks_auto_recovery_and_requires_reconciliation",
-        "TargetOwnerRuntimeTests.test_process_runtime_harness_lifecycle_and_public_pipe_control",
-        "TargetOwnerRuntimeTests.test_projection_has_one_rule_set_two_policies_and_bounded_capabilities",
-        "TargetOwnerRuntimeTests.test_public_pipe_command_is_bound_idempotent_and_conflicting_content_is_rejected",
-        "TargetOwnerRuntimeTests.test_public_pipe_rejects_wrong_account_boot_and_configuration_bindings",
-        "TargetOwnerRuntimeTests.test_workbench_projection_bounds_history_and_declares_omissions",
-        "TargetOwnerWorkbenchProjectionTests.test_hot_add_with_existing_param_edit_while_holding_position_rejects_and_restores_file",
-        "TargetOwnerWorkbenchProjectionTests.test_run_target_owner_accepts_callable_trusted_control_pid_and_preserves_dynamic_lookup",
-        "TargetOwnerWorkbenchProjectionTests.test_sdk_adapter_hot_add_contract_updates_calendar_grant_subscriptions_and_trades_while_existing_position_open",
-        "TargetOwnerWorkbenchProjectionTests.test_sdk_adapter_hot_add_incomplete_calendar_rolls_back_cleanly",
-        "TargetOwnerWorkbenchProjectionTests.test_standalone_owner_retains_latest_decisions_and_run_directory",
-        "TargetOwnerWorkbenchProjectionTests.test_workbench_projection_includes_strategy_profile_and_added_silver_trades",
-        "TargetOwnerWorkbenchProjectionTests.test_workbench_view_projects_cycle_protection_order_and_fill_timestamps",
-        "TargetOwnerWorkbenchProjectionTests.test_workbench_view_projects_market_triggers_reasons_day_stop_and_minute_bars"
-      ],
-      "case_overrides": {
-        "TargetOwnerRuntimeTests.test_external_broker_position_is_flattened_only_after_arm_not_claimed": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_flatten_then_stop_shuts_down_flat_runtime_even_when_unsynchronized": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_flatten_then_stop_waits_for_original_child_terminal_fact": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_history_cache_failure_does_not_change_target_authority": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_incomplete_baseline_stays_disarmed_then_complete_frame_enables_controls": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_live_save_dsv_parameters_persist_failure_leaves_runtime_unchanged": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_live_save_dsv_parameters_rejects_open_position": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_live_save_dsv_parameters_updates_revision_triggers_and_preserves_scope": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_manual_close_all_requires_and_verifies_per_cycle_target_revisions": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_manual_close_requires_and_verifies_expected_target_revision": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_new_boot_uses_a_new_ledger_and_does_not_inherit_runtime_commands": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_not_started_explicit_manual_close_close_all_and_flatten_then_stop_with_fake_broker": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_persistent_disarm_blocks_auto_recovery_and_requires_reconciliation": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_process_runtime_harness_lifecycle_and_public_pipe_control": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_projection_has_one_rule_set_two_policies_and_bounded_capabilities": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_public_pipe_command_is_bound_idempotent_and_conflicting_content_is_rejected": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_public_pipe_rejects_wrong_account_boot_and_configuration_bindings": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "TargetOwnerRuntimeTests.test_workbench_projection_bounds_history_and_declares_omissions": {
-          "platform": [
-            "Windows"
-          ]
-        }
-      }
-    },
-    "test_tqkq_snapshot_trading_day": {
-      "tier": "T1",
-      "domains": [
-        "tqkq-snapshot-trading-day"
-      ],
-      "risk": "UNTRIAGED",
       "profiles": [
         "FullOffline"
       ],
+      "tier": "T1"
+    },
+    "test_trading_calendar": {
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "TqKqSnapshotTradingDayTests.test_cross_day_alive_orders_preserve_origin_day_and_do_not_leak_into_new_day_report",
-        "TqKqSnapshotTradingDayTests.test_restart_calendar_with_only_current_day_does_not_leak_old_active_order_into_report",
-        "TqKqSnapshotTradingDayTests.test_snapshot_keeps_current_and_uncertain_records_and_reads_once",
-        "TqKqSnapshotTradingDayTests.test_timestamp_fallback_covers_five_minute_opening_auctions"
-      ],
-      "case_overrides": {}
-    },
-    "test_trading_calendar": {
-      "tier": "T1",
-      "domains": [
-        "clock"
-      ],
-      "risk": "UNTRIAGED",
       "profiles": [
         "FullOffline",
         "Quick",
         "Trading"
       ],
+      "tier": "T1"
+    },
+    "test_transport": {
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "TradingCalendarTests.test_absent_contract_is_unknown_even_in_a_complete_calendar",
-        "TradingCalendarTests.test_active_duration_aggregates_microseconds_before_flooring",
-        "TradingCalendarTests.test_active_duration_excludes_every_explicit_break",
-        "TradingCalendarTests.test_active_duration_needs_complete_scope_and_accepts_a_zero_interval",
-        "TradingCalendarTests.test_active_window_includes_open_and_excludes_close",
-        "TradingCalendarTests.test_adjacent_sessions_are_valid_and_boundary_belongs_to_the_next",
-        "TradingCalendarTests.test_contract_coverage_cannot_be_duplicated_but_venue_sessions_can_coincide",
-        "TradingCalendarTests.test_coverage_end_is_exclusive_and_outside_is_unknown",
-        "TradingCalendarTests.test_dates_and_boolean_flags_must_be_explicit_and_well_typed",
-        "TradingCalendarTests.test_explicit_empty_sessions_prove_covered_holiday_only",
-        "TradingCalendarTests.test_first_forced_endpoint_skips_intraday_recesses",
-        "TradingCalendarTests.test_forced_endpoint_cannot_be_borrowed_from_a_different_day",
-        "TradingCalendarTests.test_incomplete_calendar_cannot_claim_an_active_session",
-        "TradingCalendarTests.test_input_and_output_mutations_do_not_change_calendar_facts",
-        "TradingCalendarTests.test_midday_break_is_known_closed_and_does_not_relabel_day",
-        "TradingCalendarTests.test_night_session_uses_the_explicit_cabinet_day_and_crosses_local_midnight",
-        "TradingCalendarTests.test_query_and_session_have_bound_calendar_identity",
-        "TradingCalendarTests.test_resource_capacity_is_checked_before_accepting_calendar_facts",
-        "TradingCalendarTests.test_session_bounds_must_be_forward_and_inside_coverage",
-        "TradingCalendarTests.test_session_order_overlap_and_duplicate_identity_are_refused",
-        "TradingCalendarTests.test_timestamps_require_real_utc_z_with_at_most_six_fractional_digits",
-        "TradingCalendarTests.test_unknown_top_or_session_fields_and_unsupported_version_are_refused",
-        "TradingCalendarTests.test_utc_midnight_does_not_change_an_explicit_day_label"
-      ],
-      "case_overrides": {}
-    },
-    "test_transport": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
       "profiles": [
         "FullOffline",
         "Runtime"
       ],
+      "tier": "T2"
+    },
+    "test_unfilled_order_stalls": {
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "NativePipeTests.test_accept_and_idle_read_deadlines_do_not_destroy_listener",
-        "NativePipeTests.test_duplicate_listener_and_wrong_registered_server_rejected",
-        "NativePipeTests.test_listener_close_interrupts_pending_accept",
-        "NativePipeTests.test_real_pipe_identity_round_trip_and_listener_reconnect"
-      ],
-      "case_overrides": {
-        "NativePipeTests.test_accept_and_idle_read_deadlines_do_not_destroy_listener": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "NativePipeTests.test_duplicate_listener_and_wrong_registered_server_rejected": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "NativePipeTests.test_listener_close_interrupts_pending_accept": {
-          "platform": [
-            "Windows"
-          ]
-        },
-        "NativePipeTests.test_real_pipe_identity_round_trip_and_listener_reconnect": {
-          "platform": [
-            "Windows"
-          ]
-        }
-      }
-    },
-    "test_unfilled_order_stalls": {
-      "tier": "T1",
-      "domains": [
-        "trading",
-        "runtime",
-        "recovery"
-      ],
-      "risk": "UNTRIAGED",
       "profiles": [
         "FullOffline",
         "Trading",
         "Runtime"
       ],
+      "tier": "T1"
+    },
+    "test_update_install": {
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "UnfilledOrderStallTests.test_10_dual_clock_and_unconfigured_contract_sync_isolation",
-        "UnfilledOrderStallTests.test_11_cancel_exhausted_long_period_recovery_probe",
-        "UnfilledOrderStallTests.test_12_limit_locked_main_exit_queues_without_reprice_churn",
-        "UnfilledOrderStallTests.test_13_unknown_send_disconnect_and_stop_preserves_capacity_without_duplicate",
-        "UnfilledOrderStallTests.test_1_unfilled_60s_on_one_contract_does_not_block_other_contracts",
-        "UnfilledOrderStallTests.test_2_cancel_without_terminal_fact_keeps_contract_in_cancel_pending_forever",
-        "UnfilledOrderStallTests.test_3_pending_child_missing_from_sync_blocks_entire_account_resync",
-        "UnfilledOrderStallTests.test_4_partial_fill_protection_and_entry_confirm_timeout_exit",
-        "UnfilledOrderStallTests.test_5_active_unfilled_order_disables_idle_skip",
-        "UnfilledOrderStallTests.test_6_sdk_port_call_hang_blocks_dispatch_synchronously",
-        "UnfilledOrderStallTests.test_7_isolated_contract_recovers_automatically_and_retains_stop_loss_protection",
-        "UnfilledOrderStallTests.test_8_sdk_adapter_reconcile_runs_when_isolated_and_runner_blocks_until_resolved",
-        "UnfilledOrderStallTests.test_9_cancel_retry_local_refusal_preserves_prior_unknown_status"
-      ],
-      "case_overrides": {}
-    },
-    "test_update_install": {
-      "tier": "T1",
-      "domains": [
-        "update-install"
-      ],
-      "risk": "UNTRIAGED",
       "profiles": [
         "FullOffline"
       ],
+      "tier": "T1"
+    },
+    "test_user_recovery": {
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "UpdateInstallTests.test_check_on_launch_downloads_and_upgrades_in_same_startup",
-        "UpdateInstallTests.test_check_on_launch_network_error_falls_back_to_current_version",
-        "UpdateInstallTests.test_check_on_launch_uses_active_version_when_already_upgraded",
-        "UpdateInstallTests.test_extract_bundle_rejects_missing_payload_marker_and_root_configs",
-        "UpdateInstallTests.test_failed_start_rolls_back_to_original_portable_program",
-        "UpdateInstallTests.test_first_launch_selects_original_portable_program",
-        "UpdateInstallTests.test_jihulab_source_client_and_redirect_token_isolation",
-        "UpdateInstallTests.test_payload_guard_blocks_standalone_execution_and_allows_offline_smoke",
-        "UpdateInstallTests.test_process_or_account_lock_defers_update",
-        "UpdateInstallTests.test_publish_gitlab_update_uses_publish_token_when_read_token_absent",
-        "UpdateInstallTests.test_verified_update_preserves_portable_program_and_preferences"
-      ],
-      "case_overrides": {}
-    },
-    "test_user_recovery": {
-      "tier": "T1",
-      "domains": [
-        "recovery"
-      ],
-      "risk": "UNTRIAGED",
       "profiles": [
         "FullOffline",
         "Trading"
       ],
+      "tier": "T1"
+    },
+    "test_values": {
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "AccountHistoryCacheRecoveryTests.test_broker_history_writer_notifies_on_corrupt_rebuild",
-        "AccountHistoryCacheRecoveryTests.test_corrupt_sqlite_quarantined_and_rebuilt_on_initialize",
-        "AccountHistoryCacheRecoveryTests.test_scope_mismatch_still_fails_closed_without_quarantine",
-        "ConfigOverridesRecoveryTests.test_corrupt_current_overrides_never_overwrites_good_backup",
-        "ConfigOverridesRecoveryTests.test_reset_overrides_to_defaults_quarantines_corrupt_file",
-        "ConfigOverridesRecoveryTests.test_save_overrides_creates_backup_and_restores_after_corruption",
-        "WorkbenchHangRecoveryGuardTests.test_terminate_unresponsive_workbench_refuses_cli_executable",
-        "WorkbenchHangRecoveryGuardTests.test_terminate_unresponsive_workbench_refuses_owner_pid",
-        "WorkbenchHangRecoveryGuardTests.test_terminate_unresponsive_workbench_refuses_self_pid_and_wrong_role"
-      ],
-      "case_overrides": {}
-    },
-    "test_values": {
-      "tier": "T1",
-      "domains": [
-        "values"
-      ],
-      "risk": "UNTRIAGED",
       "profiles": [
         "FullOffline",
         "Quick"
       ],
-      "platform": [
-        "Windows",
-        "Linux"
-      ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
-      "requirements": [],
-      "timeout_seconds": 30,
-      "cases": [
-        "ValueTests.test_cancellation_and_terminal_without_details_do_not_release",
-        "ValueTests.test_exact_price_points_are_not_ticks",
-        "ValueTests.test_invalid_values_cannot_become_defaults"
-      ],
-      "case_overrides": {}
+      "tier": "T1"
     },
     "test_view_perf_and_invariants": {
-      "tier": "T2",
-      "domains": [
-        "desktop",
-        "runtime"
-      ],
-      "risk": "P1",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
       "platform": [
         "Windows"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": false,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "ViewBaselineHarnessTests.test_repeated_open_close_cleans_up_threads_and_timers",
-        "ViewBaselineHarnessTests.test_view_perf_baseline_quick_smoke",
-        "ViewLayoutRegressionTests.test_anti_jitter_layout_invariants",
-        "ViewLayoutRegressionTests.test_navigation_sections_and_tabs_structure_frozen",
-        "ViewLayoutRegressionTests.test_required_command_buttons_and_table_headers_preserved",
-        "ViewPureStateDerivationTests.test_attention_summary_fault_branches_expose_actionable_recovery_and_buttons",
-        "ViewPureStateDerivationTests.test_derive_connection_display_and_tray_status",
-        "ViewPureStateDerivationTests.test_derive_market_health_display_separates_ui_staleness_from_owner_lag",
-        "ViewPureStateDerivationTests.test_quote_health_classification_and_mixed_aggregation_fail_closed",
-        "ViewSafetyAndPermissionInvariantTests.test_disarmed_vs_armed_command_button_states",
-        "ViewSafetyAndPermissionInvariantTests.test_owner_crashed_and_ipc_disconnected_are_distinct",
-        "ViewSafetyAndPermissionInvariantTests.test_stale_projection_blocks_new_risk_and_preserves_owner_recheck_without_storage_fault",
-        "ViewSafetyAndPermissionInvariantTests.test_stale_projection_does_not_mislabel_owner_quote_staleness",
-        "ViewSelectionAndIsolationInvariantTests.test_account_switch_and_boot_restart_isolate_state_and_reject_stale_history",
-        "ViewSelectionAndIsolationInvariantTests.test_async_export_runs_off_main_thread_and_writes_output",
-        "ViewSelectionAndIsolationInvariantTests.test_client_state_store_suppresses_false_positive_domain_signals_on_identical_snapshots",
-        "ViewSelectionAndIsolationInvariantTests.test_exchange_halt_and_slow_unacked_order_sequence_preserves_ui_responsiveness",
-        "ViewSelectionAndIsolationInvariantTests.test_fill_selectable_preserves_scroll_and_supports_no_auto_fallback",
-        "ViewSelectionAndIsolationInvariantTests.test_high_rate_64_symbol_quote_burst_enforces_no_io_and_no_redundant_orders_render",
-        "ViewSelectionAndIsolationInvariantTests.test_log_source_handles_missing_truncated_and_unreadable_files_gracefully",
-        "ViewSelectionAndIsolationInvariantTests.test_log_worker_rejects_stale_generation_and_cross_account_snapshots",
-        "ViewSelectionAndIsolationInvariantTests.test_manual_panel_never_auto_selects_other_order_or_cycle_when_selected_disappears",
-        "ViewSelectionAndIsolationInvariantTests.test_orders_panel_never_auto_selects_other_order_when_selected_disappears",
-        "ViewSelectionAndIsolationInvariantTests.test_quote_only_ticks_skip_orders_resort_and_compute_quote_states_once_per_frame",
-        "ViewSelectionAndIsolationInvariantTests.test_render_hotpath_performs_zero_main_thread_disk_io",
-        "ViewSelectionAndIsolationInvariantTests.test_unknown_order_and_limit_locked_exit_preserve_pending_status_without_claiming_closed"
+      "profiles": [
+        "FullOffline",
+        "Runtime"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_workbench_dingtalk": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "WorkbenchDingTalkTests.test_accepted_new_fill_pushes_while_sound_muted_and_initial_or_repeat_do_not",
-        "WorkbenchDingTalkTests.test_first_complete_view_after_truncated_attach_does_not_replay_old_targets",
-        "WorkbenchDingTalkTests.test_half_and_protection_notify_at_committed_targets_without_duplicate_fill_push",
-        "WorkbenchDingTalkTests.test_invalid_non_dingtalk_endpoint_and_preexisting_signature_are_rejected",
-        "WorkbenchDingTalkTests.test_proved_first_open_aggregate_ignores_later_partial_fills_and_slippage_abort",
-        "WorkbenchDingTalkTests.test_same_contract_and_type_are_throttled_independently",
-        "WorkbenchDingTalkTests.test_signed_post_matches_dsv_signature_mentions_and_timeout",
-        "WorkbenchDingTalkTests.test_test_button_uses_unsaved_masked_fields_without_enabling_auto_delivery",
-        "WorkbenchDingTalkTests.test_unsigned_post_preserves_url_and_redacts_server_errors",
-        "WorkbenchDingTalkTests.test_vault_preserves_settings_without_storing_sensitive_values_in_qsettings"
+      "profiles": [
+        "FullOffline",
+        "Runtime"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_workbench_sounds": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "WorkbenchSoundTests.test_margin_reference_uses_source_threshold_grace_and_reset",
-        "WorkbenchSoundTests.test_new_trade_sounds_once_even_when_projection_checkpoint_leads_trade_event_seq",
-        "WorkbenchSoundTests.test_open_close_and_error_events_only_sound_once",
-        "WorkbenchSoundTests.test_switches_persist_and_test_button_plays_dsv_tone_while_muted",
-        "WorkbenchSoundTests.test_unfilled_terminal_reduction_warns_once_per_active_cycle"
+      "profiles": [
+        "FullOffline",
+        "Runtime"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     },
     "test_workbench_tray": {
-      "tier": "T2",
-      "domains": [
-        "runtime"
-      ],
-      "risk": "UNTRIAGED",
-      "profiles": [
-        "FullOffline",
-        "Runtime"
-      ],
       "platform": [
         "Windows",
         "Linux"
       ],
-      "broker_mode": "OFFLINE",
-      "legacy": null,
       "requirements": [
         "PySide6"
       ],
-      "timeout_seconds": 120,
-      "cases": [
-        "WorkbenchTrayTests.test_default_close_to_tray_keeps_refresh_and_exit_closes_the_window",
-        "WorkbenchTrayTests.test_minimize_button_hides_same_window_and_tray_restores_maximized_state",
-        "WorkbenchTrayTests.test_minimize_uses_taskbar_if_tray_setting_is_off_or_unavailable",
-        "WorkbenchTrayTests.test_runtime_exit_prompts_when_holding_positions_and_cancel_keeps_tray",
-        "WorkbenchTrayTests.test_runtime_exit_stays_open_when_shutdown_fails",
-        "WorkbenchTrayTests.test_runtime_exit_stops_flat_runtime_and_closes",
-        "WorkbenchTrayTests.test_saved_opt_out_closes_normally",
-        "WorkbenchTrayTests.test_saved_preference_shows_icon_before_first_close_and_updates_status",
-        "WorkbenchTrayTests.test_unavailable_tray_uses_normal_close_and_saved_geometry_restores"
+      "profiles": [
+        "FullOffline",
+        "Runtime"
       ],
-      "case_overrides": {}
+      "tier": "T2"
     }
   }
 }
