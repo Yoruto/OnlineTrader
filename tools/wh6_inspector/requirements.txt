@@ -1,0 +1,2 @@
+comtypes==1.4.16
+pywin32==311
