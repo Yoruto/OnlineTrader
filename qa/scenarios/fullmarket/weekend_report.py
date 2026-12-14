@@ -107,7 +107,8 @@ def run_weekend_report(work_dir: Path) -> dict:
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog
-    from online_trader.desktop.reports import StandaloneReportsWindow
+    from online_trader.desktop.reports import StandaloneReportsPanel
+    from online_trader.desktop.workbench_ui.export_worker import AsyncExportManager
 
     app = QApplication.instance() or QApplication([])
     expected = json.loads((Path(__file__).with_name('expected') / 'weekend-report.json').read_text(encoding='utf-8'))
@@ -122,8 +123,10 @@ def run_weekend_report(work_dir: Path) -> dict:
         if active != expected['active_orders']:
             raise AssertionError(f'Unexpected active broker orders {active}')
         snapshot = {'account_key': ACCOUNT, 'trading_day': target, 'orders': orders, 'trades': trades}
-        window = StandaloneReportsWindow(
+        exports = AsyncExportManager()
+        window = StandaloneReportsPanel(
             lambda start, end: build_standalone_report(ACCOUNT, live_snapshot=snapshot, from_day=start, to_day=end),
+            run_export=exports.submit,
         )
         mode = 'current-day-only' if current_day_only else 'full-calendar'
         window.show()
@@ -152,6 +155,7 @@ def run_weekend_report(work_dir: Path) -> dict:
                 _assert_rows(list(csv.DictReader(file)), expected['orders'])
             results[mode] = {'active_orders': active, 'xlsx': xlsx.name, 'csv': csv_path.name}
         finally:
+            exports.stop()
             window.close()
             app.processEvents()
     return results
