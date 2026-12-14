@@ -1,4 +1,4 @@
-"""Risk-oriented offline unittest runner driven by the static manifest."""
+"""Profile-based offline unittest runner with AST-discovered test IDs."""
 
 from __future__ import annotations
 
@@ -155,43 +155,21 @@ def _changed_paths(base_ref: str | None) -> list[str]:
     return sorted(path.replace("\\", "/") for path in paths if path)
 
 
-def _effective_policy(
-    module: str,
-    manifest: dict[str, object],
-    static_policies: dict[str, dict[str, object]],
-) -> dict[str, object]:
-    policy = dict(static_policies[module])
-    configured = manifest["modules"].get(module, {})
-    if isinstance(configured, dict):
-        configured_overrides = configured.get("case_overrides")
-        policy.update(configured)
-        if isinstance(configured_overrides, dict):
-            case_overrides = dict(static_policies[module].get("case_overrides", {}))
-            case_overrides.update(configured_overrides)
-            policy["case_overrides"] = case_overrides
-    return policy
-
-
 def _selected_modules(
     profile: str,
     manifest: dict[str, object],
     static_policies: dict[str, dict[str, object]],
 ) -> tuple[list[str], dict[str, object]]:
-    available = sorted(static_policies)
-    if profile == "Unit":
-        selected = sorted(
-            module for module in available
-            if _effective_policy(module, manifest, static_policies).get("tier") == "T1"
-        )
-        reason: dict[str, object] = {"policy": "ALL_T1_UNIT_MODULES", "tier": "T1"}
-    elif profile == "FullOffline":
-        selected = available
-        reason = {"policy": "ALL_STATICALLY_DISCOVERED_OFFLINE_CASES"}
+    modules = manifest["modules"]
+    assert isinstance(modules, dict)
+    if profile == "FullOffline":
+        selected = sorted(static_policies)
+        reason: dict[str, object] = {"policy": "ALL_AST_DISCOVERED_OFFLINE_CASES"}
     elif profile == "Affected":
         # The checked-in path-to-suite map is not yet independently verified.
         # Fail closed to the full offline suite until that evidence exists.
         changed = _changed_paths(None)
-        selected = available
+        selected = sorted(static_policies)
         reason = {
             "policy": "AFFECTED_MAP_UNVERIFIED_FULL_OFFLINE",
             "changed_paths": changed,
@@ -199,10 +177,10 @@ def _selected_modules(
         }
     else:
         selected = sorted(
-            module for module in available
-            if profile in _effective_policy(module, manifest, static_policies).get("profiles", [])
+            module for module, policy in modules.items()
+            if profile in policy.get("profiles", [])
         )
-        reason = {"policy": "REGISTERED_PROFILE_TAGS", "profile": profile}
+        reason = {"policy": "REGISTERED_MODULE_PROFILES", "profile": profile}
     return selected, reason
 
 
@@ -212,19 +190,23 @@ def _records(
     discovered: dict[str, list[str]],
     static_policies: dict[str, dict[str, object]],
 ) -> list[dict[str, object]]:
+    modules = manifest["modules"]
+    assert isinstance(modules, dict)
     rows: list[dict[str, object]] = []
     for module in selected_modules:
-        policy = _effective_policy(module, manifest, static_policies)
+        policy = modules.get(module, {})
+        source_policy = static_policies[module]
+        overrides = source_policy.get("case_overrides", {})
         for test_id in discovered[module]:
-            case = test_id.removeprefix(f"{module}.")
-            override = policy.get("case_overrides", {}).get(case, {})
+            case = test_id[len(module) + 1:]
+            override = overrides.get(case, {})
             rows.append({
-                "test_id": f"{module}.{case}",
+                "test_id": test_id,
                 "module": module,
                 "case": case,
-                "tier": policy["tier"],
-                "platform": override.get("platform", policy["platform"]),
-                "requirements": override.get("requirements", policy["requirements"]),
+                "profiles": policy.get("profiles", []),
+                "platform": override.get("platform", policy.get("platform", ["Windows", "Linux"])),
+                "requirements": override.get("requirements", source_policy["requirements"]),
             })
     return sorted(rows, key=lambda row: str(row["test_id"]))
 

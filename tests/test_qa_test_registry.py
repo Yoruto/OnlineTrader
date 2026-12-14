@@ -33,11 +33,12 @@ class AstRegistryDiscoveryTests(unittest.TestCase):
             'test_new_module.NewModuleTests.test_first_case',
             'test_new_module.NewModuleTests.test_second_case',
         ])
-        self.assertIn('FullOffline', policies[module]['profiles'])
+        manifest = {'schema_version': test_registry.SCHEMA, 'modules': {}}
+        self.assertEqual([], test_registry.validate_manifest(manifest, discovered))
         selected, _ = test_runner._selected_modules(
-            'FullOffline', {'modules': {}}, policies,
+            'FullOffline', manifest, policies,
         )
-        records = test_runner._records({'modules': {}}, selected, discovered, policies)
+        records = test_runner._records(manifest, selected, discovered, policies)
         self.assertEqual([row['test_id'] for row in records], discovered[module])
 
     def test_duplicate_method_ids_are_rejected(self):
@@ -65,13 +66,15 @@ class AstRegistryDiscoveryTests(unittest.TestCase):
             '    def test_current(self): pass\n'
         )
         problems = test_registry.validate_manifest({
+            'schema_version': test_registry.SCHEMA,
             'modules': {
                 'test_new_module': {
+                    'profiles': ['Unit'],
                     'case_overrides': {'NewModuleTests.test_removed': {'platform': ['Windows']}},
                 },
             },
         }, discovered)
-        self.assertTrue(any('case overrides must refer to discovered cases' in item for item in problems))
+        self.assertTrue(any('only profiles and optional module platform' in item for item in problems))
 
     def test_invalid_case_override_values_are_rejected(self):
         discovered, _ = self.discover_source(
@@ -80,13 +83,15 @@ class AstRegistryDiscoveryTests(unittest.TestCase):
             '    def test_current(self): pass\n'
         )
         problems = test_registry.validate_manifest({
+            'schema_version': test_registry.SCHEMA,
             'modules': {
                 'test_new_module': {
+                    'profiles': ['Unit'],
                     'case_overrides': {'NewModuleTests.test_current': {'platform': 'Windows'}},
                 },
             },
         }, discovered)
-        self.assertTrue(any('override platform must contain supported operating systems' in item for item in problems))
+        self.assertTrue(any('only profiles and optional module platform' in item for item in problems))
 
 
 if __name__ == '__main__':

@@ -21,6 +21,11 @@
 
 **90 天使用审查规则：**以真实执行/查看/上传/支持工单为证据，不以代码存在、功能可用或测试覆盖作为使用证据。没有可核验使用证据的可选功能，不自动获得长期保留资格；先确认日志/遥测确实覆盖该行为，再作删除决定。不得虚构使用率。
 
+**现有证据源的边界（已对照源码）：**
+- 算法执行：`ALGO_PLAN_COMPLETED` 由 `EXECUTION` 诊断事件记录，只证明已完成的算法计划；没有独立的面板打开/启用事件，零条记录不能单独证明无人使用。
+- CTP 对照：`MD_SOURCE_STATE_CHANGED` / `MD_COMPARE_SUMMARY` 由 `MARKET_DATA` 诊断事件记录；面板没有打开次数埋点，且 `MARKET_DATA` 不在 Reporter 的关键事件保留组件中，不完整的上传包不能用来证明零使用。优先核对原始本地事件段和双行情录制。
+- 诊断上传：本地 `upload-results.ndjson` 记录结果；上传配置不存在时 Reporter 返回 `LOCAL_ONLY`，自动上传不是默认开启。离线分析工具的使用没有代码埋点，需要查支持工单/工程师记录。
+
 ## 二、PR 1：删除 StandaloneReportsWindow
 
 **目标：**删除重复独立窗口及其生命周期；不重写报表引擎，不把旧窗口的所有表格迁移成另一套 UI。
@@ -41,9 +46,9 @@
 
 **目标：**不再在 Manifest 重复保存每个测试方法 ID；AST 每次扫描 `tests/test*.py` 并直接生成实际执行 ID。
 
-Manifest 只保留模块策略：`profiles`、`requirements`、必要的 `case_overrides`；`Unit` 作为显式 profile，替代仅用于 Unit 选择的 `tier`。离线模式作为全局固定合同。平台默认值由 Runner 固定为现有 Windows/Linux 范围，只有源码装饰器产生的例外留在 `case_overrides`。
+Manifest 只保存模块级 `profiles`，以及少量无法从源码可靠推导的平台例外；`Unit` 作为显式 profile，原样承接现有 `tier=T1` 的模块选择。测试 ID、依赖和单用例平台例外由 AST 从测试源码发现，不再重复存入 Manifest。Runner 固定为离线执行。
 
-删除：逐方法 `cases` 清单、`risk/UNTRIAGED`、`domains`、`legacy`、未被执行的 `timeout_seconds`、重复的默认 `platform` 和逐模块固定 `broker_mode`。不得把未执行的 timeout 元数据误称为超时保护。
+删除：逐方法 `cases` 清单、`risk/UNTRIAGED`、`domains`、`legacy`、未被执行的 `timeout_seconds`、83 个默认 `platform` 值、逐模块 `broker_mode`、重复存储的 `requirements` 和 `case_overrides`；保留 5 个确实影响执行选择的 Windows 模块限制。不得把未执行的 timeout 元数据误称为超时保护。
 
 Runner：`FullOffline` 和 `ReleaseGate` 从 AST 发现结果构造全部离线测试；`Affected` 在依赖映射未验证前继续回退 FullOffline；Quick/Trading/Runtime/Unit 仍按模块 profile 选择。E2E 场景清单不变。
 
