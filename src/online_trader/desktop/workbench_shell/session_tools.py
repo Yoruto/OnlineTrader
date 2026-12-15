@@ -58,7 +58,10 @@ class WorkbenchSessionToolsCoordinator:
         view = host.view
         if not isinstance(view, Mapping):
             return None
-        store, account_id = self.portable_store_and_account()
+        try:
+            store, account_id = self.portable_store_and_account()
+        except (TraderError, OSError):
+            return None
         if store is None or not account_id:
             return None
         try:

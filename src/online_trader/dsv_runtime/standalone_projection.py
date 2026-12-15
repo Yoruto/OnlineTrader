@@ -511,11 +511,21 @@ def workbench_view(
         seen_trade_positions.add(position['id'])
         for fill in (*position.get('fills', ()), *position.get('unallocated_fills', ())):
             trades.append(dict(fill) | {'position_cycle_id': position['id']})
+    current_day = snapshot.get('trading_day')
+
+    def _for_current_day(fill):
+        fill_day = fill.get('trading_day') if isinstance(fill, dict) else None
+        return not isinstance(current_day, str) or not current_day or fill_day is None or fill_day == current_day
+
+    trades = [
+        item for item in trades if _for_current_day(item)
+    ]
     for position_id, position in sorted((snapshot.get('retired_positions') or {}).items()):
         if position_id in seen_trade_positions:
             continue
         for fill in (*position.get('fills', ()), *position.get('unallocated_fills', ())):
-            trades.append(dict(fill) | {'position_cycle_id': position['id']})
+            if _for_current_day(fill):
+                trades.append(dict(fill) | {'position_cycle_id': position['id']})
     unconf_seen = set(unconfigured_dispatch) | {
         cid for cid, conv in convergence_status.items() if conv.get('configured') is False
     }
@@ -558,8 +568,11 @@ def workbench_view(
     for child_id, order in snapshot['orders'].items():
         if order.get('convergence_order'):
             for cfill in order.get('convergence_fills', ()):
-                trades.append(dict(cfill))
-        trades.extend(dict(fill) for fill in order.get('manual_fills', ()))
+                if _for_current_day(cfill):
+                    trades.append(dict(cfill))
+        for fill in order.get('manual_fills', ()):
+            if _for_current_day(fill):
+                trades.append(dict(fill))
         remaining = order_risk(order).reservation_qty
         strategy_direction = ('LONG' if (order['direction'] == 'BUY') == (order['effect'] == 'OPEN')
                               else 'SHORT')

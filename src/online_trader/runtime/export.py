@@ -813,7 +813,11 @@ def build_standalone_report(
         for item in live_snapshot.get('orders') or ():
             if not isinstance(item, Mapping):
                 continue
-            day = item.get('trading_day') or snap_day
+            day = item.get('trading_day')
+            if not day:
+                if item.get('other_trading_day') is True:
+                    continue
+                day = snap_day
             if not _inside_range(day, from_day, to_day) or day in historical_order_days:
                 continue
             live_order_days.add(day)
