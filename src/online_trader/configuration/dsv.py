@@ -42,6 +42,9 @@ protect_80_ratio protect_keep_ratio risk_per_trade_ratio risk_reference_equity
 stale_force_close_seconds stop_cooldown_minutes total_margin_cap trailing_activate_ratio
 trailing_pullback_ratio""".split())
 _TRADE_KEYS = _BOOLEANS | _INTEGERS | _DECIMALS | {"night_session_close", "close_price_mode", "holidays"}
+_OPTIONAL_INTEGERS = {
+    "max_consecutive_loss_stops",
+}
 _OPTIONAL_DURATIONS = {
     "passive_wait_seconds",
     "resume_gap_seconds",
@@ -57,6 +60,7 @@ _OPTIONAL_RATIOS = {
 _OPTIONAL_SWITCHES = {
     "half_pullback_close",
     "stop_day_on_profit",
+    "consecutive_loss_stop_enabled",
     "morning_open_gap_block_enabled",
     "first_minute_jump_block_enabled",
     "first_minute_hysteresis_enabled",
@@ -65,6 +69,8 @@ _OPTIONAL_SWITCHES = {
     "take_profit_limit_block_enabled",
 }
 OPTIONAL_TRADE_DEFAULTS = {
+    "consecutive_loss_stop_enabled": True,
+    "max_consecutive_loss_stops": 2,
     "morning_open_gap_block_enabled": True,
     "morning_open_gap_ratio": "0.03",
     "first_minute_jump_block_enabled": True,
@@ -76,7 +82,7 @@ OPTIONAL_TRADE_DEFAULTS = {
     "near_limit_ratio": "0.01",
     "take_profit_limit_block_enabled": True,
 }
-OPTIONAL_TRADE_KEYS = frozenset(_OPTIONAL_DURATIONS | _OPTIONAL_RATIOS | _OPTIONAL_SWITCHES)
+OPTIONAL_TRADE_KEYS = frozenset(_OPTIONAL_INTEGERS | _OPTIONAL_DURATIONS | _OPTIONAL_RATIOS | _OPTIONAL_SWITCHES)
 _RATIOS = frozenset(key for key in _DECIMALS if key.endswith("_ratio")) | {"total_margin_cap"}
 _SYMBOL_REQUIRED = frozenset({"name", "code", "open_offset", "stop_offset", "profit_offset", "order_volume", "half_close_ratio", "hysteresis_points"})
 _SYMBOL_DECIMALS = ("open_offset", "stop_offset", "profit_offset", "half_close_ratio", "hysteresis_points")
@@ -192,10 +198,12 @@ def _code(value):
 
 def _normalize(settings, *, canonical=False):
     _object(settings, SECTIONS)
-    trade = _object(settings["trade"], _TRADE_KEYS, _OPTIONAL_SWITCHES | _OPTIONAL_DURATIONS | _OPTIONAL_RATIOS)
+    trade = _object(settings["trade"], _TRADE_KEYS, OPTIONAL_TRADE_KEYS)
     normalized = {key: _boolean(trade[key]) for key in _BOOLEANS}
     normalized.update({key: _integer(trade[key]) for key in _INTEGERS})
     normalized.update({key: _decimal(trade[key], canonical=canonical, ratio=key in _RATIOS) for key in _DECIMALS})
+    for key in _OPTIONAL_INTEGERS & trade.keys():
+        normalized[key] = _integer(trade[key])
     for key in _OPTIONAL_DURATIONS & trade.keys():
         normalized[key] = _decimal(trade[key], canonical=canonical)
     for key in _OPTIONAL_RATIOS & trade.keys():
@@ -321,7 +329,7 @@ def _dsv_saved_settings(source):
     """Interpret only business values from the original application's load_config."""
     _object(source, (), SECTIONS | EXCLUDED_SOURCE_SECTIONS)
     trade = dict(_object(source.get("trade", {}), (),
-                         _TRADE_KEYS | _OPTIONAL_SWITCHES | _OPTIONAL_DURATIONS | _OPTIONAL_RATIOS | _DSV_MIGRATION_MARKERS))
+                         _TRADE_KEYS | OPTIONAL_TRADE_KEYS | _DSV_MIGRATION_MARKERS))
     chase_migrated = trade.pop("chase_slip_migrated", False)
     chase = trade.get("chase_slip_ratio")
     if type(chase) in {int, float, Decimal} and abs(Decimal(str(chase)) - Decimal("0.03")) < Decimal("1e-9") and not chase_migrated:
@@ -474,8 +482,9 @@ class DsvProfile:
                                    ("max_symbols_enabled", ["max_symbols_on"]),
                                    ("half_close_enabled", ["half_close_ratio"]),
                                    ("half_stage2", ["half_stage2_trigger_ratio"]),
-                                   ("stop_cooldown_enabled", ["stop_cooldown_minutes"])):
-            if not trade[switch]:
+                                   ("stop_cooldown_enabled", ["stop_cooldown_minutes"]),
+                                   ("consecutive_loss_stop_enabled", ["max_consecutive_loss_stops"])):
+            if trade.get(switch, True) is False:
                 result.append({"code": "DORMANT_SAVED_PARAMETERS", "severity": "INFO", "path": "trade." + switch,
                                "parameter_paths": ["trade." + key for key in parameters],
                                "message": "开关关闭，预填参数已保留；不作为已启用限制或动作。"})

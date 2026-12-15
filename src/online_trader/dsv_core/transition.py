@@ -1,6 +1,7 @@
 """Ordinary-session decisions for the DSV round contract."""
 
 from datetime import datetime, timedelta, timezone
+from online_trader.dsv_core.business_statistics import daily_loss_stop_evaluation
 from online_trader.dsv_core.entry_rules import continuation_direction, geometry_limit, hysteresis_ready, opening_jump_block, trigger_prices
 from online_trader.dsv_core.protection_rules import half_close_target, trailing_floor
 from online_trader.dsv_core.sizing_rules import auto_lots, margin_lots
@@ -175,8 +176,12 @@ def continuation_entry(state, frame, market, spec, settings, *, active_symbols, 
             not 0 <= elapsed <= float(settings['chase_window_minutes']) * 60):
         return None
     opening, stop, profit = (float(spec[key]) for key in ('open_offset', 'stop_offset', 'profit_offset'))
+    stop_eval = daily_loss_stop_evaluation(
+        loss=state['net_loss'], stop_streak=state.get('stop_streak', 0),
+        stop_offset=spec['stop_offset'], trade=settings,
+    )
     if (min(opening, stop, profit) <= 0 or state['target_count'] >= settings['max_daily_orders'] or
-            settings['max_net_loss_stops'] > 0 and float(state['net_loss']) >= stop * settings['max_net_loss_stops']):
+            stop_eval['net_loss_triggered'] or stop_eval['streak_triggered']):
         return None
     geom_enabled = settings.get('geometry_filter_enabled', True)
     maximum = geometry_limit(opening, stop)
@@ -212,8 +217,11 @@ def ordinary_entry(state, frame, market, spec, settings, *, active_symbols, open
         return {'reason': 'POSITION_OR_ENTRY_PENDING'}
     opening, stop, profit = (float(spec[key]) for key in ('open_offset', 'stop_offset', 'profit_offset'))
     target_count = state['target_count']
-    if state.get('day_stop') or (settings['max_net_loss_stops'] > 0 and
-                                 float(state['net_loss']) >= stop * settings['max_net_loss_stops']):
+    stop_eval = daily_loss_stop_evaluation(
+        loss=state['net_loss'], stop_streak=state.get('stop_streak', 0),
+        stop_offset=spec['stop_offset'], trade=settings,
+    )
+    if state.get('day_stop') or stop_eval['net_loss_triggered'] or stop_eval['streak_triggered']:
         return {'reason': 'DAY_STOP'}
     if target_count >= settings['max_daily_orders']:
         return {'reason': 'DAILY_TARGET_LIMIT', 'day_stop': True}

@@ -107,6 +107,8 @@ ENTRY_MESSAGES = {
     'DAILY_TARGET_LIMIT': '已达当日开仓目标次数上限，当日停开',
     'NET_LOSS_STOP': '当日净亏达到停开上限',
     'NET_LOSS_LIMIT': '净亏已达上限，暂停开新仓',
+    'CONSECUTIVE_LOSS_STOP': '当日连续亏损达到停开上限',
+    'CONSECUTIVE_LOSS_LIMIT': '连续亏损已达上限，暂停开新仓',
     'PROTECT_EXIT': '启动前已触发保护退出',
     'FUNDS_UNAVAILABLE': '资金或保证金字段不足，无法计算手数',
     'ORDER_QUANTITY_UNSUPPORTED': '下单手数不符合合约委托要求',

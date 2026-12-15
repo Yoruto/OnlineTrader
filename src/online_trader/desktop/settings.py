@@ -21,6 +21,7 @@ _LOGGER_NAME = "online_trader.desktop.settings"
 _TRADE_LABELS = {
     "max_volume": "策略数量上限（手）", "max_risk_ratio": "风险度参数",
     "max_daily_orders": "每日报单上限", "max_net_loss_stops": "名义净亏止损倍数",
+    "consecutive_loss_stop_enabled": "连损次数日停", "max_consecutive_loss_stops": "日停连损次数",
     "close_before_seconds": "收盘退出提前量（秒）", "trailing_activate_ratio": "普通移动激活比例",
     "trailing_pullback_ratio": "普通移动回撤参数", "stop_day_on_trailing": "移动退出后日停",
     "protect_80_enabled": "利润保护", "protect_80_ratio": "保护激活比例",

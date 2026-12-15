@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from online_trader.domain.values import decimal_text
+from online_trader.dsv_core.business_statistics import daily_loss_stop_evaluation
 from online_trader.dsv_core.transition import price_value
 from online_trader.gateway.native_days import (
     ATTRIBUTION_CONFIRMED_OTHER_DAY,
@@ -166,10 +167,15 @@ def summarize_today_trades(
     if max_daily > 0 and target_count >= max_daily:
         day_stop = True
         day_stop_reason = day_stop_reason or 'DAILY_TARGET_LIMIT'
-    max_stops = Decimal(str(trade_settings.get('max_net_loss_stops') or 0))
-    if max_stops > 0 and stop_offset > 0 and net_loss >= stop_offset * max_stops:
+    stop_eval = daily_loss_stop_evaluation(
+        loss=net_loss, stop_streak=stop_streak, stop_offset=stop_offset, trade=trade_settings,
+    )
+    if stop_eval['net_loss_triggered']:
         day_stop = True
         day_stop_reason = day_stop_reason or 'NET_LOSS_STOP'
+    if stop_eval['streak_triggered']:
+        day_stop = True
+        day_stop_reason = day_stop_reason or 'CONSECUTIVE_LOSS_STOP'
 
     return {
         'external_open_count': len(external_opens),

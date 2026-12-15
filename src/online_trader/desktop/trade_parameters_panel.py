@@ -510,7 +510,12 @@ class TradeParametersPanel(QWidget):
             self._make_input('max_daily_orders', '每日最大报单数', 'int', card, unit='笔',
                              tooltip='每品种每日最多允许的策略开仓次数'),
             self._make_input('max_net_loss_stops', '日停净亏倍数', 'int', card, unit='倍止损',
-                             tooltip='当日净亏达到该倍数的单笔止损额时触发日停（0 表示不限）'),
+                             tooltip='当日净亏达到该倍数的单笔止损额时触发日停（0 表示不限；与连损次数满足其一即停）'),
+            self._make_switch_with_inline(
+                'consecutive_loss_stop_enabled', '连损次数日停', card,
+                switch_tip='启用后，连续亏损达到设定笔数时触发当日停开（与日停净亏倍数满足其一即停）',
+                inline_specs=(('input', 'max_consecutive_loss_stops', '连续', 'int', '笔', '触发当日停开的连续亏损笔数（默认 2，0 表示不限）', 64),),
+            ),
             self._make_input('month_stop_days', '月度连续亏损日停', 'int', card, unit='天',
                              tooltip='连续亏损达到该交易日数后触发月停'),
             self._make_switch_with_inline(

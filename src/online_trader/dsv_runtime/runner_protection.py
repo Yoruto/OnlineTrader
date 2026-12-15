@@ -385,6 +385,7 @@ class RunnerProtectionMixin:
                     position['rollback_exit'] = {'reason': 'ADVERSE_SLIPPAGE', 'at': frame['wall_time'],
                                                  'price': None, 'slip': str(slip)}
                     row['net_loss'] = decimal_text(Decimal(row['net_loss']) + Decimal(str(slip)))
+                    row['stop_streak'] = row.get('stop_streak', 0) + 1
                     if self._trade['entry_slip_abort_stop_day']:
                         row.update(day_stop=True, day_stop_reason='ADVERSE_SLIPPAGE')
                     return [{'reason': 'ADVERSE_SLIPPAGE', 'remaining': 0, 'slip': str(slip), 'rule_ids': ['D04', 'D08']}]
@@ -465,10 +466,13 @@ class RunnerProtectionMixin:
                 if timing:
                     position['protection_request_quote'] = content_hash([frame['session_id'], market['tick']])
                     timing.arm(position, 'protection_sync', position['id'], 5)
-                if reason in {'TAKE_PROFIT', 'TRAILING_STOP', 'PROTECTED_FLOOR'}:
-                    row['stop_streak'] = 0
                 loss = (Decimal(position['stop']) if reason == 'STOP_LOSS' else
                         -Decimal(position['profit']) if reason == 'TAKE_PROFIT' else -Decimal(nominal_move))
+                if reason in {'TAKE_PROFIT', 'TRAILING_STOP', 'PROTECTED_FLOOR'}:
+                    if loss > 0:
+                        row['stop_streak'] = row.get('stop_streak', 0) + 1
+                    else:
+                        row['stop_streak'] = 0
                 row['net_loss'] = decimal_text(Decimal(row['net_loss']) + loss)
                 # Frozen _run 7825-7830: ordinary take-profit, not trailing
                 # or the 80% floor; do not overwrite an existing day-stop cause.
@@ -553,6 +557,7 @@ class RunnerProtectionMixin:
                     if position['direction'] == 'SHORT':
                         movement = -movement
                     row['net_loss'] = decimal_text(Decimal(row['net_loss']) - movement)
+                    row['stop_streak'] = row.get('stop_streak', 0) + 1 if movement < 0 else 0
             close['nominal_price_status'] = 'UNDETERMINED' if last is None else 'BOOKED'
             if is_night and row.get('night_reference'):
                 row['night_reference']['fallback'] = position['direction']
@@ -624,5 +629,6 @@ class RunnerProtectionMixin:
                 if position['direction'] == 'SHORT':
                     movement = -movement
                 row['net_loss'] = decimal_text(Decimal(row['net_loss']) - movement)
+                row['stop_streak'] = row.get('stop_streak', 0) + 1 if movement < 0 else 0
         return {'reason': 'SCHEDULED_CLOSE' if first else 'SCHEDULED_CLOSE_PENDING',
                 'remaining': 0, 'price_mode': position['close_mode'], 'rule_ids': ['D06', 'D11']}
