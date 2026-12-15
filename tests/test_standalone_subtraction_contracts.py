@@ -184,9 +184,151 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
             newer_target=False,
         ))
 
+    def test_call_returned_open_waits_30s_ttl_while_unknown_and_reduce_stay_8s(self) -> None:
+        from unittest.mock import patch
+        from online_trader.dsv_runtime.sdk_adapter import DsvSdkAdapter
+        from online_trader.scheduling.clock import NS_PER_SECOND
+
+        t0 = 1_000 * NS_PER_SECOND
+        adapter = DsvSdkAdapter.__new__(DsvSdkAdapter)
+        adapter._local_returns = {'c-open-ret', 'c-red-ret'}
+        adapter.connection = None
+        adapter.epoch = 'e-ttl'
+        adapter.order_id = lambda child_id: f'nat-{child_id}'
+        diags: list[dict] = []
+        adapter._emit_throttled_diag = lambda _key, _ev, **kw: diags.append(kw)
+
+        state = {
+            'orders': {
+                'c-open-ret': {
+                    'child_order_id': 'c-open-ret', 'contract_id': CONTRACT, 'position_id': 'p1',
+                    'effect': 'OPEN', 'send_state': 'CALL_RETURNED', 'broker_state': None,
+                    'terminal_confirmed': False, 'native_trading_day': DAY, 'original_qty': 1, 'filled_qty': 0,
+                },
+                'c-open-unk': {
+                    'child_order_id': 'c-open-unk', 'contract_id': CONTRACT, 'position_id': 'p2',
+                    'effect': 'OPEN', 'send_state': 'UNKNOWN', 'broker_state': None,
+                    'terminal_confirmed': False, 'native_trading_day': DAY, 'original_qty': 1, 'filled_qty': 0,
+                },
+                'c-red-ret': {
+                    'child_order_id': 'c-red-ret', 'contract_id': CONTRACT, 'position_id': 'p3',
+                    'effect': 'REDUCE', 'send_state': 'CALL_RETURNED', 'broker_state': None,
+                    'terminal_confirmed': False, 'native_trading_day': DAY, 'original_qty': 1, 'filled_qty': 0,
+                },
+            },
+        }
+        now_box = [t0]
+        with patch('online_trader.dsv_runtime.sdk_reconciliation.time.monotonic_ns', side_effect=lambda: now_box[0]):
+            self.assertEqual(
+                adapter._reconcile_unconfirmed_orders(state, {}, {}, [], day=DAY, day_held=False, snapshot_complete=True, reconcile=False),
+                [],
+            )
+            # At +9s: UNKNOWN OPEN and CALL_RETURNED REDUCE expire at 8s; CALL_RETURNED OPEN remains tracked for 30s!
+            now_box[0] = t0 + 9 * NS_PER_SECOND
+            absent_9s = adapter._reconcile_unconfirmed_orders(
+                state, {}, {}, [], day=DAY, day_held=False, snapshot_complete=True, reconcile=False,
+            )
+            self.assertEqual(set(absent_9s), {'c-open-unk', 'c-red-ret'})
+            self.assertTrue(all(d['ttl_seconds'] == 8.0 for d in diags))
+            for cid in absent_9s:
+                state['orders'][cid]['terminal_confirmed'] = True
+
+            # At +29s: CALL_RETURNED OPEN is STILL retained (not dropped prematurely before 30s).
+            now_box[0] = t0 + 29 * NS_PER_SECOND
+            self.assertEqual(
+                adapter._reconcile_unconfirmed_orders(state, {}, {}, [], day=DAY, day_held=False, snapshot_complete=True, reconcile=False),
+                [],
+            )
+
+            # At +31s: CALL_RETURNED OPEN finally expires via 30s TTL.
+            diags.clear()
+            now_box[0] = t0 + 31 * NS_PER_SECOND
+            absent_31s = adapter._reconcile_unconfirmed_orders(
+                state, {}, {}, [], day=DAY, day_held=False, snapshot_complete=True, reconcile=False,
+            )
+            self.assertEqual(absent_31s, ['c-open-ret'])
+            self.assertEqual(diags[0]['ttl_seconds'], 30.0)
+
+    def test_late_open_trade_recovery_retains_strategy_protection_without_forcing_flatten(self) -> None:
+        profile = self._single_contract_profile(
+            order_volume=5, open_offset='30', stop_offset='20', profit_offset='60', max_daily_orders=2,
+        )
+        sent: list[dict] = []
+        port = SimpleNamespace(send=lambda eff: sent.append(dict(eff)), cancel=lambda _eff: None)
+        with TemporaryDirectory() as tmp:
+            session = DsvSession(
+                Path(tmp) / 'j.sqlite',
+                account_key='DEV:late-trade-protect',
+                provider='OFFLINE',
+                trading_day=DAY,
+                profile=profile,
+                port=port,
+            )
+            try:
+                session.command({'id': 'cmd-start', 'action': 'START'})
+                # Round 1: signal triggers 5-lot LONG open at 7800.
+                r1 = session.apply_round(self._round_frame(
+                    1, wall_time=f'{DAY}T01:10:00Z', last='7800', day_low='7770', day_high='7801',
+                    candle_id='bar-1', standalone_external_model=False,
+                ))
+                self.assertEqual(r1['decisions'][0]['reason'], 'NORMAL_ENTRY')
+                child_id = sent[0]['child_order_id']
+
+                # Round 2: broker snapshot is complete while ack delayed past TTL -> confirm absent retires position.
+                frame2 = self._round_frame(
+                    2, wall_time=f'{DAY}T01:10:32Z', last='7800', day_low='7770', day_high='7801',
+                    candle_id='bar-1', standalone_external_model=False,
+                )
+                frame2['broker_order_snapshot_complete'] = True
+                frame2['absent_orders'] = [child_id]
+                session.apply_round(frame2)
+                snap_retired = session.snapshot()
+                self.assertIsNone(snap_retired['symbols'][CONTRACT]['position'])
+                self.assertTrue(session._state['retired_positions'])
+
+                # Round 3: late exchange fill pushes @ 7800 within neutral zone (stop=7780, profit=7860) ->
+                # MUST restore protection WITHOUT forcing exit_target=0!
+                r3 = session.apply_round(self._round_frame(
+                    3, wall_time=f'{DAY}T01:12:09Z', last='7802', day_low='7770', day_high='7805',
+                    candle_id='bar-2', long_qty=5, long_today=5, standalone_external_model=False,
+                    native=[
+                        {'kind': 'ORDER', 'child_order_id': child_id, 'native_order_id': 'nat-late-1',
+                         'status': 'FINISHED', 'filled_qty': 5, 'trading_day': DAY},
+                        {'kind': 'TRADE', 'child_order_id': child_id, 'native_order_id': 'nat-late-1',
+                         'native_trade_id': 'trd-late-1', 'quantity': 5, 'price': '7800', 'fill_day': DAY},
+                    ],
+                ))
+                pos3 = session.snapshot()['symbols'][CONTRACT]['position']
+                self.assertIsNotNone(pos3)
+                self.assertEqual(pos3['owned'], 5)
+                self.assertTrue(pos3['entry_stopped'])
+                self.assertFalse(pos3['preserve_open_on_stop'])
+                self.assertIsNone(pos3['exit_target'])
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(r3['decisions'][0]['reason'], 'POSITION_OR_ENTRY_PENDING')
+
+                # Round 4: price actually hits stop-loss (7780 <= 7800 - 20) -> now strict exit fires!
+                r4 = session.apply_round(self._round_frame(
+                    4, wall_time=f'{DAY}T01:13:00Z', last='7780', day_low='7770', day_high='7805',
+                    candle_id='bar-3', long_qty=5, long_today=5, standalone_external_model=False,
+                ))
+                self.assertEqual(len(sent), 2)
+                self.assertEqual(
+                    session.snapshot()['orders'][sent[1]['child_order_id']]['effect'],
+                    'REDUCE',
+                )
+                self.assertEqual(sent[1]['direction'], 'SELL')
+                self.assertEqual(sent[1]['quantity'], 5)
+                self.assertEqual(r4['decisions'][0]['reason'], 'STOP_LOSS')
+            finally:
+                session.close()
+
     def test_runner_preview_external_stats_uses_per_contract_position_known(self) -> None:
-        profile, _ = load_confirmed_baseline()
-        contracts = [row['code'] for row in profile.to_settings()['symbols'][:2]]
+        base, _ = load_confirmed_baseline()
+        rec = base.to_record()
+        rec['settings']['symbols'] = rec['settings']['symbols'][:2]
+        profile = DsvProfile.from_record(rec)
+        contracts = [row['code'] for row in profile.to_settings()['symbols']]
         with TemporaryDirectory() as tmp:
             session = DsvSession(
                 Path(tmp) / 'j.sqlite',
@@ -198,12 +340,8 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
             )
             try:
                 state = session._state
-                state['startup_recovery'] = {
-                    contracts[0]: {'locked_by_boot': True},
-                    contracts[1]: {'locked_by_boot': True},
-                }
-                # Account-wide positions incomplete because of an unconfigured contract,
-                # while contracts[0] itself has position_known=True.
+                # Non-blocking standalone accounting: today_trades statistics apply per contract without locked_by_boot,
+                # while per-contract position_known=False only isolates contracts[1] from entry during apply_round.
                 frame = {
                     'account_positions_complete': False,
                     'market': [
@@ -229,7 +367,37 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
                 }
                 session._update_external_statistics(state, frame, DAY)
                 self.assertEqual(state['symbols'][contracts[0]]['external_open_count'], 1)
-                self.assertEqual(state['symbols'][contracts[1]].get('external_open_count', 0), 0)
+                self.assertEqual(state['symbols'][contracts[1]]['external_open_count'], 1)
+                session.command({'id': 'cmd-start', 'action': 'START'})
+                round_res = session.apply_round({
+                    'id': 'r-per-contract-known', 'sequence': 1, 'session_id': 's1',
+                    'wall_time': f'{DAY}T01:10:00Z', 'monotonic_ms': 1000, 'synchronized': True, 'sync_orders': [],
+                    'market': [
+                        {
+                            'contract_id': contracts[0], 'ticks': [{'native_time': f'{DAY}T01:10:00Z', 'candle_id': 'b1',
+                                'last': '1000', 'open': '1000', 'day_high': '1005', 'day_low': '995',
+                                'bid1': '999', 'ask1': '1001', 'tick_size': '1', 'lower_limit': '900', 'upper_limit': '1100'}],
+                            'opening_session': False, 'session_open': f'{DAY}T01:00:00Z', 'session_close': f'{DAY}T07:00:00Z',
+                            'long_qty': 0, 'long_today': 0, 'long_historical': 0, 'short_qty': 0, 'short_today': 0, 'short_historical': 0,
+                            'available': '500000', 'margin_per_lot': '10000', 'multiplier': '10',
+                            'position_known': True, 'standalone_external_model': True, 'manual_long': 0, 'manual_short': 0,
+                        },
+                        {
+                            'contract_id': contracts[1], 'ticks': [{'native_time': f'{DAY}T01:10:00Z', 'candle_id': 'b1',
+                                'last': '2000', 'open': '2000', 'day_high': '2005', 'day_low': '1995',
+                                'bid1': '1999', 'ask1': '2001', 'tick_size': '1', 'lower_limit': '1800', 'upper_limit': '2200'}],
+                            'opening_session': False, 'session_open': f'{DAY}T01:00:00Z', 'session_close': f'{DAY}T07:00:00Z',
+                            'long_qty': 0, 'long_today': 0, 'long_historical': 0, 'short_qty': 0, 'short_today': 0, 'short_historical': 0,
+                            'available': '500000', 'margin_per_lot': '10000', 'multiplier': '10',
+                            'position_known': False, 'standalone_external_model': True, 'manual_long': 0, 'manual_short': 0,
+                        },
+                    ],
+                    'native': [],
+                })
+                deferred = [d for d in round_res['decisions'] if d.get('contract_id') == contracts[1]]
+                healthy = [d for d in round_res['decisions'] if d.get('contract_id') == contracts[0]]
+                self.assertEqual(deferred[0]['reason'], 'DEFERRED_FACTS_INCOMPLETE')
+                self.assertNotEqual(healthy[0]['reason'], 'DEFERRED_FACTS_INCOMPLETE')
             finally:
                 session.close()
 
@@ -524,7 +692,7 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
             finally:
                 session.close()
 
-    def test_unproved_same_side_inventory_adopts_and_tops_up_at_entry_point_without_flattening(self) -> None:
+    def test_unproved_same_side_inventory_converges_to_zero_before_opening_new_entry(self) -> None:
         profile = self._single_contract_profile(
             order_volume=5, open_offset='30', stop_offset='20', profit_offset='60', max_daily_orders=2,
         )
@@ -533,7 +701,7 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             session = DsvSession(
                 Path(tmp) / 'j.sqlite',
-                account_key='DEV:topup-unproved',
+                account_key='DEV:conv-before-open',
                 provider='OFFLINE',
                 trading_day=DAY,
                 profile=profile,
@@ -542,57 +710,26 @@ class StandaloneSubtractionContractsTests(unittest.TestCase):
             try:
                 session.command({'id': 'cmd-start', 'action': 'START'})
 
-                # Round 1: 2 unproved LONG lots, price NOT at entry point (7795 < 7800) -> CONVERGENCE_FLATTEN_PENDING.
+                # Round 1: 2 unproved non-manual LONG lots even at valid LONG entry price -> MUST wait for convergence!
                 r1 = session.apply_round(self._round_frame(
-                    1, wall_time=f'{DAY}T01:10:00Z', last='7795', day_low='7770', day_high='7798',
-                    candle_id='bar-1', long_qty=2,
+                    1, wall_time=f'{DAY}T01:11:00Z', last='7801', day_low='7770', day_high='7802',
+                    candle_id='bar-1', long_qty=2, long_today=1, long_historical=1,
                 ))
                 self.assertEqual(r1['decisions'][0]['reason'], 'CONVERGENCE_FLATTEN_PENDING')
                 self.assertEqual(sent, [])
+                self.assertIsNone(session.snapshot()['symbols'][CONTRACT]['position'])
 
-                # Round 2: price IS at valid LONG entry point (7801 >= 7800, within cap) -> adopts 2 and buys 3!
+                # Round 2: once non-manual inventory reaches 0, valid entry signal opens fresh 5-lot strategy position cleanly.
                 r2 = session.apply_round(self._round_frame(
-                    2, wall_time=f'{DAY}T01:11:00Z', last='7801', day_low='7770', day_high='7802',
-                    candle_id='bar-2', long_qty=2, long_today=1, long_historical=1,
+                    2, wall_time=f'{DAY}T01:12:00Z', last='7805', day_low='7770', day_high='7806',
+                    candle_id='bar-2', long_qty=0, long_today=0, long_historical=0,
                 ))
                 self.assertEqual(r2['decisions'][0]['reason'], 'NORMAL_ENTRY')
                 self.assertEqual(len(sent), 1)
                 open_child = sent[0]['child_order_id']
                 self.assertEqual(session.snapshot()['orders'][open_child]['effect'], 'OPEN')
                 self.assertEqual(sent[0]['direction'], 'BUY')
-                self.assertEqual(sent[0]['quantity'], 3)
-                pos = session.snapshot()['symbols'][CONTRACT]['position']
-                self.assertEqual(pos['owned'], 2)
-                self.assertEqual(pos['quantity'], 5)
-                self.assertEqual(pos['today'], 1)
-                self.assertEqual(pos['historical'], 1)
-            finally:
-                session.close()
-
-        # Excess unproved same-side (7 lots) at valid entry point (wants 5) -> adopts 5 with 0 OPEN orders.
-        sent_excess: list[dict] = []
-        port_excess = SimpleNamespace(send=lambda eff: sent_excess.append(dict(eff)), cancel=lambda _eff: None)
-        with TemporaryDirectory() as tmp:
-            session = DsvSession(
-                Path(tmp) / 'j2.sqlite',
-                account_key='DEV:topup-unproved-excess',
-                provider='OFFLINE',
-                trading_day=DAY,
-                profile=profile,
-                port=port_excess,
-            )
-            try:
-                session.command({'id': 'cmd-start', 'action': 'START'})
-                r = session.apply_round(self._round_frame(
-                    1, wall_time=f'{DAY}T01:11:00Z', last='7801', day_low='7770', day_high='7802',
-                    candle_id='bar-1', long_qty=7, long_today=7, long_historical=0,
-                ))
-                self.assertEqual(r['decisions'][0]['reason'], 'NORMAL_ENTRY')
-                self.assertEqual(sent_excess, [])
-                pos = session.snapshot()['symbols'][CONTRACT]['position']
-                self.assertEqual(pos['owned'], 5)
-                self.assertEqual(pos['quantity'], 5)
-                self.assertTrue(pos['entry_stopped'])
+                self.assertEqual(sent[0]['quantity'], 5)
             finally:
                 session.close()
 

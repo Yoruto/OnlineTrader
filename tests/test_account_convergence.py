@@ -115,6 +115,7 @@ def _offline_frame(
             }],
             'opening_session': True,
             'market_session_active': True,
+            'position_known': True,
             'standalone_external_model': True,
             'external_active_orders': bool(
                 any(o['contract_id'] == CONTRACT for o in (non_strategy_orders or ()))
@@ -512,7 +513,7 @@ class AccountConvergenceTests(unittest.TestCase):
         dce_opens = [item for item in inserted if item['symbol'] == 'DCE.p2701' and item['offset'] == 'OPEN']
         self.assertEqual(len(dce_opens), 1, msg=f'step_receipt={step_receipt}')
 
-    def test_sdk_adapter_plan_b_startup_retains_proved_and_flattens_excess_only_on_arm(self):
+    def test_sdk_adapter_disarmed_sync_zeros_target_and_flattens_legacy_only_on_arm(self):
         t0 = int(datetime(2026, 11, 13, 1, 5, 0, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
         t_fill = int(datetime(2026, 11, 13, 1, 8, 10, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
         quotes = {
@@ -543,29 +544,21 @@ class AccountConvergenceTests(unittest.TestCase):
             quotes=quotes, positions=positions, orders=orders, trades=trades, serials=serials,
             configured_code='SHFE.ag2702',
         )
-        # DISARMED startup sync runs Plan B cleanly without raising canonical_bytes range errors or placing orders!
+        # DISARMED startup sync previews target=0 (no Plan B historical adoption) and places zero orders.
         adapter.step(session, trading_day=DAY, complete=True)
         self.assertEqual(inserted, [])
         snap = session.snapshot()
-        self.assertTrue(snap['startup_inferred'])
-        inf = snap['startup_inference']['SHFE.ag2702']
-        self.assertEqual(inf['target_long'], 5, msg=f'Unexpected Plan B inference: {inf}')
-        self.assertEqual(inf['target_short'], 0)
-        self.assertEqual(snap['symbols']['SHFE.ag2702']['position']['owned'], 5)
-        self.assertEqual(snap['convergence_status']['SHFE.ag2702']['excess_long'], 3)
+        self.assertIsNone(snap['symbols']['SHFE.ag2702']['position'])
+        self.assertEqual(snap['convergence_status']['SHFE.ag2702']['excess_long'], 8)
         self.assertEqual(snap['convergence_status']['SHFE.ag2702']['excess_short'], 2)
+        self.assertEqual(snap['symbols']['SHFE.ag2702']['external_open_count'], 1)
 
-        # Even if quote drops through stop loss while still DISARMED, ZERO exits or closes fire before START,
-        # but read-only protection review updates the inferred target to 0 before ARM.
+        # Even if quote moves while still DISARMED, ZERO exits or closes fire before START.
         quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:01.000000'
         quotes['SHFE.ag2702'].last_price = 7505.0
         quotes['SHFE.ag2702'].bid_price1 = 7504.0
         adapter.step(session, trading_day=DAY, complete=True)
         self.assertEqual(inserted, [])
-        snap_after_drop = session.snapshot()
-        self.assertIsNone(snap_after_drop['symbols']['SHFE.ag2702']['position'])
-        self.assertEqual(snap_after_drop['startup_inference']['SHFE.ag2702']['target_long'], 0)
-        self.assertEqual(snap_after_drop['startup_inference']['SHFE.ag2702']['reason'], 'PROVED_SHOULD_HAVE_EXITED')
 
         # User clicks START -> flattens all 8 LONG (CLOSETODAY) and 2 opposite SHORT (CLOSETODAY).
         session.command({'id': 'cmd-start', 'action': 'START'})
@@ -608,6 +601,17 @@ class AccountConvergenceTests(unittest.TestCase):
             configured_code='DCE.p2701',
         )
         adapter.step(session, trading_day=DAY, complete=True)
+        session._state['symbols']['DCE.p2701']['position'] = {
+            'id': 'pos-dce-active', 'target_id': 'tgt-dce-1', 'target_revision': 1,
+            'contract_id': 'DCE.p2701', 'direction': 'LONG', 'quantity': 5, 'owned': 5,
+            'entry_filled': 5, 'legacy_owned': 5, 'entry_notional': '5300',
+            'theory': '1060', 'cap': '1060', 'stop': '20', 'profit': '40', 'mode': 'ACTIVE',
+            'peak': '0', 'protected': False, 'half_stage': 0, 'exit_target': None,
+            'order_ms': '0', 'submitted_at': '0', 'context_at': '0',
+            'entry_stopped': True, 'preserve_open_on_stop': True,
+            'children': [], 'fills': [], 'open_day': DAY, 'entry_kind': 'NORMAL_ENTRY',
+            'multiplier': '10', 'sdk_multiplier': '10', 'activated_in_boot': True,
+        }
         session.command({'id': 'cmd-start', 'action': 'START'})
         quotes['DCE.p2701'].datetime = '2026-11-13 09:10:01.000000'
         adapter.step(session, trading_day=DAY, complete=True)
@@ -689,6 +693,17 @@ class AccountConvergenceTests(unittest.TestCase):
             configured_code='SHFE.ag2702',
         )
         adapter.step(session, trading_day=DAY, complete=True)
+        session._state['symbols']['SHFE.ag2702']['position'] = {
+            'id': 'pos-ag-active', 'target_id': 'tgt-ag-1', 'target_revision': 1,
+            'contract_id': 'SHFE.ag2702', 'direction': 'LONG', 'quantity': 5, 'owned': 5,
+            'entry_filled': 5, 'legacy_owned': 5, 'entry_notional': '37700',
+            'theory': '7540', 'cap': '7540', 'stop': '20', 'profit': '40', 'mode': 'ACTIVE',
+            'peak': '0', 'protected': False, 'half_stage': 0, 'exit_target': None,
+            'order_ms': '0', 'submitted_at': '0', 'context_at': '0',
+            'entry_stopped': True, 'preserve_open_on_stop': True,
+            'children': [], 'fills': [], 'open_day': DAY, 'entry_kind': 'NORMAL_ENTRY',
+            'multiplier': '15', 'sdk_multiplier': '15', 'activated_in_boot': True,
+        }
         # ARM while price is still safe (7550), then drop through stop loss (7505) on the same ARMED round!
         session.command({'id': 'cmd-start', 'action': 'START'})
         quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:01.000000'
@@ -1194,8 +1209,8 @@ class AccountConvergenceTests(unittest.TestCase):
         self.assertGreaterEqual(kline_calls[0][2], 555 + 180)
         adapter.step(session, trading_day=DAY, complete=True)
         snap = session.snapshot()
-        self.assertEqual(snap['startup_recovery']['SHFE.ag2702']['status'], 'PROVED')
-        self.assertEqual(snap['startup_inference']['SHFE.ag2702']['target_long'], 5)
+        self.assertTrue(snap['synchronized'])
+        self.assertEqual(snap['symbols']['SHFE.ag2702']['external_open_count'], 1)
 
     def test_late_kline_serial_ready_isolated_pending_does_not_flatten_or_cancel_ext_and_recovers(self):
         t0 = int(datetime(2026, 11, 13, 1, 5, 0, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
@@ -1246,11 +1261,9 @@ class AccountConvergenceTests(unittest.TestCase):
         )
         adapter.step(session, trading_day=DAY, complete=True)
         snap1 = session.snapshot()
-        # Non-blocking principle: KLINE_NOT_READY degrades directly to UNPROVED (target 0) instead of EVIDENCE_PENDING.
-        self.assertEqual(snap1['startup_recovery']['SHFE.ag2702']['status'], 'UNPROVED')
-        self.assertEqual(snap1['startup_recovery']['SHFE.ag2702']['pending_reasons'], ['KLINE_NOT_READY'])
-        self.assertEqual(snap1['startup_recovery']['DCE.p2701']['status'], 'PROVED')
-        self.assertTrue(snap1['startup_inferred'])
+        # Non-blocking principle: unready kline serial never stalls startup or healthy contracts.
+        self.assertTrue(snap1['synchronized'])
+        self.assertEqual(snap1['convergence_status']['SHFE.ag2702']['excess_long'], 5)
 
         # ARM while ag2702 has non-manual holdings + non-manual active order:
         # - ag2702 cancels non-manual order & converges to target 0 cleanly without blocking;
@@ -1362,18 +1375,11 @@ class AccountConvergenceTests(unittest.TestCase):
         )
         adapter.step(session, trading_day=DAY, complete=True)
         snap = session.snapshot()
-        # Non-blocking principle: unconfirmed historical trade degrades directly to UNPROVED (target 0), never EVIDENCE_PENDING.
-        self.assertEqual(snap['startup_recovery']['SHFE.ag2702']['status'], 'UNPROVED')
-        self.assertEqual(snap['startup_recovery']['SHFE.ag2702']['unconfirmed_trade_count'], 1)
+        # Non-blocking principle: unconfirmed historical trade flags trade_statistics_pending without blocking DISARMED/START.
+        self.assertTrue(snap['symbols']['SHFE.ag2702']['trade_statistics_pending'])
+        self.assertFalse(snap['running'])
 
-        # REFRESH_STARTUP_EVIDENCE bumps refresh seq and re-collects without arming.
-        ref_receipt = adapter.command(session, {
-            'id': 'cmd-refresh-1', 'action': 'REFRESH_STARTUP_EVIDENCE', 'contract_ids': ['SHFE.ag2702'],
-        })
-        self.assertEqual(ref_receipt['decisions'][0]['reason'], 'STARTUP_EVIDENCE_REFRESHED')
-        self.assertFalse(session.snapshot()['running'])
-
-        # Once armed, non-manual holdings on both sides converge cleanly to target 0 without deadlocking in EVIDENCE_PENDING.
+        # Once armed, non-manual holdings on both sides converge cleanly to target 0 without blocking on unconfirmed fills.
         session.command({'id': 'cmd-arm-after', 'action': 'START'})
         quotes['SHFE.ag2702'].datetime = '2026-11-13 09:10:01.000000'
         step_res = adapter.step(session, trading_day=DAY, complete=True)
@@ -1386,7 +1392,7 @@ class AccountConvergenceTests(unittest.TestCase):
             for o in inserted
         ))
         self.assertNotIn('STARTUP_EVIDENCE_PENDING', [d.get('reason') for d in step_res['decisions']])
-        self.assertEqual(session.snapshot()['startup_recovery']['SHFE.ag2702']['unconfirmed_trade_count'], 1)
+        self.assertTrue(session.snapshot()['symbols']['SHFE.ag2702']['trade_statistics_pending'])
 
     def test_hot_add_rejects_in_flight_convergence_and_roll_day_clears_stale_startup_metadata(self):
         from online_trader.errors import TraderError
@@ -1421,12 +1427,12 @@ class AccountConvergenceTests(unittest.TestCase):
             session.check_parameter_save({'id': 'save-1', 'action': 'SAVE_PARAMETERS', 'profile': new_rec})
         self.assertEqual(ctx.exception.code, 'E_SCOPE')
 
-        # Clear stale startup metadata on _roll_day for flat contracts.
+        # Clear intraday statistics on _roll_day.
         session._state['orders'].pop('conv-m-1', None)
-        self.assertIn('DCE.p2701', session._state['startup_recovery'])
+        session._state['symbols']['DCE.p2701']['target_count'] = 2
         session._roll_day(session._state, '2026-11-16')
-        self.assertNotIn('DCE.p2701', session._state['startup_recovery'])
-        self.assertFalse(session._state['startup_inferred'])
+        self.assertEqual(session._state['symbols']['DCE.p2701']['target_count'], 0)
+        self.assertEqual(session._state['auth_mode'], 'NOT_STARTED')
 
     def test_roll_day_resets_clean_prior_position_and_flat_active_boot_for_intraday_flattening(self):
         from online_trader.scheduling.clock import ClockSample
@@ -1515,11 +1521,6 @@ class AccountConvergenceTests(unittest.TestCase):
             'send_state': 'NATIVE_SEEN', 'broker_state': 'CANCELLED', 'terminal_confirmed': True,
             'original_qty': 3, 'filled_qty': 0, 'reported_fill_qty': 0,
         }
-        session._state['startup_recovery']['SHFE.ag2702']['locked_by_boot'] = True
-        session._state['startup_recovery']['SHFE.ag2702']['lifecycle_state'] = 'ACTIVE_IN_BOOT'
-        session._state['startup_recovery']['DCE.p2701']['locked_by_boot'] = True
-        session._state['startup_recovery']['DCE.p2701']['lifecycle_state'] = 'ACTIVE_IN_BOOT'
-
         # Roll to Day 2 with 5 historical long lots on SHFE.ag2702 and missing Day 2 K-line on SHFE.ag2702.
         positions['SHFE.ag2702'].pos_long = 5
         positions['SHFE.ag2702'].pos_long_his = 5
@@ -1528,8 +1529,7 @@ class AccountConvergenceTests(unittest.TestCase):
         session._roll_day(session._state, day2)
         snap_rolled = session.snapshot()
         self.assertIsNone(snap_rolled['symbols']['SHFE.ag2702']['position'])
-        self.assertEqual(snap_rolled['startup_recovery'], {})
-        self.assertFalse(snap_rolled['startup_inferred'])
+        self.assertEqual(snap_rolled['auth_mode'], 'NOT_STARTED')
 
         # Advance adapter clock to Day 2 09:10 BJT.
         adapter.grant = day2_grant
@@ -1555,11 +1555,8 @@ class AccountConvergenceTests(unittest.TestCase):
         # Iron law (Stage 06): after cross-day rollover, auth_mode resets to NOT_STARTED -> ZERO auto orders!
         self.assertFalse(snap_d2_disarmed['running'])
         self.assertEqual(snap_d2_disarmed['auth_mode'], 'NOT_STARTED')
-        self.assertEqual(snap_d2_disarmed['startup_recovery']['SHFE.ag2702']['status'], 'UNPROVED')
-        self.assertEqual(snap_d2_disarmed['startup_recovery']['SHFE.ag2702']['reason'], 'UNPROVED_OVERNIGHT_POSITION')
-        self.assertEqual(snap_d2_disarmed['startup_inference']['SHFE.ag2702']['target_long'], 0)
-        self.assertEqual(snap_d2_disarmed['startup_recovery']['DCE.p2701']['status'], 'PROVED')
-        self.assertEqual(snap_d2_disarmed['startup_recovery']['DCE.p2701']['lifecycle_state'], 'RECOVERED')
+        self.assertEqual(snap_d2_disarmed['convergence_status']['SHFE.ag2702']['excess_long'], 5)
+        self.assertEqual(snap_d2_disarmed['convergence_status']['DCE.p2701']['status'], 'ALIGNED')
         self.assertEqual(inserted, [])
 
         # Once user clicks START (TRADING), unified convergence immediately closes the 5 overnight SHFE.ag2702 lots!

@@ -708,6 +708,7 @@ class FakeBroker:
                 if include_external_orders:
                     row["standalone_external_model"] = True
                     row["external_active_orders"] = code in ext_contracts
+                row.setdefault("position_known", True)
                 market_rows.append(row)
             frame = {
                 "id": frame_id,

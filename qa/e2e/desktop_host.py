@@ -86,12 +86,13 @@ def _desktop_host_main(
         repository = ParameterConfigRepository(runtime_root)
         if persistent_account is not None:
             if profile_record is not None:
+                parsed = DsvProfile.from_record(profile_record)
                 with param_path.open("xb") as defaults:
-                    defaults.write(canonical_bytes(profile_record))
+                    defaults.write(parsed.to_json().encode("utf-8"))
             settings = repository.load_effective()
         else:
             settings = DsvProfile.from_record(profile_record) if profile_record is not None else profile()
-            param_path.write_bytes(canonical_bytes(settings.to_record()))
+            param_path.write_bytes(settings.to_json().encode("utf-8"))
         history_path = runtime_root / "history-cache.db"
         shutdown = {"ready": False}
 

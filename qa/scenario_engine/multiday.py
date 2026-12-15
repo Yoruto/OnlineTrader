@@ -35,6 +35,19 @@ from qa.scenario_engine.runner import _TriggerTracker, _git_commit_sha, build_de
 from qa.scenario_engine.synthesizer import GenerationMode, MarketSynthesizer, SynthesisSpec
 
 
+def _sync_unowned_after_broker_progress(scenario: TradingScenario) -> None:
+    """Decrement expected unowned positions after autonomous OrderMatcher close fills."""
+    if not scenario.oracle.expected_unowned_positions or scenario.broker is None:
+        return
+    pos_by_c = scenario.broker.snapshot().get("positions_by_contract") or {}
+    for cid, exp in list(scenario.oracle.expected_unowned_positions.items()):
+        pos = pos_by_c.get(cid) or {}
+        new_long = min(int(exp.get("long_qty", 0)), int(pos.get("long_qty", 0)))
+        new_short = min(int(exp.get("short_qty", 0)), int(pos.get("short_qty", 0)))
+        if new_long != exp.get("long_qty", 0) or new_short != exp.get("short_qty", 0):
+            scenario.oracle.set_unowned_position(cid, long_qty=new_long, short_qty=new_short)
+
+
 def _next_trading_day(current_day: str) -> str:
     parsed = datetime.strptime(current_day, "%Y-%m-%d").date()
     candidate = parsed + timedelta(days=1)
@@ -298,6 +311,7 @@ class MultiDayEnduranceRunner:
                             active_rules=active,
                             outbound_events=outcome.outbound_events,
                         )
+                        _sync_unowned_after_broker_progress(scenario)
                         day_tracker.observe_events(
                             now_ns=ns,
                             round_seq=outcome.round_seq,
@@ -308,6 +322,7 @@ class MultiDayEnduranceRunner:
                         )
 
                     matcher.flush_held_facts()
+                    _sync_unowned_after_broker_progress(scenario)
                     day_snap = scenario.broker.snapshot()
                     cov_items, _ = day_tracker.coverage()
                     daily_summaries.append({

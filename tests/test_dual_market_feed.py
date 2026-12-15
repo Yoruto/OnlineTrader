@@ -124,10 +124,10 @@ class MarketDataNormalizationAndConfigTests(unittest.TestCase):
     def test_config_loading_defaults_and_fail_closed_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg, meta = load_market_data_config(tmp)
-            self.assertEqual(cfg.effective_mode_p1, 'TQ_ONLY')
+            self.assertEqual(cfg.effective_mode, 'TQ_ONLY')
             self.assertEqual(meta['reason_code'], 'MARKET_DATA_CONFIG_ABSENT')
 
-            # Valid DUAL_SELECTED still stays DUAL_OBSERVE in P1/P2
+            # Legacy DUAL_SELECTED with enabled CTP still normalizes to DUAL_OBSERVE (TQ authoritative)
             (Path(tmp) / MARKET_DATA_CONFIG_FILENAME).write_text(
                 json.dumps({
                     'schema_version': 'ONLINE_TRADER_MARKET_DATA/1',
@@ -142,8 +142,7 @@ class MarketDataNormalizationAndConfigTests(unittest.TestCase):
             )
             cfg2, meta2 = load_market_data_config(tmp)
             self.assertEqual(meta2['status'], 'LOADED')
-            self.assertEqual(meta2['notice'], 'DUAL_SELECTED_NOT_ENABLED_IN_P1')
-            self.assertEqual(cfg2.effective_mode_p1, 'DUAL_OBSERVE')
+            self.assertEqual(cfg2.effective_mode, 'DUAL_OBSERVE')
 
             # Invalid front_url fails closed to TQ_ONLY without blocking startup
             (Path(tmp) / MARKET_DATA_CONFIG_FILENAME).write_text(
@@ -151,7 +150,7 @@ class MarketDataNormalizationAndConfigTests(unittest.TestCase):
                 encoding='utf-8',
             )
             cfg3, meta3 = load_market_data_config(tmp)
-            self.assertEqual(cfg3.effective_mode_p1, 'TQ_ONLY')
+            self.assertEqual(cfg3.effective_mode, 'TQ_ONLY')
             self.assertEqual(meta3['status'], 'INVALID_FALLBACK_TQ_ONLY')
 
 

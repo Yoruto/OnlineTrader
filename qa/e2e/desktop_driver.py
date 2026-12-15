@@ -63,6 +63,7 @@ def _qt_workbench_main(pipe_name: str, control, runtime_root: str | None = None)
             "trades_rows": _table_rows(tables.get("trades")),
             "blocks_rows": _table_rows(tables.get("blocks")),
             "view_boot_id": view.get("kernel_boot_id"),
+            "view_config_revision": (view.get("configuration") or {}).get("config_revision"),
             "view_entry_authority": view.get("entry_authority"),
             "view_synchronized": (view.get("connection") or {}).get("synchronized"),
             "view_owned_quantity": (view.get("current_responsibility") or {}).get("owned_quantity"),

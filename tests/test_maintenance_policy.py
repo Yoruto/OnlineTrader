@@ -25,11 +25,20 @@ def _base_snapshot(*, synchronized=True, running=False, symbols=None, orders=Non
 
 
 class MaintenancePolicyTests(unittest.TestCase):
-    def test_preview_only_startup_inference_position_allows_maintenance_in_monitoring(self):
-        snap = _base_snapshot(symbols={
+    def test_flat_snapshot_allows_maintenance_in_monitoring_and_owned_blocks(self):
+        flat = _base_snapshot(symbols={'DCE.p2701': {'position': None}})
+        summary_flat = evaluate_responsibility(flat, strategy_intent='STOPPED')
+        self.assertEqual(summary_flat['state'], 'NONE')
+        self.assertEqual(summary_flat['mode'], 'MONITORING')
+        self.assertEqual(summary_flat['protected_lots_total'], 0)
+        self.assertTrue(summary_flat['maintenance_allowed'])
+        self.assertEqual(summary_flat['blockers'], [])
+
+        # Even without child orders, any non-zero position on the session cycle requires draining/protection.
+        snap_owned = _base_snapshot(symbols={
             'DCE.p2701': {
                 'position': {
-                    'id': 'pos-preview-1',
+                    'id': 'pos-owned-1',
                     'owned': 3,
                     'awaiting_start_arm': True,
                     'activated_in_boot': False,
@@ -37,13 +46,12 @@ class MaintenancePolicyTests(unittest.TestCase):
                 },
             },
         })
-        summary = evaluate_responsibility(snap, strategy_intent='STOPPED')
-        self.assertEqual(summary['state'], 'NONE')
-        self.assertEqual(summary['mode'], 'MONITORING')
-        self.assertEqual(summary['protected_lots_total'], 0)
-        self.assertEqual(summary['preview_only_contracts'], ['DCE.p2701'])
-        self.assertTrue(summary['maintenance_allowed'])
-        self.assertEqual(summary['blockers'], [])
+        summary_owned = evaluate_responsibility(snap_owned, strategy_intent='STOPPED')
+        self.assertEqual(summary_owned['state'], 'DRAINING')
+        self.assertEqual(summary_owned['mode'], 'DRAINING')
+        self.assertEqual(summary_owned['protected_lots_total'], 3)
+        self.assertFalse(summary_owned['maintenance_allowed'])
+        self.assertIn('ACTIVE_PROTECTED_POSITIONS', summary_owned['blockers'])
 
     def test_activated_protection_position_blocks_maintenance_and_derives_draining(self):
         snap = _base_snapshot(symbols={

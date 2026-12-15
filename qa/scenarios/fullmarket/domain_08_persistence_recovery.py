@@ -50,6 +50,8 @@ def _case_config_save_and_restart_persistence(work_dir: Path) -> dict[str, Any]:
     boot_ids = []
 
     for boot in range(2):
+        if boot > 0:
+            broker.reset_session_sequence()
         with QADesktopHost(host_dir, profile_record=profile if boot == 0 else None, trading_day=DAY,
                            persistent_account=account) as host:
             boot_ids.append(host.boot_id)
@@ -93,6 +95,11 @@ def _case_config_save_and_restart_persistence(work_dir: Path) -> dict[str, Any]:
                         lambda state: host.read_workbench_view()["configuration"]["config_revision"] != old_revision
                         and matches_volume(state, saved_volume)
                         and state["parameter_feedback"] == expected["save_feedback"],
+                    )
+                    gui.refresh()
+                    gui.wait_until(
+                        lambda state: state.get("view_config_revision") != old_revision
+                        and matches_volume(state, saved_volume),
                     )
                     saved = json.loads((host_dir / "OnlineTrader-overrides.json").read_text(encoding="utf-8"))
                     disk_row = next(row for row in saved["overrides"]["symbols"] if row["code"] == contract)

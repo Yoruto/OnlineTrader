@@ -59,6 +59,7 @@ def frame(sequence, *, complete=True, owned=0, facts=(), price=1060):
             'session_open': '2026-11-13T01:00:00Z',
             'session_close': '2026-11-13T02:15:00Z',
             'long_qty': owned, 'short_qty': 0,
+            'position_known': True,
             'available': '100000', 'margin_per_lot': '1000',
         }], 'native': list(facts),
     }
@@ -157,7 +158,10 @@ class OfflineAdapter(RecordingPort):
         if getattr(session, '_standalone_convergence', False):
             for row in current.get('market', ()):
                 row.setdefault('standalone_external_model', True)
+                row.setdefault('position_known', True)
             for um in current.get('unconfigured_markets', ()):
+                um.setdefault('standalone_external_model', True)
+                um.setdefault('position_known', True)
                 self.dispatch_market[um['contract_id']] = um
         contracts = self.contracts or [row['contract_id'] for row in current.get('market', ())]
         max_age = self._max_quote_age_seconds()

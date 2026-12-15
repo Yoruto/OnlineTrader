@@ -89,6 +89,7 @@ class FrameAssembler:
                     "short_today": 0,
                     "short_historical": 0,
                 })
+            merged.setdefault("position_known", True)
             merged_market.append(merged)
 
         frame: dict[str, object] = {

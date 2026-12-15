@@ -12,7 +12,6 @@ from online_trader.configuration.dsv import DsvProfile, OPTIONAL_TRADE_DEFAULTS
 from online_trader.configuration.repository import merge_settings, settings_diff
 from online_trader.desktop.trade_parameters_panel import TradeParametersPanel
 from online_trader.dsv_core.transition import continuation_entry, ordinary_entry
-from online_trader.dsv_runtime.startup_inference import _evaluate_side_plan_b
 from online_trader.errors import TraderError
 
 
@@ -311,21 +310,7 @@ class OpeningFiltersConfigTests(unittest.TestCase):
         )
         self.assertIsNone(r_cont)
 
-        t_bar0 = datetime(2026, 12, 9, 1, 1, tzinfo=timezone.utc)
-        t_open = datetime(2026, 12, 9, 1, 2, tzinfo=timezone.utc)
-        bars = [
-            {'open': 8000.0, 'high': 8190.0, 'low': 8000.0, 'close': 8090.0, 'time': t_bar0},
-            {'open': 8105.0, 'high': 8105.0, 'low': 8105.0, 'close': 8105.0, 'time': t_open},
-        ]
-        qty, _avg, reason = _evaluate_side_plan_b(
-            side='LONG', today_qty=1,
-            open_lots=[{'qty': 1, 'price': '8105', 'time': t_open}],
-            spec=_base_spec(), trade_settings=settings, market=market, bars=bars,
-        )
-        self.assertEqual(qty, 0)
-        self.assertEqual(reason, 'UNPROVED_SIGNAL_MISMATCH')
-
-    def test_4b_geometry_filter_disabled_allows_ordinary_continuation_and_startup_inference(self):
+    def test_4b_geometry_filter_disabled_allows_ordinary_and_continuation_entry(self):
         settings = _base_trade_settings(geometry_filter_enabled=False, morning_open_gap_block_enabled=False)
         market = _base_market(
             last='8105', day_high='8190', day_low='8000',
@@ -342,20 +327,6 @@ class OpeningFiltersConfigTests(unittest.TestCase):
             _base_spec(), settings, active_symbols=1, open_symbols=0,
         )
         self.assertIsNotNone(r_cont)
-
-        t_bar0 = datetime(2026, 12, 9, 1, 1, tzinfo=timezone.utc)
-        t_open = datetime(2026, 12, 9, 1, 2, tzinfo=timezone.utc)
-        bars = [
-            {'open': 8000.0, 'high': 8190.0, 'low': 8000.0, 'close': 8090.0, 'time': t_bar0},
-            {'open': 8105.0, 'high': 8105.0, 'low': 8105.0, 'close': 8105.0, 'time': t_open},
-        ]
-        qty, _avg, reason = _evaluate_side_plan_b(
-            side='LONG', today_qty=1,
-            open_lots=[{'qty': 1, 'price': '8105', 'time': t_open}],
-            spec=_base_spec(), trade_settings=settings, market=market, bars=bars,
-        )
-        self.assertEqual(qty, 1)
-        self.assertEqual(reason, 'PROVED_OPEN_MATCH')
 
     # --- 5. Near limit-up/limit-down block ---
     def test_5a_near_limit_block_enabled_blocks_when_within_ratio(self):
@@ -472,7 +443,7 @@ class TradeParametersPanelOpeningFiltersUiTests(unittest.TestCase):
                 if isinstance(default, bool):
                     self.assertEqual(panel.parameter_switches[key].isChecked(), default, key)
                 else:
-                    self.assertEqual(panel.parameter_fields[key].text().strip(), default, key)
+                    self.assertEqual(panel.parameter_fields[key].text().strip(), str(default), key)
             self.assertEqual(panel.build_profile().content_hash, legacy.content_hash)
 
             # Shared observation window stays enabled until BOTH jump and hysteresis switches are unchecked
@@ -482,6 +453,16 @@ class TradeParametersPanelOpeningFiltersUiTests(unittest.TestCase):
             panel.parameter_switches['first_minute_hysteresis_enabled'].setChecked(False)
             self.assertFalse(panel.parameter_fields['first_minute_observation_seconds'].isEnabled())
             self.assertFalse(panel.parameter_fields['first_minute_hysteresis_ticks'].isEnabled())
+
+            # Toggle consecutive-loss switch disables/enables companion integer field and validates bounds
+            self.assertTrue(panel.parameter_switches['consecutive_loss_stop_enabled'].isChecked())
+            self.assertEqual(panel.parameter_fields['max_consecutive_loss_stops'].text().strip(), '2')
+            panel.parameter_switches['consecutive_loss_stop_enabled'].setChecked(False)
+            self.assertFalse(panel.parameter_fields['max_consecutive_loss_stops'].isEnabled())
+            panel.parameter_switches['consecutive_loss_stop_enabled'].setChecked(True)
+            self.assertTrue(panel.parameter_fields['max_consecutive_loss_stops'].isEnabled())
+            panel.parameter_switches['consecutive_loss_stop_enabled'].setChecked(False)
+            panel.parameter_fields['max_consecutive_loss_stops'].setText('3')
 
             # Toggle remaining switches and custom values
             panel.parameter_switches['morning_open_gap_block_enabled'].setChecked(False)
@@ -493,7 +474,10 @@ class TradeParametersPanelOpeningFiltersUiTests(unittest.TestCase):
 
             built = panel.build_profile()
             trade = built.to_record()['settings']['trade']
+            self.assertIs(trade['consecutive_loss_stop_enabled'], False)
+            self.assertEqual(trade['max_consecutive_loss_stops'], 3)
             for sw in (
+                'consecutive_loss_stop_enabled',
                 'morning_open_gap_block_enabled',
                 'first_minute_jump_block_enabled',
                 'first_minute_hysteresis_enabled',
@@ -502,6 +486,18 @@ class TradeParametersPanelOpeningFiltersUiTests(unittest.TestCase):
                 'take_profit_limit_block_enabled',
             ):
                 self.assertIs(trade[sw], False, sw)
+
+            # Negative max_consecutive_loss_stops in DsvProfile and UI must both fail closed (0 means unlimited)
+            bad_neg = copy.deepcopy(built.to_record())
+            bad_neg['settings']['trade']['max_consecutive_loss_stops'] = -1
+            with self.assertRaises(TraderError):
+                DsvProfile.from_record(bad_neg)
+            panel.parameter_switches['consecutive_loss_stop_enabled'].setChecked(True)
+            panel.parameter_fields['max_consecutive_loss_stops'].setText('-1')
+            with self.assertRaises(ValueError):
+                panel.build_profile()
+            panel.parameter_switches['consecutive_loss_stop_enabled'].setChecked(False)
+            panel.parameter_fields['max_consecutive_loss_stops'].setText('3')
 
             # Reloading the built profile reflects all unchecked switches with zero dirty diff
             panel.load_profile(built, active_profile=built)
@@ -521,6 +517,8 @@ class TradeParametersPanelOpeningFiltersUiTests(unittest.TestCase):
         desired_settings['trade']['morning_open_gap_ratio'] = '0.05'
         desired_settings['trade']['geometry_filter_enabled'] = False
         desired_settings['trade']['take_profit_limit_block_enabled'] = False
+        desired_settings['trade']['consecutive_loss_stop_enabled'] = False
+        desired_settings['trade']['max_consecutive_loss_stops'] = 4
         desired = DsvProfile.from_record({'schema_version': 'DSV_SETTINGS/1', 'settings': desired_settings})
 
         overrides = settings_diff(legacy_settings, desired.to_record()['settings'])
@@ -528,7 +526,9 @@ class TradeParametersPanelOpeningFiltersUiTests(unittest.TestCase):
             overrides,
             {
                 'trade': {
+                    'consecutive_loss_stop_enabled': False,
                     'geometry_filter_enabled': False,
+                    'max_consecutive_loss_stops': 4,
                     'morning_open_gap_block_enabled': False,
                     'morning_open_gap_ratio': '0.05',
                     'take_profit_limit_block_enabled': False,

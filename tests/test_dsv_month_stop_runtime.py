@@ -262,6 +262,90 @@ class MonthRuntimeTests(unittest.TestCase):
         self.assertEqual(row['position']['exit_target'], 0)
         self.assertFalse(self.runtime._state['synchronized'])
 
+    def test_consecutive_loss_day_stop_or_gate_and_monthly_stop_linkage(self):
+        from online_trader.dsv_core.business_statistics import (
+            NET_LOSS_REASON,
+            STREAK_LOSS_REASON,
+            daily_loss_stop_evaluation,
+        )
+
+        cal = ('2026-11-11', '2026-11-12', '2026-11-13')
+        base_trade = {
+            'max_net_loss_stops': 2,
+            'month_stop_days': 2,
+            'continuation_entry': True,
+            'cont_stop_day_stop': False,
+            'consecutive_loss_stop_enabled': True,
+            'max_consecutive_loss_stops': 2,
+        }
+        # 1) 2 consecutive losses (24 pts < 15 * 2 = 30 net threshold) -> OR-gate triggers streak day stop & records stop_days!
+        ev = daily_loss_stop_evaluation(loss=Decimal('24'), stop_streak=2, stop_offset=Decimal('15'), trade=base_trade)
+        self.assertFalse(ev['net_loss_triggered'])
+        self.assertTrue(ev['streak_triggered'])
+
+        r1 = reduce_stops(
+            'CZCE.OI701', '2026-11-12', loss=Decimal('24'), stop_streak=2,
+            continuation_stopped=False, day_stopped=False, day_stopped_reason=None,
+            history=['2026-11-11'], month_stop=None, stop_offset=Decimal('15'),
+            trade=base_trade, calendar=cal,
+        )
+        self.assertFalse(r1['allow_new_entries'])
+        self.assertTrue(r1['state']['day_stopped'])
+        self.assertEqual(r1['state']['day_stopped_reason'], MONTH_STOP_REASON)
+        self.assertEqual(r1['state']['stop_days'], ['2026-11-11', '2026-11-12'])
+        self.assertEqual(r1['state']['month_stop'], '2026-11')
+
+        # Single-day streak stop below monthly threshold still records trading_day with streak reason
+        r_single = reduce_stops(
+            'CZCE.OI701', '2026-11-12', loss=Decimal('24'), stop_streak=2,
+            continuation_stopped=False, day_stopped=False, day_stopped_reason=None,
+            history=[], month_stop=None, stop_offset=Decimal('15'),
+            trade=base_trade, calendar=cal,
+        )
+        self.assertTrue(r_single['state']['day_stopped'])
+        self.assertEqual(r_single['state']['day_stopped_reason'], STREAK_LOSS_REASON.format(count=2))
+        self.assertEqual(r_single['state']['stop_days'], ['2026-11-12'])
+        self.assertIsNone(r_single['state']['month_stop'])
+
+        # 2) Toggle disabled -> 2 consecutive losses below net threshold do NOT stop day or record monthly stop_days
+        disabled_trade = dict(base_trade, consecutive_loss_stop_enabled=False)
+        r_off = reduce_stops(
+            'CZCE.OI701', '2026-11-12', loss=Decimal('24'), stop_streak=2,
+            continuation_stopped=False, day_stopped=False, day_stopped_reason=None,
+            history=[], month_stop=None, stop_offset=Decimal('15'),
+            trade=disabled_trade, calendar=cal,
+        )
+        self.assertTrue(r_off['allow_new_entries'])
+        self.assertFalse(r_off['state']['day_stopped'])
+        self.assertEqual(r_off['state']['stop_days'], [])
+
+        # 3) Net-loss multiple still triggers independently on 1 trade >= 30 pts even when streak=1
+        r_pts = reduce_stops(
+            'CZCE.OI701', '2026-11-12', loss=Decimal('30'), stop_streak=1,
+            continuation_stopped=False, day_stopped=False, day_stopped_reason=None,
+            history=[], month_stop=None, stop_offset=Decimal('15'),
+            trade=disabled_trade, calendar=cal,
+        )
+        self.assertTrue(r_pts['state']['day_stopped'])
+        self.assertEqual(r_pts['state']['day_stopped_reason'], NET_LOSS_REASON.format(threshold='30'))
+        self.assertEqual(r_pts['state']['stop_days'], ['2026-11-12'])
+
+    def test_session_two_consecutive_losses_below_net_threshold_trigger_day_and_month_stop(self):
+        row = self.row()
+        # stop_offset=20, max_net_loss_stops=2 -> 40pt net threshold; 2 consecutive losses of 24pt (<40pt) trigger day & month history!
+        row.update(net_loss='24', stop_streak=2, stop_days=DAYS[:3])
+        self.runtime._trade.update(consecutive_loss_stop_enabled=True, max_consecutive_loss_stops=2)
+        self.runtime._update_stops(row, CODE, DAY, {'stop_offset': '20'}, DAYS)
+        self.assertTrue(row['day_stop'])
+        self.assertEqual(row['stop_days'], DAYS[:4])
+        self.assertEqual(row['month_stop'], '2026-11')
+
+        # Roll day clears day_stop while preserving updated stop_days and month_stop!
+        self.runtime._roll_day(self.runtime._state, '2026-11-16')
+        self.assertFalse(row['day_stop'])
+        self.assertEqual(row['stop_days'], DAYS[:4])
+        self.assertEqual(row['month_stop'], '2026-11')
+
 
 if __name__ == '__main__':
     unittest.main()
