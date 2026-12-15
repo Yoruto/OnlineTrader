@@ -17,6 +17,7 @@ class SdkReconciliationMixin:
     """Single-cache unconfirmed order tracking and short-TTL reconciliation."""
 
     _STANDALONE_UNCONFIRMED_TTL_SECONDS = 8.0
+    _STANDALONE_CALL_RETURNED_OPEN_TTL_SECONDS = 30.0
 
     def _unconfirmed_cache(self) -> dict[str, dict]:
         cache = getattr(self, '_unconfirmed_first_seen', None)
@@ -92,7 +93,10 @@ class SdkReconciliationMixin:
 
         active_ids: set[str] = set()
         absent: list[str] = []
-        ttl_ns = int(getattr(self, '_STANDALONE_UNCONFIRMED_TTL_SECONDS', 8.0) * NS_PER_SECOND)
+        unknown_ttl_ns = int(getattr(self, '_STANDALONE_UNCONFIRMED_TTL_SECONDS', 8.0) * NS_PER_SECOND)
+        call_returned_open_ttl_ns = int(
+            getattr(self, '_STANDALONE_CALL_RETURNED_OPEN_TTL_SECONDS', 30.0) * NS_PER_SECOND
+        )
         can_release = bool(snapshot_complete and not day_held)
 
         for child_id, order in sorted((state.get('orders') or {}).items()):
@@ -132,8 +136,13 @@ class SdkReconciliationMixin:
                     absent.append(child_id)
                     continue
 
-            # Release path 2: 8-second short-TTL absence auto-release on complete broker snapshot.
-            if now_ns - entry['first_seen_ns'] >= ttl_ns:
+            # Release path 2: short-TTL absence auto-release on complete broker snapshot
+            # (30s for CALL_RETURNED OPEN orders queued during open spikes; 8s for UNKNOWN/SEND_POSSIBLE or REDUCE).
+            is_call_returned_open = (
+                order.get('send_state') == 'CALL_RETURNED' and order.get('effect') == 'OPEN'
+            )
+            order_ttl_ns = call_returned_open_ttl_ns if is_call_returned_open else unknown_ttl_ns
+            if now_ns - entry['first_seen_ns'] >= order_ttl_ns:
                 absent.append(child_id)
                 self._emit_throttled_diag(
                     ('local_order_ttl_release', child_id),
@@ -143,6 +152,7 @@ class SdkReconciliationMixin:
                     position_id=order.get('position_id'),
                     child_order_id=child_id,
                     native_order_id=native_id,
+                    ttl_seconds=round(order_ttl_ns / NS_PER_SECOND, 1),
                     reason='STANDALONE_SHORT_TTL_ABSENT_ON_BROKER',
                 )
 

@@ -640,7 +640,10 @@ class ControllerReconciliationMixin:
                 })
                 return None
             row['position'] = position
-            tighten_target(position, 0)
+            # Keep original theory/stop/profit protection intact on same-day recovery instead of
+            # forcing immediate exit; stop future top-ups/unfilled opens via entry_stopped below.
+            if position.get('execution_reason') == 'BROKER_NEGATIVE_RECONCILED':
+                position['execution_reason'] = 'LATE_TRADE_RECOVERED'
         if was_terminal_confirmed and not had_local_expiry:
             order.update(terminal_confirmed=False, terminal_conflict=True)
             self.journal.event('NATIVE_TERMINAL_CONFLICT', {

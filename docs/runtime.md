@@ -22,10 +22,10 @@ Standalone 保留的**极简物理防线**包括：`NOT_STARTED` 零自动交易
 
 1. **单 Owner / 单 Sender / 单写者**：整个 Runtime 生命周期内只有一个 `StandaloneDsvOwner` 持有 `DsvSdkAdapter` 发送权，并由单一线程写入当前 boot 的临时 `Journal`（退出即删除，绝不跨 boot 交接）。
 2. **`commit-before-send`**：任何开仓、平仓或撤单在调用 SDK 发送前，必须先在临时 `Journal` 完成落盘提交。
-3. **未确认子单的 8 秒短超时防重与迟到重绑（`sdk_reconciliation.py` / `controller_reconciliation.py`）**：
+3. **未确认子单的短超时防重与迟到重绑（`sdk_reconciliation.py` / `controller_reconciliation.py`）**：
    - 若 SDK 调用结果未知（`SEND_POSSIBLE` / `UNKNOWN`）或停留在 `CALL_RETURNED`，保留最大可能剩余占量防止短时间重复报单；
-   - 使用单一 `_unconfirmed_first_seen` 缓存与 `_reconcile_unconfirmed_orders()`（无独立后台 Probe 状态机或第二套只读 SDK 连接）：当重连新快照或单调计时超过 `_STANDALONE_UNCONFIRMED_TTL_SECONDS = 8.0` 且当前实时柜台快照确认不存在该活动委托或对应成交时，经 `local_ttl_expiry` 释放本地占量（保留原始 `send_state`、绝不伪造 `DEFINITELY_NOT_SENT`）；OPEN 释放后启用 60 秒防重冷却，REDUCE 释放后若同向存在人工仓则启用 8 秒保护等待；
-   - 若已释放子单后续收到迟到原生 `ORDER`/`TRADE` 回报（含 `settle()` 之后），自动撤销 `local_ttl_expiry` 并重新绑定归属继续管理，不抛 `E_DSV_NATIVE_FACT` 锁死合约。
+   - 使用单一 `_unconfirmed_first_seen` 缓存与 `_reconcile_unconfirmed_orders()`（无独立后台 Probe 状态机或第二套只读 SDK 连接）：当重连新快照或单调计时超过超时阈值（`SEND_POSSIBLE` / `UNKNOWN` 及 `REDUCE` 保持 `_STANDALONE_UNCONFIRMED_TTL_SECONDS = 8.0`，`CALL_RETURNED` 的 `OPEN` 子单放宽至 `_STANDALONE_CALL_RETURNED_OPEN_TTL_SECONDS = 30.0` 以应对开盘并发延时）且当前实时柜台快照确认不存在该活动委托或对应成交时，经 `local_ttl_expiry` 释放本地占量（保留原始 `send_state`、绝不伪造 `DEFINITELY_NOT_SENT`）；OPEN 释放后启用 60 秒防重冷却，REDUCE 释放后若同向存在人工仓则启用 8 秒保护等待；
+   - 若已释放子单后续收到迟到原生 `ORDER`/`TRADE` 回报（含 `settle()` 之后），自动撤销 `local_ttl_expiry` 并重新绑定归属继续管理，不抛 `E_DSV_NATIVE_FACT` 锁死合约；当日同周期 `OPEN` 迟到成交恢复原策略周期后保持 `entry_stopped=True` 禁止继续追开，并保留原止损/止盈/保护退出管理（不再无条件压零强平）。
 4. **撤单保留预占与周期恢复**：撤单请求、超时与重试期间保留原预占。停滞撤单按 5 秒间隔重试至 4 次（记录 `ORDER_CANCEL_TIMEOUT_EXHAUSTED`），之后每 120 秒持续执行恢复探测（无累计 12 次永久停撤上限）；遇 `E_DSV_MARKET_PHASE` 本地拒撤时回滚本次计数且不触发冷却。
 5. **共享退出预算与实时分桶路由（`order_risk.py` / `target_execution.py` / `controller.py`）**：
    - 半仓止盈、固定止盈止损、移动止盈、收盘强平、手动平仓与收敛平仓共享账户、合约、方向和可平桶预算；
