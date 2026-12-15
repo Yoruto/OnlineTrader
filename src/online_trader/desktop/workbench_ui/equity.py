@@ -41,11 +41,10 @@ class EquityPanel:
         *,
         history_status: QLabel,
         refresh_history: Callable[[], None],
-        reports_button: QPushButton,
         open_daily_report: Callable[[], None],
         sync_today_trades: Callable[[], None] | None = None,
     ) -> None:
-        top_buttons: list[QWidget] = [reports_button, button('导出日报', open_daily_report)]
+        top_buttons: list[QWidget] = [button('导出日报', open_daily_report)]
         self.sync_today_trades_button: QPushButton | None = None
         self.today_sync_status: QLabel | None = None
         if sync_today_trades is not None:

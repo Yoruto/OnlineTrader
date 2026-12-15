@@ -1,6 +1,6 @@
 ---
 name: workbench-ui-dev
-description: Develop, refactor, or review the OnlineTrader PySide6 Trading Workbench UI (desktop/workbench.py, workbench_layout.py, desktop/workbench_shell/*, desktop/workbench_ui/*, TradeParametersPanel, SymbolEditorDialog, MarketFeedMonitorPanel, AlgoExecutionPanel, StandaloneReportsWindow, UiHangMonitor).
+description: Develop, refactor, or review the OnlineTrader PySide6 Trading Workbench UI (desktop/workbench.py, workbench_layout.py, desktop/workbench_shell/*, desktop/workbench_ui/*, TradeParametersPanel, SymbolEditorDialog, MarketFeedMonitorPanel, AlgoExecutionPanel, StandaloneReportsPanel, UiHangMonitor).
 ---
 
 # PySide6 Trading Workbench UI Development

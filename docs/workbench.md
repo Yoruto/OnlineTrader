@@ -74,5 +74,5 @@ Trading Workbench（`WorkbenchWindow` / `WorkbenchLayout`）是 Standalone Tradi
 - **33 项模板、批量导入与偏移计算**：模板应用、整批 `.xlsx`（`symbol_xlsx.py`）/ `.csv` 导入与 `OffsetCalculatorDialog` 仅生成预览值，绑定数据哈希与预览哈希，严禁直接授予交易权、覆写保护计划或以今日未完结 K 线作回退。
 - **逐笔确认人工开仓**：Standalone 工作台支持在 `DISARMED` 时逐笔确认 `MANUAL_OPEN`（展示账户、交易日、合约、方向、数量与限价，每次仅授权当前委托），并登记至本机人工来源库；缺少本机人工来源记录的历史仓位统一按**非人工持仓**参与收敛。
 - **可选算法执行面板（`AlgoExecutionPanel`）**：展示运行态加载状态与回退原因，编辑全局与合约级覆盖参数并保存至 `<runtime-root>/algo-execution.json`（仅作用于普通开仓，默认关闭），只读展示计划成交率、定向滑点与子单统计。
-- **独立只读报表与导出（`StandaloneReportsWindow`）**：「对账与报表」页首提供「盈亏报表」、「导出日报」与「同步今日成交」（与日盘收盘自动同步共用 `sync_today_trades` 接口，查询当前账户成交数据并写入本地 `account-history.db` 供后续筛选与导出；导出本身直接导出现有筛选结果，不重新查询柜台）。「显示权益曲线」只控制曲线及其筛选、导出控件。独立窗口以 SQLite 只读模式查询 `account-history.db` 展示资金曲线与明细表，经后台 `QThread` 导出当前表 CSV（含公式注入转义）、完整 5 表 Excel、DSV 风格单日 5 表日报 Excel 及完整 JSON（`STANDALONE_ACCOUNT_REPORT/1`）。
+- **账户报表与导出**：「对账与报表」页内嵌权益曲线、账户摘要、交易日筛选与报表明细表。「导出日报」与「同步今日成交」沿用现有 `account-history.db` 查询和同步流程；报表导出不重新查询柜台。权益曲线的显示开关仍只控制曲线及其筛选、图像和 CSV 导出。后台导出复用 Workbench 的单任务导出管理器，支持当前表 CSV、完整五表 Excel、DSV 风格单日五表日报 Excel 及 `STANDALONE_ACCOUNT_REPORT/1` JSON。
 - 工作台权益曲线按交易日显示。当前交易日有有效盘中权益时，用最近一笔有效权益代表当天。PNG 对应当前图形，CSV 对应当前已显示的日期及权益记录，并标明盘中权益来源。

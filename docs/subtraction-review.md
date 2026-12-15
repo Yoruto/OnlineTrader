@@ -21,29 +21,34 @@
 
 **90 天使用审查规则：**以真实执行/查看/上传/支持工单为证据，不以代码存在、功能可用或测试覆盖作为使用证据。没有可核验使用证据的可选功能，不自动获得长期保留资格；先确认日志/遥测确实覆盖该行为，再作删除决定。不得虚构使用率。
 
+**现有证据源的边界（已对照源码）：**
+- 算法执行：`ALGO_PLAN_COMPLETED` 由 `EXECUTION` 诊断事件记录，只证明已完成的算法计划；没有独立的面板打开/启用事件，零条记录不能单独证明无人使用。
+- CTP 对照：`MD_SOURCE_STATE_CHANGED` / `MD_COMPARE_SUMMARY` 由 `MARKET_DATA` 诊断事件记录；面板没有打开次数埋点，且 `MARKET_DATA` 不在 Reporter 的关键事件保留组件中，不完整的上传包不能用来证明零使用。优先核对原始本地事件段和双行情录制。
+- 诊断上传：本地 `upload-results.ndjson` 记录结果；上传配置不存在时 Reporter 返回 `LOCAL_ONLY`，自动上传不是默认开启。离线分析工具的使用没有代码埋点，需要查支持工单/工程师记录。
+
 ## 二、PR 1：删除 StandaloneReportsWindow
 
 **目标：**删除重复独立窗口及其生命周期；不重写报表引擎，不把旧窗口的所有表格迁移成另一套 UI。
 
 修改范围：
 
-- `src/online_trader/desktop/reports.py`：删除 `_STANDALONE_TABS`、`_StandaloneExportTask`、`StandaloneReportsWindow` 及窗口专属 imports；**保留 `EquityChart`**。
+- `src/online_trader/desktop/reports.py`：删除独立窗口和专用导出线程，保留 `EquityChart` 和开发分支已有的 `StandaloneReportsPanel`，由内嵌面板复用报表标签页和工作台导出管理器。
 - `src/online_trader/desktop/workbench_shell/session_tools.py`：移除独立窗口创建/刷新/显示/账户切换关闭；“报表”入口改为定位到 Workbench 已有“对账与报表”页，非 Runtime 旧入口保持原行为。
 - `src/online_trader/desktop/workbench_shell/runtime_bridge.py`、`workbench.py`、`workbench_shell/host.py`、`workbench_shell/maintenance.py`：移除仅服务于子窗口的刷新回调、`_reports_window` 状态和关闭清理。
 - `src/online_trader/desktop/workbench_layout.py`、`workbench_ui/equity.py`：移除打开重复窗口的按钮/刷新调用；保留现有权益曲线、账号历史、日报导出和历史表格。
-- `tests/test_standalone_report.py`：只删除 `StandaloneReportsWindowCacheTests` 和窗口类 import；保留报表数据构建、切片、缓存、成交/资金计算测试。
+- `tests/test_standalone_report.py` 和 `qa/scenarios/fullmarket/weekend_report.py`：通过内嵌面板保留缓存、交易日筛选、日报和委托明细导出覆盖。
 
 保留：`EquityChart`、`AccountHistoryPanel.standalone_report_data()`、现有历史数据缓存/同步、`runtime/export.py` 的数据构建和导出函数、现有日报导出。不要顺手删除 CSV/XLSX/JSON 导出格式，也不要重写历史数据模型。
 
-验收：全仓不再引用 `StandaloneReportsWindow` 或 `_reports_window`；Workbench 现有“账号成交历史”“对账与报表”、权益曲线、日报导出可用；相关测试通过；不改 Owner/交易链路。
+验收：源码和 QA 不再引用旧窗口；Workbench 现有“账号成交历史”“对账与报表”、权益曲线、日报和完整报表导出可用；相关测试通过；不改 Owner/交易链路。
 
 ## 三、PR 2：简化测试注册
 
 **目标：**不再在 Manifest 重复保存每个测试方法 ID；AST 每次扫描 `tests/test*.py` 并直接生成实际执行 ID。
 
-Manifest 只保留模块策略：`profiles`、`requirements`、必要的 `case_overrides`；`Unit` 作为显式 profile，替代仅用于 Unit 选择的 `tier`。离线模式作为全局固定合同。平台默认值由 Runner 固定为现有 Windows/Linux 范围，只有源码装饰器产生的例外留在 `case_overrides`。
+Manifest 只保存模块级 `profiles`，以及少量无法从源码可靠推导的平台例外；`Unit` 作为显式 profile，原样承接现有 `tier=T1` 的模块选择。测试 ID、依赖和单用例平台例外由 AST 从测试源码发现，不再重复存入 Manifest。Runner 固定为离线执行。
 
-删除：逐方法 `cases` 清单、`risk/UNTRIAGED`、`domains`、`legacy`、未被执行的 `timeout_seconds`、重复的默认 `platform` 和逐模块固定 `broker_mode`。不得把未执行的 timeout 元数据误称为超时保护。
+删除：逐方法 `cases` 清单、`risk/UNTRIAGED`、`domains`、`legacy`、未被执行的 `timeout_seconds`、83 个默认 `platform` 值、逐模块 `broker_mode`、重复存储的 `requirements` 和 `case_overrides`；保留 5 个确实影响执行选择的 Windows 模块限制。不得把未执行的 timeout 元数据误称为超时保护。
 
 Runner：`FullOffline` 和 `ReleaseGate` 从 AST 发现结果构造全部离线测试；`Affected` 在依赖映射未验证前继续回退 FullOffline；Quick/Trading/Runtime/Unit 仍按模块 profile 选择。E2E 场景清单不变。
 

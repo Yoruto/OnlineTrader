@@ -104,14 +104,11 @@ class WorkbenchWindow(QMainWindow):
         self.refresh_button = QPushButton('刷新状态', self)
         self.pause_button = QPushButton('停止策略 (F6)', self)
         self.settings_button = QPushButton('DSV参数', self)
-        self.reports_button = QPushButton('盈亏报表', self)
         self._settings_dialog = None
-        self._reports_window = None
         self._account_key = None
         self.refresh_button.clicked.connect(self.refresh)
         self.pause_button.clicked.connect(self.pause_entries)
         self.settings_button.clicked.connect(self.open_settings)
-        self.reports_button.clicked.connect(self.open_reports)
         self._maintenance = WorkbenchMaintenanceCoordinator(self)
         self._commands = WorkbenchCommandsCoordinator(self)
         self._bridge = WorkbenchRuntimeBridge(self)
@@ -468,9 +465,6 @@ class WorkbenchWindow(QMainWindow):
 
     def _runtime_query_failed(self, response):
         self._bridge.runtime_query_failed(response)
-
-    def refresh_history_reports(self) -> None:
-        self._bridge.refresh_history_reports()
 
     def _runtime_observed(self, stamp):
         self._bridge.runtime_observed(stamp)
@@ -1140,8 +1134,6 @@ class WorkbenchWindow(QMainWindow):
             self.hide()
             event.ignore()
             return
-        if self._reports_window is not None:
-            self._reports_window.close()
         self._finalize_diagnostic_sink(clean_shutdown=True)
         if self._worker is not None:
             self._closing = True

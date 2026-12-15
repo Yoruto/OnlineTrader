@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from online_trader.desktop.reports import StandaloneReportsWindow
+from online_trader.desktop.reports import StandaloneReportsPanel
 from online_trader.runtime.account_cache import initialize_cache
 from online_trader.runtime.export import (
     build_standalone_report,
@@ -353,12 +353,12 @@ class StandaloneReportMathAndCoverageTests(unittest.TestCase):
         self.assertEqual(synced_report["trades"][0]["source_label"], "官方结算单")
 
 
-class StandaloneReportsWindowCacheTests(unittest.TestCase):
+class StandaloneReportsPanelCacheTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_window_caches_full_report_across_filter_changes(self):
+    def test_panel_caches_full_report_across_filter_changes(self):
         funds_records = [
             {
                 "trading_day": "2026-11-09",
@@ -381,7 +381,7 @@ class StandaloneReportsWindowCacheTests(unittest.TestCase):
                 "DEV:ui-cache", funds_records=funds_records, from_day=from_day, to_day=to_day,
             )
 
-        window = StandaloneReportsWindow(provider)
+        window = StandaloneReportsPanel(provider, run_export=lambda *_args, **_kwargs: True)
         try:
             # Initial load calls provider once for full report
             self.assertEqual(calls, [(None, None)])

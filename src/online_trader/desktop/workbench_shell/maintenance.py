@@ -158,9 +158,6 @@ class WorkbenchMaintenanceCoordinator:
         host._runtime_account = account['account_id']
         host.pipe_name = store.pipe_name(account)
         host.home_issue = ''
-        if host._reports_window is not None:
-            host._reports_window.close()
-            host._reports_window = None
         host.reset_account_tables_for_switch()
         host.funds_label.setText('资金未知 · 等待所选账号同步')
         host.connection_label.setText('等待所选账户同步')

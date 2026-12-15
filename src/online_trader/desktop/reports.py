@@ -6,7 +6,7 @@ import copy
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QMainWindow,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -133,60 +132,21 @@ _STANDALONE_TABS = (
 )
 
 
-class _StandaloneExportTask(QThread):
-    result = Signal(object)
-    failed = Signal(str)
+class StandaloneReportsPanel(QWidget):
+    """Read-only report controls and tables embedded in the Workbench."""
 
-    def __init__(self, *, action, report, destination, format=None, table=None, day=None, overwrite=True):
-        super().__init__()
-        self.action = action
-        self.report = copy.deepcopy(report)
-        self.destination = Path(destination)
-        self.format = format
-        self.table = table
-        self.day = day
-        self.overwrite = overwrite
-
-    def run(self):
-        try:
-            from online_trader.runtime.export import export_standalone_daily_report, export_standalone_report
-            if self.action == "daily":
-                target = export_standalone_daily_report(
-                    self.report, self.destination, self.day, allow_empty=True, overwrite=self.overwrite,
-                )
-            else:
-                target = export_standalone_report(
-                    self.report, self.destination, format=self.format, table=self.table, overwrite=self.overwrite,
-                )
-            if not self.isInterruptionRequested():
-                self.result.emit({"destination": str(target)})
-        except TraderError as error:
-            if not self.isInterruptionRequested():
-                self.failed.emit(f"{error}（{error.code}）")
-        except Exception:
-            if not self.isInterruptionRequested():
-                self.failed.emit("导出失败（E_INTERNAL）")
-
-
-class StandaloneReportsWindow(QMainWindow):
-    """Read-only account report and export window backed by Standalone account history."""
-
-    def __init__(self, report_provider, *, refresh_history=None, refresh_live=None):
-        super().__init__()
+    def __init__(self, report_provider, *, run_export, refresh_history=None, refresh_live=None, parent=None):
+        super().__init__(parent)
         from online_trader.runtime.export import STANDALONE_REPORT_TABLES
         self._table_specs = STANDALONE_REPORT_TABLES
         self._report_provider = report_provider
+        self._run_export = run_export
         self._refresh_history = refresh_history
         self._refresh_live = refresh_live
         self._full_report = None
         self._report = None
-        self._worker = None
-        self._closing = False
-        self.setWindowTitle("OnlineTrader · 账号报表与导出")
-        self.resize(1260, 780)
-        central = QWidget(self)
-        layout = QVBoxLayout(central)
-        self.setCentralWidget(central)
+        self._exporting = False
+        layout = QVBoxLayout(self)
 
         top = QHBoxLayout()
         self.status_label = QLabel("正在读取 Standalone 账号历史缓存…")
@@ -207,10 +167,6 @@ class StandaloneReportsWindow(QMainWindow):
         self.scope_label.setWordWrap(True)
         for widget in (self.account_label, self.summary_label, self.scope_label):
             layout.addWidget(widget)
-
-        self.chart = EquityChart()
-        self.chart.heading = "账户权益（Standalone 柜台历史缓存；缺失点留空）"
-        layout.addWidget(self.chart)
 
         controls = QHBoxLayout()
         controls.addWidget(QLabel("交易日筛选："))
@@ -279,8 +235,6 @@ class StandaloneReportsWindow(QMainWindow):
         self.refresh(reload_full=False)
 
     def refresh(self, *_args, reload_full: bool = True):
-        if self._closing:
-            return
         start = self.from_day.currentData()
         end = self.to_day.currentData()
         if start and end and start > end:
@@ -333,9 +287,8 @@ class StandaloneReportsWindow(QMainWindow):
             f"开仓 {overview.get('open_qty', 0)} 手 · 平仓 {overview.get('close_qty', 0)} 手 · "
             f"委托 {overview.get('order_count', 0)} 笔"
         )
-        self.chart.set_rows(report.get("daily", []))
         self._render_tables()
-        self._set_busy(self._worker is not None)
+        self._set_busy(self._exporting)
 
     def _render_tables(self):
         if self._report is None:
@@ -366,19 +319,23 @@ class StandaloneReportsWindow(QMainWindow):
             f"当前表共 {len(rows)} 行，界面显示 {min(len(rows), _DISPLAY_LIMIT)} 行；导出包含筛选后的全部记录。"
         )
 
-    def _start_export(self, worker: _StandaloneExportTask):
-        if self._worker is not None or self._closing:
+    def _start_export(self, task):
+        if self._exporting:
             return
-        self._worker = worker
+        self._exporting = True
         self._set_busy(True)
         self.status_label.setText("正在导出文件…")
-        worker.result.connect(self._export_done)
-        worker.failed.connect(self._export_failed)
-        worker.finished.connect(self._export_finished)
-        worker.start()
+        started = self._run_export(
+            task,
+            on_success=self._export_done,
+            on_error=self._export_failed,
+            on_busy=self._export_busy,
+        )
+        if not started and self._exporting:
+            self._export_busy()
 
     def export(self, format_name: str):
-        if self._report is None or self._worker is not None or self._closing:
+        if self._report is None or self._exporting:
             return
         table_key = _STANDALONE_TABS[self.tabs.currentIndex()][0]
         table_title = _STANDALONE_TABS[self.tabs.currentIndex()][1]
@@ -397,15 +354,16 @@ class StandaloneReportsWindow(QMainWindow):
         target, _ = QFileDialog.getSaveFileName(self, title, default_name, file_filter)
         if not target:
             return
-        self._start_export(_StandaloneExportTask(
-            action="report", report=self._report, destination=target,
-            format=format_name, table=table_key, overwrite=True,
+        from online_trader.runtime.export import export_standalone_report
+        report = copy.deepcopy(self._report)
+        self._start_export(lambda: export_standalone_report(
+            report, Path(target), format=format_name, table=table_key, overwrite=True,
         ))
 
     def export_daily(self):
-        if self._report is None or self._worker is not None or self._closing:
+        if self._report is None or self._exporting:
             return
-        full_report = self._report_provider(None, None)
+        full_report = self._full_report
         days = sorted(full_report.get("days", []), reverse=True)
         if days:
             day, ok = QInputDialog.getItem(self, "导出日报", "选择或输入柜台交易日（YYYY-MM-DD）", days, 0, True)
@@ -422,38 +380,39 @@ class StandaloneReportsWindow(QMainWindow):
         target, _ = QFileDialog.getSaveFileName(self, "保存日报", f"日报_{day}.xlsx", "Excel (*.xlsx)")
         if not target:
             return
-        full_report = self._report_provider(None, None)
-        self._start_export(_StandaloneExportTask(
-            action="daily", report=full_report, destination=target, day=day, overwrite=True,
+        from online_trader.runtime.export import export_standalone_daily_report
+        report = copy.deepcopy(full_report)
+        self._start_export(lambda: export_standalone_daily_report(
+            report, Path(target), day, allow_empty=True, overwrite=True,
         ))
 
     def _export_done(self, result):
-        if not self._closing:
-            self.status_label.setText("已导出：" + result["destination"])
+        self._exporting = False
+        self.status_label.setText("已导出：" + str(result))
+        self._set_busy(False)
 
-    def _export_failed(self, message):
-        if not self._closing:
-            self.status_label.setText("导出失败：" + message)
+    def _export_failed(self, code, message):
+        self._exporting = False
+        self.status_label.setText(f"导出失败：{message}（{code}）")
+        self._set_busy(False)
 
-    def _export_finished(self):
-        worker, self._worker = self._worker, None
-        if worker is not None:
-            worker.deleteLater()
-        if self._closing:
-            QTimer.singleShot(0, self.close)
-        else:
-            self._set_busy(False)
+    def _export_busy(self):
+        self._exporting = False
+        self.status_label.setText("工作台正在导出其他文件，请稍后重试。")
+        self._set_busy(False)
 
-    def closeEvent(self, event):
-        self._closing = True
-        if self._worker is not None:
-            self._worker.requestInterruption()
-            self.hide()
-            event.ignore()
-            return
-        event.accept()
-
-    def showEvent(self, event):
-        if self._worker is None:
-            self._closing = False
-        super().showEvent(event)
+    def clear(self):
+        self._full_report = None
+        self._report = None
+        self.status_label.setText("等待所选账户同步")
+        self.account_label.setText("账户资金：权益 — · 可用 — · 保证金 — · 当日盈亏 — · 柜台手续费 —")
+        self.summary_label.setText("成交统计：成交 0 笔 · 开仓 0 手 · 平仓 0 手 · 委托 0 笔")
+        self.rows_label.setText("尚无报表数据。")
+        for box in (self.from_day, self.to_day):
+            box.blockSignals(True)
+            box.setCurrentIndex(0)
+            box.blockSignals(False)
+        self.tabs.setCurrentIndex(0)
+        for grid in self.tables.values():
+            grid.setRowCount(0)
+        self._set_busy(self._exporting)

@@ -37,7 +37,6 @@ class MaintenanceHost(Protocol):
     _worker: Any
     _strategy_starter: Any
     _session_dialog: Any
-    _reports_window: Any
     _boot: Any
     _stale: bool
     _account_key: str | None
@@ -186,7 +185,6 @@ class RuntimeBridgeHost(Protocol):
     _sounds: Any
     _strategy_starter: Any
     _session_dialog: Any
-    _reports_window: Any
 
     def message_box_cls(self) -> type[Any]: ...
     def close(self) -> bool: ...
@@ -288,7 +286,6 @@ class SessionToolsHost(Protocol):
     _tray: Any
     _strategy_starter: Any
     _session_dialog: Any
-    _reports_window: Any
     _data_dialog: Any
     _scheduled_start: dict[str, Any] | None
     _schedule_clock: Any
