@@ -214,6 +214,11 @@ class StandaloneReportsPanel(QWidget):
         self.daily_button.clicked.connect(self.export_daily)
         self.refresh()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not event.spontaneous() and not self._exporting:
+            self.refresh()
+
     def _set_busy(self, busy: bool):
         has_report = self._report is not None
         for widget in (self.sync_button, self.refresh_button, self.from_day, self.to_day):

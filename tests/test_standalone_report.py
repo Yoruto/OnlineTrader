@@ -9,13 +9,17 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QSettings
+from PySide6.QtGui import QShowEvent
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from online_trader.desktop.reports import StandaloneReportsPanel
-from online_trader.runtime.account_cache import initialize_cache
+from online_trader.desktop.workbench import WorkbenchWindow
+from online_trader.runtime.account_cache import BrokerHistoryWriter, initialize_cache, read_account_days
 from online_trader.runtime.export import (
     build_standalone_report,
     load_standalone_report_from_cache,
@@ -400,6 +404,198 @@ class StandaloneReportsPanelCacheTests(unittest.TestCase):
         finally:
             dispose_widget(window)
             self.app.processEvents()
+
+    def test_workbench_reports_tab_refreshes_on_show_after_background_history_sync(self):
+        from concurrent.futures import Future
+
+        account = "DEV:tab-show-reports"
+        hist_day = "2026-11-09"
+        today = "2026-11-10"
+        trade_rows = [
+            {
+                "trading_day": hist_day,
+                "contract_id": "DCE.p2701",
+                "direction": "BUY",
+                "offset": "OPEN",
+                "trade_id": "trade-hist-1",
+                "order_id": "ord-hist-1",
+                "quantity": 2,
+                "price": "8320",
+                "commission": 4.0,
+            },
+            {
+                "trading_day": hist_day,
+                "contract_id": "DCE.p2701",
+                "direction": "SELL",
+                "offset": "CLOSE",
+                "trade_id": "trade-hist-2",
+                "order_id": "ord-hist-2",
+                "quantity": 2,
+                "price": "8350",
+                "commission": 4.0,
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db_path = tmp_path / "account-history.db"
+            export_path = tmp_path / "tab-report.json"
+            settings = QSettings(str(tmp_path / "workbench.ini"), QSettings.Format.IniFormat)
+            writer = BrokerHistoryWriter(db_path, account, "TQ_SIMNOW")
+            try:
+                done = Future()
+                writer.submit_day_results(
+                    hist_day,
+                    source_name="SIMNOW_CTP_SETTLEMENT",
+                    results={
+                        "FUNDS": ("COMPLETE", [{
+                            "trading_day": hist_day, "pre_balance": "100000", "balance": "106000",
+                            "available": "90000", "margin": "16000",
+                        }], None),
+                        "TRADES": ("COMPLETE", trade_rows, None),
+                    },
+                    result_future=done,
+                )
+                done.result(timeout=5.0)
+            finally:
+                writer.close()
+
+            with (
+                patch("online_trader.desktop.workbench.workbench_preferences", return_value=settings),
+                patch("online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.start"),
+                patch("online_trader.desktop.runtime_client.client.RuntimeClientCoordinator.close"),
+                patch("online_trader.runtime.startup_metadata.read_contract_catalog", return_value=["DCE.p2701"]),
+            ):
+                window = WorkbenchWindow("Standalone.Reports.ShowRefresh", runtime_view=True)
+                try:
+                    dashboard = window.dashboard
+                    ah = dashboard.account_history
+                    rp = dashboard.reports_panel
+                    queued: list[dict] = []
+                    ah._enqueue = queued.append
+
+                    window.show()
+                    self.app.processEvents()
+                    self.assertFalse(rp.isVisible())
+                    self.assertEqual(rp._report["trades"], [])
+
+                    view = {
+                        "view_schema": "workbench/1",
+                        "account_key": account,
+                        "kernel_boot_id": "boot-report-tab-1",
+                        "checkpoint_event_seq": "1",
+                        "entry_authority": "DISARMED",
+                        "execution_scope": "ONLINE_SIMULATION",
+                        "configuration": {
+                            "rule_set_id": "DSV_TARGET_EXECUTION",
+                            "config_revision": "1",
+                            "scoped_contracts": ["DCE.p2701"],
+                            "strategy_symbols": [],
+                            "cancel_on_stop": True,
+                        },
+                        "connection": {
+                            "broker_connected": True,
+                            "synchronized": True,
+                            "fault": False,
+                            "recovery_required": False,
+                            "storage_failed": False,
+                            "clock_fault": None,
+                            "pending_transactions": 0,
+                        },
+                        "markets": [{
+                            "contract_id": "DCE.p2701",
+                            "fresh": True,
+                            "trading_day": today,
+                            "last": "1054",
+                        }],
+                        "cycles": [],
+                        "orders": [],
+                        "trades": [],
+                        "blocks": [],
+                        "commands": [],
+                        "policies": [{"policy_id": "auth-1", "policy_kind": "AUTHORITY"}],
+                        "truncated": False,
+                    }
+                    window._boot = "boot-report-tab-1"
+                    window.view = view
+                    window._stale = False
+                    window.render_view()
+                    ah.ensure_account_history()
+
+                    while queued:
+                        req = queued.pop(0)
+                        if req.get("kind") == "account":
+                            continue
+                        params = req["parameters"]
+                        value = read_account_days(
+                            db_path,
+                            account,
+                            from_day=params["from_day"],
+                            to_day=params["to_day"],
+                            section=params["section"],
+                            cursor=params["cursor"],
+                            limit=200,
+                        )
+                        ah.apply_account_history({
+                            "request_id": req["request_id"],
+                            "section": req["section"],
+                            "history_generation": req["history_generation"],
+                            "history_binding": req["history_binding"],
+                            "value": value,
+                        })
+                    self.app.processEvents()
+
+                    # Background history updated while user stayed on Home: hidden panel skipped refresh
+                    self.assertFalse(rp.isVisible())
+                    self.assertEqual(len(ah.account_history_records["trades"]), 2)
+                    self.assertEqual(rp._report["trades"], [])
+
+                    # Switch directly via tabs to '订单与成交' -> '对账与报表'
+                    order_section = next(
+                        page for page, sub in dashboard.sections.items() if sub is dashboard.order_sections
+                    )
+                    dashboard.order_sections.setCurrentWidget(dashboard.reports_tab)
+                    dashboard.tabs.setCurrentWidget(order_section)
+                    self.app.processEvents()
+
+                    self.assertTrue(rp.isVisible())
+                    self.assertEqual(
+                        {row["trade_id"] for row in rp._report["trades"]},
+                        {"trade-hist-1", "trade-hist-2"},
+                    )
+                    self.assertEqual(rp.tables["trades"].rowCount(), 2)
+                    self.assertIn("成交 2 笔", rp.summary_label.text())
+
+                    # ShowEvent while exporting must not overwrite active export status
+                    rp._exporting = True
+                    rp.status_label.setText("正在导出文件…")
+                    rp.showEvent(QShowEvent())
+                    self.assertEqual(rp.status_label.text(), "正在导出文件…")
+                    rp._exporting = False
+
+                    def _sync_export(task, *, on_success, on_error, on_busy=None):
+                        saved = task()
+                        on_success(saved)
+                        return True
+
+                    rp._run_export = _sync_export
+                    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(export_path), "JSON (*.json)")):
+                        rp.export("json")
+                    exported = json.loads(export_path.read_text(encoding="utf-8"))
+                    self.assertEqual(
+                        {row["trade_id"] for row in exported["trades"]},
+                        {"trade-hist-1", "trade-hist-2"},
+                    )
+                finally:
+                    window._runtime_shutdown_verified = True
+                    window._closing = True
+                    window.close()
+                    worker = window.dashboard.quote_worker
+                    if worker is not None:
+                        self.assertTrue(worker.wait(5_000))
+                    window._finalize_diagnostic_sink(clean_shutdown=True)
+                    dispose_widget(window)
+                    self.app.processEvents()
 
 
 if __name__ == "__main__":
